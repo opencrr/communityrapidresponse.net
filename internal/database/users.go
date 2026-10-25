@@ -16,6 +16,7 @@ var (
 	ErrUserAlreadyExists            = errors.New("user already exists")
 	ErrEmailAlreadyExists           = errors.New("email already exists")
 	ErrNormalizedEmailAlreadyExists = errors.New("an account with this email already exists")
+	ErrMFAAlreadyEnabled            = errors.New("mfa already enabled")
 )
 
 // UserRepository handles user database operations
@@ -506,17 +507,45 @@ func (r *UserRepository) GetUserWithRegions(ctx context.Context, userID string) 
 }
 
 // SetMFASecret sets the encrypted MFA secret for a user
+// Only succeeds if MFA is not already enabled (safety check against race conditions)
 func (r *UserRepository) SetMFASecret(ctx context.Context, userID string, encryptedSecret string) error {
-	query := `UPDATE users SET mfa_secret = ? WHERE id = ?`
-	_, err := r.db.ExecContext(ctx, query, encryptedSecret, userID)
-	return err
+	query := `UPDATE users SET mfa_secret = ? WHERE id = ? AND mfa_enabled = FALSE`
+	result, err := r.db.ExecContext(ctx, query, encryptedSecret, userID)
+	if err != nil {
+		return err
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+
+	if rowsAffected == 0 {
+		return ErrMFAAlreadyEnabled
+	}
+
+	return nil
 }
 
 // EnableMFA enables MFA for a user and stores backup codes
+// Only succeeds if MFA is not already enabled (safety check against race conditions)
 func (r *UserRepository) EnableMFA(ctx context.Context, userID string, backupCodesJSON string) error {
-	query := `UPDATE users SET mfa_enabled = TRUE, mfa_setup_required = FALSE, mfa_backup_codes = ? WHERE id = ?`
-	_, err := r.db.ExecContext(ctx, query, backupCodesJSON, userID)
-	return err
+	query := `UPDATE users SET mfa_enabled = TRUE, mfa_setup_required = FALSE, mfa_backup_codes = ? WHERE id = ? AND mfa_enabled = FALSE`
+	result, err := r.db.ExecContext(ctx, query, backupCodesJSON, userID)
+	if err != nil {
+		return err
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+
+	if rowsAffected == 0 {
+		return ErrMFAAlreadyEnabled
+	}
+
+	return nil
 }
 
 // UpdateBackupCodes updates the backup codes for a user

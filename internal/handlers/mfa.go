@@ -3,6 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -87,6 +88,12 @@ func (h *MFAHandler) InitSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Reject if MFA is already enabled or no longer requires setup
+	if user.MFAEnabled || !user.MFASetupRequired {
+		writeError(w, http.StatusConflict, "mfa_already_enabled", "MFA is already enabled or setup is no longer required")
+		return
+	}
+
 	// Generate TOTP secret
 	key, err := h.mfaService.GenerateSecret(user.Email)
 	if err != nil {
@@ -102,6 +109,10 @@ func (h *MFAHandler) InitSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.userRepo.SetMFASecret(r.Context(), user.ID, encryptedSecret); err != nil {
+		if errors.Is(err, database.ErrMFAAlreadyEnabled) {
+			writeError(w, http.StatusConflict, "mfa_already_enabled", "MFA is already enabled")
+			return
+		}
 		writeServerError(w, r, err, "Failed to store MFA secret", "mfa", "store_mfa_secret")
 		return
 	}
@@ -156,6 +167,12 @@ func (h *MFAHandler) CompleteSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Reject if MFA is already enabled or no longer requires setup
+	if user.MFAEnabled || !user.MFASetupRequired {
+		writeError(w, http.StatusConflict, "mfa_already_enabled", "MFA is already enabled or setup is no longer required")
+		return
+	}
+
 	if user.MFASecret == nil || *user.MFASecret == "" {
 		writeError(w, http.StatusBadRequest, "mfa_not_initialized", "MFA setup has not been initiated")
 		return
@@ -189,6 +206,10 @@ func (h *MFAHandler) CompleteSetup(w http.ResponseWriter, r *http.Request) {
 
 	// Enable MFA
 	if err := h.userRepo.EnableMFA(r.Context(), user.ID, hashedCodes); err != nil {
+		if errors.Is(err, database.ErrMFAAlreadyEnabled) {
+			writeError(w, http.StatusConflict, "mfa_already_enabled", "MFA is already enabled")
+			return
+		}
 		writeServerError(w, r, err, "Failed to enable MFA", "mfa", "enable_mfa")
 		return
 	}
