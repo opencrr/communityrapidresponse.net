@@ -1192,7 +1192,7 @@ func (h *AuthHandler) validateEmailVerificationToken(tokenString string) (*Email
 	}
 
 	token, err := jwt.ParseWithClaims(tokenString, &EmailVerificationClaims{}, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+		if token.Method != jwt.SigningMethodHS256 {
 			return nil, errors.New("invalid signing method")
 		}
 		return key, nil

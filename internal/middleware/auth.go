@@ -115,7 +115,7 @@ func (a *JWTAuth) GenerateTokenWithType(user *models.User, tokenType TokenType) 
 // ValidateToken validates a JWT token and returns the claims
 func (a *JWTAuth) ValidateToken(tokenString string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+		if token.Method != jwt.SigningMethodHS256 {
 			return nil, ErrInvalidToken
 		}
 		return []byte(a.config.Secret), nil
