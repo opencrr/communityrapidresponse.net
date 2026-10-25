@@ -1308,11 +1308,12 @@ func TestConnectionRepository_RespondToProposal_ConcurrentFinalResponses(t *test
 	successCount := 0
 	alreadyRespondedCount := 0
 	for err := range results {
-		if err == nil {
+		switch err {
+		case nil:
 			successCount++
-		} else if err == ErrAlreadyResponded {
+		case ErrAlreadyResponded:
 			alreadyRespondedCount++
-		} else {
+		default:
 			t.Fatalf("Unexpected error: %v", err)
 		}
 	}
@@ -1459,11 +1460,12 @@ func TestConnectionRepository_VoteOnChatProposal_ConcurrentFinalVotes(t *testing
 	successCount := 0
 	alreadyVotedCount := 0
 	for err := range results {
-		if err == nil {
+		switch err {
+		case nil:
 			successCount++
-		} else if err == ErrChatProposalAlreadyVoted {
+		case ErrChatProposalAlreadyVoted:
 			alreadyVotedCount++
-		} else {
+		default:
 			t.Fatalf("Unexpected error: %v", err)
 		}
 	}
@@ -1482,6 +1484,16 @@ func TestConnectionRepository_VoteOnChatProposal_ConcurrentFinalVotes(t *testing
 	}
 	if len(signalGroups) != 1 {
 		t.Fatalf("Expected 1 signal group, got %d", len(signalGroups))
+	}
+
+	// Verify exactly 1 encrypted_secrets row was created
+	var encSecretCount int
+	dbErr := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM encrypted_secrets WHERE signal_group_id = ?", signalGroups[0].ID).Scan(&encSecretCount)
+	if dbErr != nil {
+		t.Fatalf("Failed to query encrypted_secrets: %v", dbErr)
+	}
+	if encSecretCount != 1 {
+		t.Errorf("Expected 1 encrypted_secrets row, got %d", encSecretCount)
 	}
 }
 
@@ -1541,30 +1553,28 @@ func TestConnectionRepository_VoteOnChatProposal_ChatLimitEnforced(t *testing.T)
 	successCount := 0
 	limitReachedCount := 0
 	for err := range results {
-		if err == nil {
+		switch err {
+		case nil:
 			successCount++
-		} else if err == ErrConnectionSignalGroupLimitReached {
+		case ErrConnectionSignalGroupLimitReached:
 			limitReachedCount++
-		} else {
+		default:
 			t.Logf("Got error: %v", err)
 		}
 	}
 
-	// Expect some to succeed and some to hit the limit
-	if successCount > 5 {
-		t.Errorf("Expected at most 5 successes, got %d", successCount)
-	}
-	if limitReachedCount > 0 && successCount+limitReachedCount != 5 {
-		t.Errorf("Expected successes + limit errors to equal 5, got %d + %d", successCount, limitReachedCount)
+	// Expect exactly 5 successes (the limit), and remaining hit the limit
+	if successCount != 5 {
+		t.Errorf("Expected exactly 5 successes, got %d", successCount)
 	}
 
-	// Verify at most 5 signal groups were created
+	// Verify exactly 5 signal groups were created
 	signalGroups, err := repo.ListConnectionSignalGroups(ctx, connectionID)
 	if err != nil {
 		t.Fatalf("ListConnectionSignalGroups failed: %v", err)
 	}
-	if len(signalGroups) > 5 {
-		t.Errorf("Expected at most 5 signal groups, got %d", len(signalGroups))
+	if len(signalGroups) != 5 {
+		t.Errorf("Expected exactly 5 signal groups, got %d", len(signalGroups))
 	}
 }
 
