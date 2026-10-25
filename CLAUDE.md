@@ -28,7 +28,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   - Postcard-verified only: Read-only access to Signal groups
   - Vouch-verified only: Read-only access to Signal groups (vouched by 2+ verified users)
   - **Admin (Both postcard AND vouch verified)**: Can create regions, manage Signal groups, vouch for others
-  - **Superuser**: Global admin access to all regions. Must be created directly in the database (is_superuser flag). Can grant/revoke vouch verification for any user.
+  - **Superuser**: Global admin access to all regions. Must be created directly in the database (is_superuser flag). Can grant/revoke vouch verification for any user. Can delete any region or group, delete or globally block any non-superuser user other than themselves, and unblock blocked users (single-actor, no consensus required). Mitigations: DB-only superuser creation, DB re-check on every admin call, comprehensive audit logging.
 - **Geographic Hierarchy**: City Block → Neighborhood → Locality (optional) → City/Town → County → State
   - Locality is for boroughs/sub-city divisions (e.g., Brooklyn in NYC)
   - Most neighborhoods (~92%) and some localities lack polygon boundaries
@@ -36,13 +36,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Sub-Region Containment**: Uses MariaDB `ST_Contains` for geographic containment (for regions with geometry) and parent_id traversal (for regions without geometry)
 - **Admin Boundary Restriction**: Admins can only create sub-regions within regions they already have admin access to (validated via `ST_Contains`)
 - **Zero Address Storage**: Addresses are NEVER stored in our database - processed in memory only, sent directly to Postgrid, then discarded
-- **Consensus Governance**: 3-admin approval required for deletions, user blacklisting, and Signal group invite link updates
+- **Consensus Governance**: 3-admin approval required for asset deletions and Signal group invite link updates
 - **Schools & School Districts**: Parallel organizational entity to regions. Schools sourced from NCES data, verified via school-scoped vouches (no postcard). Bootstrap mode applies when <3 admins (3 vouches required). Schools and districts can each have Signal groups.
 - **Three-Way XOR for Signal Groups**: `signal_groups.region_id` is nullable; each group belongs to exactly one of region/school/district (CHECK constraint enforced)
 
 ### Database Schema (MariaDB)
 
-Key tables: `users`, `geographic_regions`, `user_regions`, `verification_requests`, `vouches`, `signal_groups`, `deletion_proposals`, `deletion_votes`, `invite_link_update_proposals`, `invite_link_update_votes`, `blacklist_proposals`, `blacklist_votes`, `blacklisted_users`, `email_notifications`, `audit_log`, `sub_region_membership_requests`, `sub_region_membership_votes`, `school_districts`, `schools`, `user_schools`, `school_vouches`, `school_blocked_users`
+Key tables: `users`, `geographic_regions`, `user_regions`, `verification_requests`, `vouches`, `signal_groups`, `deletion_proposals`, `deletion_votes`, `invite_link_update_proposals`, `invite_link_update_votes`, `blocklist_proposals`, `blocklist_votes` (legacy: proposal flow removed in v2), `blocked_users`, `email_notifications`, `audit_log`, `sub_region_membership_requests`, `sub_region_membership_votes`, `school_districts`, `schools`, `user_schools`, `school_vouches`, `school_blocked_users`
 
 Geographic regions use MariaDB spatial `GEOMETRY SRID 4326` for boundary storage (nullable for regions without boundaries). UUIDs are `CHAR(36)` generated at the application layer.
 
@@ -90,10 +90,12 @@ Key endpoint groups:
 - `/api/v1/signal-groups/:id/invite-link-proposals` - propose invite link update (3-admin consensus)
 - `/api/v1/signal-groups/invite-link-proposals/:id/vote` - vote on invite link proposal
 - `/api/v1/deletion-proposals/*` - consensus-based asset deletion
-- `/api/v1/blacklist-proposals/*` - user blacklisting (requires ≥3 admins in region)
 - `/api/v1/admin/users` - search users (superuser only)
+- `/api/v1/admin/users/:id` - get user, delete user (superuser only)
 - `/api/v1/admin/users/:id/grant-vouch` - grant vouch verification (superuser only)
 - `/api/v1/admin/users/:id/revoke-vouch` - revoke vouch verification (superuser only)
+- `/api/v1/admin/users/:id/block` - block user globally (superuser only)
+- `/api/v1/admin/users/:id/unblock` - unblock user globally (superuser only)
 - `/api/v1/membership-requests/*` - sub-region membership management
   - POST `/api/v1/regions/:id/membership-requests` - request to join sub-region (verified users)
   - GET `/api/v1/membership-requests` - list user's own requests
@@ -134,15 +136,14 @@ Key endpoint groups:
 2. **Postcard Verification**: User enters address (UI shows "address never stored") → Postgrid validates (rejects PO Boxes/CMRA) → Mapbox geocodes + extracts full hierarchy (state/county/city/locality/neighborhood) → region hierarchy created (with OSM boundaries where available) → user assigned to most specific region (neighborhood > locality > city) → postcard sent via Postgrid → address discarded from memory (NEVER written to DB) → user enters code → user gains read-only access (admin access requires vouch verification too)
 3. **Vouch Verification Request**: User enters address → Mapbox geocodes → pending `user_regions` entries created at all hierarchy levels (neighborhood through state) → user connects with verified neighbors (out-of-band) → 2 different fully verified users from same or shared ancestor region (up to city/county, NOT state) vouch via app → system validates (10/month limit, no circular patterns, ancestor-level matching) → verification cascades upward when threshold met → user gains vouch-verified status (read-only access, or admin access if already postcard-verified). Bootstrap mode still requires exact-region vouching.
 4. **Becoming an Admin**: User must complete BOTH postcard verification AND vouch verification → once both are complete, user gains full admin rights (create regions, manage groups, vouch for others)
-5. **User Blacklisting**: Admin proposes blacklist (requires ≥3 admins in region) → 3 admins vote to approve → user access revoked, cascades to sub-regions
-6. **Region Creation**: Admin (with both verifications) uses Mapbox Draw to create polygon → validated to ensure polygon is within a region where user has admin access (MariaDB `ST_Contains`) → type/parent hierarchy enforced (city→neighborhood→block) → stored in MariaDB
-7. **Region Deletion**: Superuser only → cascade deletes user_regions, signal_groups, and child regions
-8. **Signal Group Invite Update**: Admin proposes new invite link (requires ≥3 admins in region) → other admins vote → on 3rd approval: link updated + email notifications queued for all verified users → email says "log in to view new link" (link NOT included in email for security) → rate limited to 1 notification per user per group per 24h
-9. **Superuser Operations**: Superuser (created in DB with is_superuser=true) can search for any user → grant or revoke vouch verification → this bypasses the normal vouch process for bootstrapping or special cases
-10. **Sub-Region Membership (Self-Selection)**: Verified user requests to join admin-created sub-region (city block, custom neighborhood) → validates user is in parent region → request created with 7-day expiration → 2+ region admins vote to approve → on approval: user added to region (with admin flag if fully verified)
-11. **Sub-Region Membership (Admin Invitation)**: Admin invites user to sub-region → validates user is in parent region → invitation created with 7-day expiration → user accepts/declines → on accept: user added to region
-12. **School Membership & Verification**: User searches NCES schools → joins school (pending membership) → gets vouched by verified school members (3 in bootstrap, 2 normally) → on verification: gains access to school Signal groups; becomes admin if enough vouches
-13. **School Signal Groups**: School admins create Signal groups for their school → verified members can view invite links → district admins can create district-level groups
+5. **Region Creation**: Admin (with both verifications) uses Mapbox Draw to create polygon → validated to ensure polygon is within a region where user has admin access (MariaDB `ST_Contains`) → type/parent hierarchy enforced (city→neighborhood→block) → stored in MariaDB
+6. **Region Deletion**: Superuser only → cascade deletes user_regions, signal_groups, and child regions
+7. **Signal Group Invite Update**: Admin proposes new invite link (requires ≥3 admins in region) → other admins vote → on 3rd approval: link updated + email notifications queued for all verified users → email says "log in to view new link" (link NOT included in email for security) → rate limited to 1 notification per user per group per 24h
+8. **Superuser Operations**: Superuser (created in DB with is_superuser=true) can search for any user → grant or revoke vouch verification → delete users → delete groups → globally block/unblock users → this bypasses the normal vouch/consensus process for bootstrapping or special cases (all operations are single-actor and fully audit-logged)
+9. **Sub-Region Membership (Self-Selection)**: Verified user requests to join admin-created sub-region (city block, custom neighborhood) → validates user is in parent region → request created with 7-day expiration → 2+ region admins vote to approve → on approval: user added to region (with admin flag if fully verified)
+10. **Sub-Region Membership (Admin Invitation)**: Admin invites user to sub-region → validates user is in parent region → invitation created with 7-day expiration → user accepts/declines → on accept: user added to region
+11. **School Membership & Verification**: User searches NCES schools → joins school (pending membership) → gets vouched by verified school members (3 in bootstrap, 2 normally) → on verification: gains access to school Signal groups; becomes admin if enough vouches
+12. **School Signal Groups**: School admins create Signal groups for their school → verified members can view invite links → district admins can create district-level groups
 
 ## Privacy & Security Requirements
 
@@ -161,12 +162,11 @@ Key endpoint groups:
 - **Address Validation**: PO Boxes and CMRA addresses rejected; only residential/business street addresses accepted
 - **Email Security**: Sensitive data (invite links, verification codes, addresses) NEVER included in emails
 - Bcrypt password hashing (cost factor 12), minimum 12 characters
-- Rate limiting: 3 verification requests/30 days, 10 vouches/month, 5 blacklist proposals/month, 100 API requests/min/IP
+- Rate limiting: 3 verification requests/30 days, 10 vouches/month, 100 API requests/min/IP
 - **Auth rate limiting** (per IP): login 10/5min, register 3/hr, forgot-password 5/15min, reset-password 10/15min, resend-verification 3/15min
 - **Account lockout**: 10 failed login attempts → 15-minute lock; resets on successful login; audit-logged
 - Audit logging for all admin actions (90-day retention)
 - Only fully verified users (both postcard AND vouch) can vouch for others
-- Blacklisting requires minimum 3 admins in region (prevents abuse)
 
 ## Reference
 
