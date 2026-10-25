@@ -252,17 +252,18 @@ Categories used inside each flow:
 > Regional blocklist proposals/votes were removed in v2. A superuser blocks and unblocks users globally (`POST /api/v1/admin/users/{id}/block`, `/unblock`).
 
 ### Authorization
-- `Uncovered` Non-superuser (and superuser demoted in DB mid-session) rejected on block/unblock. *(integration)*
+- `Partial` Non-superuser (and superuser demoted in DB mid-session) rejected on block/unblock — shared `requireSuperuser` DB re-check tested via ListUsers only. *(integration)*
 
 ### Validation
-- `Uncovered` Blocking a superuser or oneself. *(integration)*
+- `Covered` Blocking a superuser or oneself.
 
 ### Cascade & consistency
-- `Uncovered` Blocked user's tokens are invalidated and login is refused. *(integration)*
+- `Covered` Blocked user's login is refused.
+- `Uncovered` Blocked user's existing tokens are invalidated. *(integration)*
 - `Uncovered` Existing group memberships of a blocked user are not auto-revoked. *(integration)*
 
 ### Observability
-- `Covered` Block, unblock and delete write audit log entries.
+- `Uncovered` Block, unblock and delete write audit log entries. *(integration)*
 
 ---
 

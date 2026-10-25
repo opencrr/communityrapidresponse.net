@@ -2174,7 +2174,6 @@ Vouching allows unverified users to gain vouch-verification through community en
 - Have a registered account
 - Have requested vouch verification for a specific region
 - Be added to `user_regions` for that region (unverified status)
-- Not be blocked from the group
 
 **Each voucher must:**
 - Be fully verified (BOTH postcard AND vouch verified)
@@ -2223,7 +2222,6 @@ Vouching allows unverified users to gain vouch-verification through community en
    - Verify voucher hasn't exceeded 10 vouches this month
    - Verify voucher hasn't already vouched for this user
    - Verify no circular vouch pattern (vouchee hasn't vouched for voucher)
-   - Verify vouchee is not blocked from the group
    - **If any check fails:** Return appropriate error
 
 7. **First vouch recorded**
