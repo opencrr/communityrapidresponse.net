@@ -26,6 +26,22 @@ import (
 // See deploy/digitalocean/scripts/build-linux.sh
 var version = "dev"
 
+// CSPDirectives defines the Content-Security-Policy for the application.
+// Keep in sync with nginx.conf and nginx.test.conf.
+// NOTE: script-src has NO 'unsafe-inline' (inline scripts externalized to config.js / env-banner.js).
+// style-src retains 'unsafe-inline' because Mapbox GL JS sets inline styles at runtime.
+const CSPDirectives = "default-src 'self'; " +
+	"script-src 'self' https://api.mapbox.com; " +
+	"style-src 'self' https://api.mapbox.com 'unsafe-inline'; " +
+	"img-src 'self' data: blob: https://api.mapbox.com; " +
+	"connect-src 'self' https://api.mapbox.com https://events.mapbox.com; " +
+	"form-action 'self'; " +
+	"worker-src blob:; " +
+	"child-src blob:; " +
+	"object-src 'none'; " +
+	"base-uri 'self'; " +
+	"frame-ancestors 'none'"
+
 func main() {
 	// Load configuration
 	cfg := config.Load()
@@ -261,26 +277,9 @@ func main() {
 		SecureCookies: cfg.Server.SecureCookies,
 	}
 
-	// Build Content-Security-Policy directives.
-	// NOTE: script-src has NO 'unsafe-inline' (inline scripts were externalized to
-	// config.js / env-banner.js). style-src DOES retain 'unsafe-inline' because
-	// Mapbox GL JS sets inline style attributes on map elements at runtime;
-	// removing it breaks map rendering. Keep these directives in sync with
-	// nginx.conf / nginx.test.conf, which serve the SPA document.
-	cspDirectives := "default-src 'self'; " +
-		"script-src 'self' https://api.mapbox.com; " +
-		"style-src 'self' https://api.mapbox.com 'unsafe-inline'; " +
-		"img-src 'self' data: blob: https://api.mapbox.com; " +
-		"connect-src 'self' https://api.mapbox.com https://events.mapbox.com; " +
-		"worker-src blob:; " +
-		"child-src blob:; " +
-		"object-src 'none'; " +
-		"base-uri 'self'; " +
-		"frame-ancestors 'none'"
-
 	securityConfig := &middleware.SecurityConfig{
 		SecureCookies: cfg.Server.SecureCookies,
-		CSPDirectives: cspDirectives,
+		CSPDirectives: CSPDirectives,
 	}
 
 	// Setup router
