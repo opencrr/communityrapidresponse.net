@@ -16,13 +16,13 @@ import (
 )
 
 type adminTestSuite struct {
-	t              *testing.T
-	db             *database.DB
-	userRepo       *database.UserRepository
-	regionRepo     *database.RegionRepository
-	auditRepo      *database.AuditRepository
-	handler        *AdminHandler
-	regionHandler  *RegionHandler
+	t             *testing.T
+	db            *database.DB
+	userRepo      *database.UserRepository
+	regionRepo    *database.RegionRepository
+	auditRepo     *database.AuditRepository
+	handler       *AdminHandler
+	regionHandler *RegionHandler
 }
 
 func setupAdminTestSuite(t *testing.T) *adminTestSuite {
@@ -35,13 +35,13 @@ func setupAdminTestSuite(t *testing.T) *adminTestSuite {
 	regionHandler := NewRegionHandler(regionRepo, userRepo, mockMapbox, auditRepo)
 
 	return &adminTestSuite{
-		t:              t,
-		db:             db,
-		userRepo:       userRepo,
-		regionRepo:     regionRepo,
-		auditRepo:      auditRepo,
-		handler:        handler,
-		regionHandler:  regionHandler,
+		t:             t,
+		db:            db,
+		userRepo:      userRepo,
+		regionRepo:    regionRepo,
+		auditRepo:     auditRepo,
+		handler:       handler,
+		regionHandler: regionHandler,
 	}
 }
 
@@ -559,16 +559,15 @@ func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
 		childRegionID := suite.createTestRegionForAdmin(t, "Child Region", models.RegionTypeCity, &regionID)
 
 		// Test Update endpoint with stale claims - should return 403
-		updateReq := httptest.NewRequest("PUT", "/api/v1/regions/"+regionID, strings.NewReader(
+		updateReq := httptest.NewRequest("PUT", "/api/v1/regions?id="+regionID, strings.NewReader(
 			`{"name": "Updated Name"}`,
 		))
 		updateReq.Header.Set("Content-Type", "application/json")
-		stalenessRoundClaimsTier := models.TierPostcard
 		staleClaims := &middleware.Claims{
-			UserID:            adminUser.ID,
-			Email:             adminUser.Email,
-			VerificationTier:  stalenessRoundClaimsTier,
-			IsSuperuser:       false,
+			UserID:           adminUser.ID,
+			Email:            adminUser.Email,
+			VerificationTier: models.TierPostcard,
+			IsSuperuser:      false,
 		}
 		updateCtx := middleware.ContextWithUser(updateReq.Context(), staleClaims)
 		updateReq = updateReq.WithContext(updateCtx)
@@ -576,6 +575,9 @@ func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
 		suite.regionHandler.Update(updateRec, updateReq)
 		if updateRec.Code != http.StatusForbidden {
 			t.Errorf("Expected Update to return 403 after vouch revocation, got %d", updateRec.Code)
+		}
+		if !strings.Contains(updateRec.Body.String(), "You must be an admin of this community") {
+			t.Errorf("Expected Update 403 from admin check, got body: %s", updateRec.Body.String())
 		}
 
 		// Test Create endpoint with stale claims - should return 403
@@ -589,6 +591,9 @@ func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
 		suite.regionHandler.Create(createRec, createReq)
 		if createRec.Code != http.StatusForbidden {
 			t.Errorf("Expected Create to return 403 after vouch revocation, got %d", createRec.Code)
+		}
+		if !strings.Contains(createRec.Body.String(), "Both postcard and vouch verification required") {
+			t.Errorf("Expected Create 403 from verification gate, got body: %s", createRec.Body.String())
 		}
 
 		// Clean up the regions
