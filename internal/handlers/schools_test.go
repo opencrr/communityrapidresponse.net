@@ -629,7 +629,7 @@ func TestSchoolHandler_Join(t *testing.T) {
 		raceUser2 := suite.createTestUser("school_race_user2")
 		defer suite.cleanup([]string{raceUser1.ID, raceUser2.ID}, nil, nil, nil)
 
-		// Simulate race: raceUser2 creates the group first
+		// Simulate race: another user creates the group first
 		createReq := &models.CreateGroupRequest{
 			Name:       "Race Condition Group",
 			Visibility: "unlisted",
@@ -641,8 +641,7 @@ func TestSchoolHandler_Join(t *testing.T) {
 		}
 		defer suite.cleanup(nil, []string{existingGroup.ID}, nil, nil)
 
-		// Now raceUser1 tries to join; GetBySchoolID will find the group
-		// and the handler should join it successfully (not create a duplicate)
+		// Now user1 tries to join; handler should find existing group and join it (not error)
 		req := httptest.NewRequest("POST", "/api/v1/schools/"+raceSchool.ID+"/join?id="+raceSchool.ID, nil)
 		ctx := middleware.ContextWithUser(req.Context(), suite.claimsForUser(raceUser1))
 		req = req.WithContext(ctx)
@@ -670,7 +669,7 @@ func TestSchoolHandler_Join(t *testing.T) {
 			t.Fatalf("Failed to check membership: %v", err)
 		}
 		if !isMember {
-			t.Error("Expected user1 to be a member after race condition recovery")
+			t.Error("Expected user1 to be a member after joining the existing group")
 		}
 	})
 }
@@ -932,3 +931,4 @@ func TestSchoolHandler_AuthRequired(t *testing.T) {
 		})
 	}
 }
+

@@ -6,7 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
+
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
@@ -202,34 +203,7 @@ func (h *SchoolHandler) Join(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if existingGroup != nil {
-		// Group exists: join with transactional ban and membership checks.
-		err := h.groupRepo.JoinGroupTransactional(r.Context(), existingGroup.ID, claims.UserID)
-		if err != nil {
-			switch {
-			case errors.Is(err, database.ErrUserBlockedFromGroup):
-				writeError(w, http.StatusForbidden, "blocked", "You cannot join this group")
-			case errors.Is(err, database.ErrGroupAlreadyMember):
-				writeError(w, http.StatusConflict, "already_member", "You are already a member of this school's group")
-			default:
-				writeServerError(w, r, err, "Failed to join school group", "school", "join_school")
-			}
-			return
-		}
-
-		// Audit log
-		if h.auditRepo != nil {
-			resourceType := "group"
-			logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionSchoolJoined, &resourceType, &existingGroup.ID, map[string]interface{}{
-				"school_id": schoolID,
-				"group_id":  existingGroup.ID,
-			}), "school_joined")
-		}
-
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"group_id":  existingGroup.ID,
-			"school_id": schoolID,
-			"status":    "joined",
-		})
+		h.joinExistingSchoolGroup(w, r, claims, schoolID, existingGroup)
 		return
 	}
 
@@ -256,7 +230,8 @@ func (h *SchoolHandler) Join(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// Race condition: another request may have created the group between lookup and create.
 		// If this is a duplicate key error on school_id, re-read and join the existing group.
-		if strings.Contains(err.Error(), "Duplicate entry") {
+		var mysqlErr *mysql.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
 			existingGroup, rereadErr := h.groupRepo.GetBySchoolID(r.Context(), schoolID)
 			if rereadErr != nil {
 				writeServerError(w, r, rereadErr, "Failed to re-check school group after create race", "school", "join_school")
@@ -266,34 +241,7 @@ func (h *SchoolHandler) Join(w http.ResponseWriter, r *http.Request) {
 				writeServerError(w, r, err, "Failed to create school group and existing group not found after race", "school", "create_school_group")
 				return
 			}
-			// Join the existing group via the normal transactional path
-			joinErr := h.groupRepo.JoinGroupTransactional(r.Context(), existingGroup.ID, claims.UserID)
-			if joinErr != nil {
-				switch {
-				case errors.Is(joinErr, database.ErrUserBlockedFromGroup):
-					writeError(w, http.StatusForbidden, "blocked", "You cannot join this group")
-				case errors.Is(joinErr, database.ErrGroupAlreadyMember):
-					writeError(w, http.StatusConflict, "already_member", "You are already a member of this school's group")
-				default:
-					writeServerError(w, r, joinErr, "Failed to join school group", "school", "join_school")
-				}
-				return
-			}
-
-			// Audit log
-			if h.auditRepo != nil {
-				resourceType := "group"
-				logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionSchoolJoined, &resourceType, &existingGroup.ID, map[string]interface{}{
-					"school_id": schoolID,
-					"group_id":  existingGroup.ID,
-				}), "school_joined")
-			}
-
-			writeJSON(w, http.StatusOK, map[string]interface{}{
-				"group_id":  existingGroup.ID,
-				"school_id": schoolID,
-				"status":    "joined",
-			})
+			h.joinExistingSchoolGroup(w, r, claims, schoolID, existingGroup)
 			return
 		}
 		writeServerError(w, r, err, "Failed to create school group", "school", "create_school_group")
@@ -315,6 +263,37 @@ func (h *SchoolHandler) Join(w http.ResponseWriter, r *http.Request) {
 		"school_id":     schoolID,
 		"status":        "created",
 		"group_created": true,
+	})
+}
+
+// joinExistingSchoolGroup handles joining an existing school group with transactional validation and audit logging.
+func (h *SchoolHandler) joinExistingSchoolGroup(w http.ResponseWriter, r *http.Request, claims *middleware.Claims, schoolID string, group *models.Group) {
+	err := h.groupRepo.JoinGroupTransactional(r.Context(), group.ID, claims.UserID)
+	if err != nil {
+		switch {
+		case errors.Is(err, database.ErrUserBlockedFromGroup):
+			writeError(w, http.StatusForbidden, "blocked", "You cannot join this group")
+		case errors.Is(err, database.ErrGroupAlreadyMember):
+			writeError(w, http.StatusConflict, "already_member", "You are already a member of this school's group")
+		default:
+			writeServerError(w, r, err, "Failed to join school group", "school", "join_school")
+		}
+		return
+	}
+
+	// Audit log
+	if h.auditRepo != nil {
+		resourceType := "group"
+		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionSchoolJoined, &resourceType, &group.ID, map[string]interface{}{
+			"school_id": schoolID,
+			"group_id":  group.ID,
+		}), "school_joined")
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"group_id":  group.ID,
+		"school_id": schoolID,
+		"status":    "joined",
 	})
 }
 

@@ -3799,11 +3799,19 @@ func TestGroupRepository_SchoolIDUnique(t *testing.T) {
 	})
 
 	t.Run("GetBySchoolID returns the group with given school_id", func(t *testing.T) {
-		// Create a group linked to school
+		// Create a group linked to a different school (to avoid unique constraint conflict)
+		lookupSchoolID := uuid.New().String()
+		_, err := db.ExecContext(ctx,
+			"INSERT INTO schools (id, nces_id, name, state, created_at) VALUES (?, ?, ?, ?, NOW())",
+			lookupSchoolID, "987654321", "Lookup Test School", "CA")
+		if err != nil {
+			t.Fatalf("Failed to create lookup test school: %v", err)
+		}
+
 		req := &models.CreateGroupRequest{
 			Name:       "Lookup School Group",
 			Visibility: "unlisted",
-			SchoolID:   &schoolID,
+			SchoolID:   &lookupSchoolID,
 		}
 		originalGroup, err := repo.Create(ctx, req, userID)
 		if err != nil {
@@ -3812,7 +3820,7 @@ func TestGroupRepository_SchoolIDUnique(t *testing.T) {
 		createdGroupIDs = append(createdGroupIDs, originalGroup.ID)
 
 		// Look it up by school_id
-		foundGroup, err := repo.GetBySchoolID(ctx, schoolID)
+		foundGroup, err := repo.GetBySchoolID(ctx, lookupSchoolID)
 		if err != nil {
 			t.Fatalf("GetBySchoolID failed: %v", err)
 		}
@@ -3822,8 +3830,8 @@ func TestGroupRepository_SchoolIDUnique(t *testing.T) {
 		if foundGroup.ID != originalGroup.ID {
 			t.Errorf("Expected group ID %s, got %s", originalGroup.ID, foundGroup.ID)
 		}
-		if foundGroup.SchoolID == nil || *foundGroup.SchoolID != schoolID {
-			t.Errorf("Expected school_id %s, got %v", schoolID, foundGroup.SchoolID)
+		if foundGroup.SchoolID == nil || *foundGroup.SchoolID != lookupSchoolID {
+			t.Errorf("Expected school_id %s, got %v", lookupSchoolID, foundGroup.SchoolID)
 		}
 	})
 }

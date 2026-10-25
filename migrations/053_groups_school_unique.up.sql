@@ -14,10 +14,11 @@ WHERE g1.school_id IS NOT NULL
       AND (g2.created_at < g1.created_at OR (g2.created_at = g1.created_at AND g2.id < g1.id))
   );
 
--- Drop the non-unique index
-DROP INDEX idx_groups_school ON `groups`;
-
--- Add the UNIQUE constraint on school_id
+-- Add the UNIQUE constraint on school_id FIRST
 -- MariaDB allows multiple NULLs in UNIQUE constraints
+-- This must be done before dropping idx_groups_school since the FK depends on the index
 ALTER TABLE `groups`
     ADD UNIQUE KEY uk_groups_school (school_id);
+
+-- Now drop the non-unique index
+DROP INDEX idx_groups_school ON `groups`;
