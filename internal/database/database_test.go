@@ -658,6 +658,66 @@ func TestRegionRepository_IsUserAdmin_VerificationCheck(t *testing.T) {
 	_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
 }
 
+func TestUserRepository_RevokeVouchAndAdmin_Atomic(t *testing.T) {
+	db := testDB(t)
+	userRepo := NewUserRepository(db)
+	regionRepo := NewRegionRepository(db)
+	ctx := context.Background()
+
+	user := &models.User{Username: "revokeatomic", Email: "revokeatomic@test.com", PasswordHash: "hash"}
+	_ = userRepo.Create(ctx, user)
+	_ = userRepo.SetPostcardVerified(ctx, user.ID, true)
+	_ = userRepo.SetVouchVerified(ctx, user.ID, true)
+	_ = userRepo.UpdateVerificationTier(ctx, user.ID, models.TierPostcard)
+
+	region := &models.GeographicRegion{Name: "Revoke Atomic Region", RegionType: models.RegionTypeCity, CreatedBy: strPtr(user.ID)}
+	geoJSON := `{"type":"Polygon","coordinates":[[[-122.5,37.7],[-122.4,37.7],[-122.4,37.8],[-122.5,37.8],[-122.5,37.7]]]}`
+	_ = regionRepo.Create(ctx, region, geoJSON)
+	_, _ = db.ExecContext(ctx, "INSERT INTO user_regions (user_id, region_id, is_admin, joined_at) VALUES (?, ?, TRUE, NOW())", user.ID, region.ID)
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_regions WHERE region_id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
+	}()
+
+	// Failure path: a cancelled context must leave every field untouched.
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := userRepo.RevokeVouchAndAdmin(cancelled, user.ID); err == nil {
+		t.Fatal("Expected error with cancelled context")
+	}
+	got, err := userRepo.GetByID(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("GetByID failed: %v", err)
+	}
+	if !got.VouchVerified || got.VerificationTier != models.TierPostcard {
+		t.Errorf("Failed revoke must not partially apply: vouch=%v tier=%v", got.VouchVerified, got.VerificationTier)
+	}
+	var isAdmin bool
+	_ = db.QueryRowContext(ctx, "SELECT is_admin FROM user_regions WHERE user_id = ? AND region_id = ?", user.ID, region.ID).Scan(&isAdmin)
+	if !isAdmin {
+		t.Error("Failed revoke must not clear is_admin")
+	}
+
+	// Success path: everything applied together.
+	if err := userRepo.RevokeVouchAndAdmin(ctx, user.ID); err != nil {
+		t.Fatalf("RevokeVouchAndAdmin failed: %v", err)
+	}
+	got, _ = userRepo.GetByID(ctx, user.ID)
+	if got.VouchVerified || got.VerificationTier != models.TierUnverified {
+		t.Errorf("Expected vouch revoked and tier unverified, got vouch=%v tier=%v", got.VouchVerified, got.VerificationTier)
+	}
+	_ = db.QueryRowContext(ctx, "SELECT is_admin FROM user_regions WHERE user_id = ? AND region_id = ?", user.ID, region.ID).Scan(&isAdmin)
+	if isAdmin {
+		t.Error("Expected is_admin cleared")
+	}
+	var invalidated bool
+	_ = db.QueryRowContext(ctx, "SELECT token_invalidated_at IS NOT NULL FROM users WHERE id = ?", user.ID).Scan(&invalidated)
+	if !invalidated {
+		t.Error("Expected tokens invalidated")
+	}
+}
+
 // Helper struct for expiration test
 func TestVerificationRepository_GetPendingByUserID(t *testing.T) {
 	db := testDB(t)
