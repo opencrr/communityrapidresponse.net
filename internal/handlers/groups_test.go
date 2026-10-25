@@ -3287,15 +3287,16 @@ func TestGroupHandler_BlockAdminSuperuserOnly(t *testing.T) {
 		t.Fatalf("admin blocks admin expected 403, got %d: %s", banRec.Code, banRec.Body.String())
 	}
 	var errResp struct {
-		Code string `json:"code"`
+		Error string `json:"error"`
 	}
-	if err := json.Unmarshal(banRec.Body.Bytes(), &errResp); err == nil {
-		if errResp.Code != "cannot_block_admin" {
-			t.Errorf("expected cannot_block_admin error code, got %s", errResp.Code)
-		}
+	if err := json.Unmarshal(banRec.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("failed to decode error response: %v", err)
+	}
+	if errResp.Error != "cannot_block_admin" {
+		t.Errorf("expected cannot_block_admin error code, got %s", errResp.Error)
 	}
 
-	// Verify admin2 is still a member and admin.
+	// Verify admin2 is still a member and admin, and NOT blocked.
 	isMember, _ := suite.groupRepo.IsUserMember(ctx, group.ID, admin2.ID)
 	if !isMember {
 		t.Error("admin2 should still be a member after failed block attempt")
@@ -3303,6 +3304,10 @@ func TestGroupHandler_BlockAdminSuperuserOnly(t *testing.T) {
 	isAdmin, _ := suite.groupRepo.IsUserAdmin(ctx, group.ID, admin2.ID)
 	if !isAdmin {
 		t.Error("admin2 should still be an admin after failed block attempt")
+	}
+	isBlocked, _ := suite.groupRepo.IsUserBlockedFromGroup(ctx, group.ID, admin2.ID)
+	if isBlocked {
+		t.Error("admin2 should not be blocked after failed block attempt")
 	}
 
 	// Test 2: superuser blocks admin2 → 200 OK
