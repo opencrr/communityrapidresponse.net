@@ -133,6 +133,11 @@ func (a *JWTAuth) ValidateToken(tokenString string) (*Claims, error) {
 		return nil, ErrInvalidToken
 	}
 
+	// Verify issuer
+	if claims.Issuer != a.config.Issuer {
+		return nil, ErrInvalidToken
+	}
+
 	return claims, nil
 }
 
@@ -149,7 +154,7 @@ func (a *JWTAuth) OptionalAuthenticate(next http.Handler) http.Handler {
 		if tokenString != "" {
 			claims, err := a.ValidateToken(tokenString)
 			if err == nil && claims != nil {
-				if claims.TokenType == "" || claims.TokenType == TokenTypeFull {
+				if claims.TokenType == TokenTypeFull {
 					// Check user status — if revoked, treat as unauthenticated
 					if a.statusCache != nil && a.checkUserRevoked(r.Context(), claims) {
 						// Don't set claims; pass through as unauthenticated
@@ -189,11 +194,13 @@ func (a *JWTAuth) AuthenticateWithTypes(next http.Handler, allowedTypes ...Token
 			return
 		}
 
-		// Check token type
-		tokenType := claims.TokenType
-		if tokenType == "" {
-			tokenType = TokenTypeFull // Legacy tokens without type are treated as full
+		// Check token type - reject if empty
+		if claims.TokenType == "" {
+			appSentry.IncrementCounter("auth.middleware_rejection", 1, "reason", "missing_token_type")
+			http.Error(w, `{"error":"forbidden","message":"Invalid token type"}`, http.StatusForbidden)
+			return
 		}
+		tokenType := claims.TokenType
 
 		allowed := false
 		for _, t := range allowedTypes {

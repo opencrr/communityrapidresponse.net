@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+
 	"github.com/opencrr/communityrapidresponse.net/internal/config"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
@@ -460,6 +462,70 @@ func TestJWTAuth_AuthenticateWithTypes(t *testing.T) {
 		}
 		if body == "" {
 			t.Error("Expected error message in response body")
+		}
+	})
+
+	t.Run("rejects token without token_type", func(t *testing.T) {
+		handler := auth.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Error("Handler should not be called")
+		}))
+
+		// Create a token without token_type
+		now := time.Now()
+		claims := &Claims{
+			UserID:   "test-user-id",
+			Username: "testuser",
+			Email:    "test@example.com",
+			RegisteredClaims: jwt.RegisteredClaims{
+				ExpiresAt: jwt.NewNumericDate(now.Add(24 * time.Hour)),
+				IssuedAt:  jwt.NewNumericDate(now),
+				Issuer:    "test_issuer",
+				// Note: TokenType is deliberately omitted
+			},
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+		tokenStr, _ := token.SignedString([]byte(testJWTConfig().Secret))
+
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.Header.Set("Authorization", "Bearer "+tokenStr)
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("Expected status 403 for token without token_type, got %d", rec.Code)
+		}
+	})
+
+	t.Run("rejects token with wrong issuer", func(t *testing.T) {
+		handler := auth.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Error("Handler should not be called")
+		}))
+
+		// Create a token with wrong issuer
+		now := time.Now()
+		claims := &Claims{
+			UserID:    "test-user-id",
+			Username:  "testuser",
+			Email:     "test@example.com",
+			TokenType: TokenTypeFull,
+			RegisteredClaims: jwt.RegisteredClaims{
+				ExpiresAt: jwt.NewNumericDate(now.Add(24 * time.Hour)),
+				IssuedAt:  jwt.NewNumericDate(now),
+				Issuer:    "wrong_issuer",
+			},
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+		tokenStr, _ := token.SignedString([]byte(testJWTConfig().Secret))
+
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.Header.Set("Authorization", "Bearer "+tokenStr)
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("Expected status 401 for token with wrong issuer, got %d", rec.Code)
 		}
 	})
 }
