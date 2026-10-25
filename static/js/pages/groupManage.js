@@ -319,7 +319,12 @@ async function loadMembersTab(groupId) {
             btn.addEventListener('click', async () => {
                 const memberId = btn.dataset.memberId;
                 const memberName = btn.dataset.memberName;
-                const confirmed = await modal.confirm(`Block ${memberName}?`, 'This member will be removed from the group and cannot rejoin. This action cannot be undone.');
+                const confirmed = await modal.confirm({
+                    title: `Block ${memberName}?`,
+                    message: 'This member will be removed from the group and cannot rejoin. This action cannot be undone.',
+                    confirmLabel: 'Block',
+                    confirmType: 'danger'
+                });
                 if (confirmed) {
                     try {
                         await blockMember(groupId, memberId, 'Blocked via admin panel');
