@@ -487,17 +487,23 @@ func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
 	})
 
 	t.Run("after revocation IsUserAdmin returns false", func(t *testing.T) {
+		// Create a fresh target user for this test
+		adminUser := suite.createTestUser("revoke_admin", false, false)
+		_ = suite.userRepo.SetPostcardVerified(context.Background(), adminUser.ID, true)
+		_ = suite.userRepo.SetVouchVerified(context.Background(), adminUser.ID, true)
+		defer suite.cleanup(adminUser.ID)
+
 		// Create a region
 		regionID := suite.createTestRegionForAdmin(t, "Test Region", models.RegionTypeState, nil)
 
 		// Add user as admin
-		err := suite.regionRepo.AddUserToRegion(context.Background(), targetUser.ID, regionID, true)
+		err := suite.regionRepo.AddUserToRegion(context.Background(), adminUser.ID, regionID, true)
 		if err != nil {
 			t.Fatalf("Failed to add user as admin: %v", err)
 		}
 
 		// Verify user is admin before revocation
-		isAdmin, err := suite.regionRepo.IsUserAdmin(context.Background(), targetUser.ID, regionID)
+		isAdmin, err := suite.regionRepo.IsUserAdmin(context.Background(), adminUser.ID, regionID)
 		if err != nil {
 			t.Fatalf("Failed to check admin status: %v", err)
 		}
@@ -505,8 +511,29 @@ func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
 			t.Error("Expected user to be admin before revocation")
 		}
 
-		// Check IsUserAdmin returns false after revocation (already revoked in first test)
-		isAdminAfter, err := suite.regionRepo.IsUserAdmin(context.Background(), targetUser.ID, regionID)
+		// Revoke vouch verification
+		req := httptest.NewRequest("POST", "/api/v1/admin/users/"+adminUser.ID+"/revoke-vouch", nil)
+		q := req.URL.Query()
+		q.Set("id", adminUser.ID)
+		req.URL.RawQuery = q.Encode()
+
+		claims := &middleware.Claims{
+			UserID:      superuser.ID,
+			Email:       superuser.Email,
+			IsSuperuser: true,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.RevokeVouchVerification(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("Expected revoke to return 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		// Verify user is no longer admin after revocation
+		isAdminAfter, err := suite.regionRepo.IsUserAdmin(context.Background(), adminUser.ID, regionID)
 		if err != nil {
 			t.Fatalf("Failed to check admin status after revocation: %v", err)
 		}

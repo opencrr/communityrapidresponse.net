@@ -106,10 +106,11 @@ func (s *RegionTestSuite) createTestUser(username string, tier models.Verificati
 	}
 
 	// Set verification flags based on tier
-	if tier == models.TierPostcard {
+	switch tier {
+	case models.TierPostcard:
 		_ = s.userRepo.SetPostcardVerified(ctx, user.ID, true)
 		_ = s.userRepo.SetVouchVerified(ctx, user.ID, true)
-	} else if tier == models.TierVouched {
+	case models.TierVouched:
 		_ = s.userRepo.SetVouchVerified(ctx, user.ID, true)
 	}
 
@@ -1797,6 +1798,8 @@ func TestRegionHandler_Create_PostcardOnlyForbidden(t *testing.T) {
 
 	// Create user with postcard but no vouch verification
 	postcardOnlyUser, _ := suite.createTestUser("createpostcardonly", models.TierPostcard, false)
+	// Explicitly clear vouch verification to test postcard-only case
+	_ = suite.userRepo.SetVouchVerified(context.Background(), postcardOnlyUser.ID, false)
 	defer suite.cleanup([]string{postcardOnlyUser.ID}, []string{})
 
 	t.Run("postcard-only user (no vouch) gets 403", func(t *testing.T) {
@@ -1818,6 +1821,55 @@ func TestRegionHandler_Create_PostcardOnlyForbidden(t *testing.T) {
 			Email:            postcardOnlyUser.Email,
 			Username:         postcardOnlyUser.Username,
 			VerificationTier: postcardOnlyUser.VerificationTier,
+			IsSuperuser:      false,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("Expected status 403, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+func TestRegionHandler_Create_RevokedAdminForbidden(t *testing.T) {
+	suite := setupRegionTestSuite(t)
+
+	// Create user with both verifications and make them admin
+	user, _ := suite.createTestUser("createrevokedadmin", models.TierPostcard, false)
+	region := suite.createTestRegion("Parent Region", models.RegionTypeState, nil)
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, user.ID, region.ID, true)
+
+	defer suite.cleanup([]string{user.ID}, []string{region.ID})
+
+	t.Run("admin with revoked vouch cannot create region", func(t *testing.T) {
+		// Revoke vouch verification and admin status
+		_ = suite.userRepo.SetVouchVerified(ctx, user.ID, false)
+		_ = suite.regionRepo.ClearAdminFromAllUserRegions(ctx, user.ID)
+
+		reqBody := map[string]interface{}{
+			"name": "New Region",
+			"type": models.RegionTypeCity,
+			"parent_id": region.ID,
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-122.5, 37.7}, {-122.4, 37.7}, {-122.4, 37.8}, {-122.5, 37.8}, {-122.5, 37.7}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           user.ID,
+			Email:            user.Email,
+			Username:         user.Username,
+			VerificationTier: user.VerificationTier,
 			IsSuperuser:      false,
 		}
 		ctx := middleware.ContextWithUser(req.Context(), claims)
@@ -2336,10 +2388,10 @@ func TestIsUserAdmin_VouchRevocationClears(t *testing.T) {
 	user, _ := suite.createTestUser("vouchrevoke", models.TierPostcard, false)
 	region := suite.createTestRegion("Test Region", models.RegionTypeState, nil)
 
-	// Set user as postcard verified (already true from tier) but no vouch
-	err := suite.userRepo.SetPostcardVerified(context.Background(), user.ID, true)
+	// Explicitly clear vouch verification to test the negative case
+	err := suite.userRepo.SetVouchVerified(context.Background(), user.ID, false)
 	if err != nil {
-		t.Fatalf("Failed to set postcard verified: %v", err)
+		t.Fatalf("Failed to clear vouch verified: %v", err)
 	}
 
 	// Manually add user to region as admin (simulating is_admin=TRUE but vouch_verified=FALSE)
