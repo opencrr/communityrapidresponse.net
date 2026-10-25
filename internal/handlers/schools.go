@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
@@ -253,6 +254,48 @@ func (h *SchoolHandler) Join(w http.ResponseWriter, r *http.Request) {
 
 	newGroup, err := h.groupRepo.Create(r.Context(), createReq, claims.UserID)
 	if err != nil {
+		// Race condition: another request may have created the group between lookup and create.
+		// If this is a duplicate key error on school_id, re-read and join the existing group.
+		if strings.Contains(err.Error(), "Duplicate entry") {
+			existingGroup, rereadErr := h.groupRepo.GetBySchoolID(r.Context(), schoolID)
+			if rereadErr != nil {
+				writeServerError(w, r, rereadErr, "Failed to re-check school group after create race", "school", "join_school")
+				return
+			}
+			if existingGroup == nil {
+				writeServerError(w, r, err, "Failed to create school group and existing group not found after race", "school", "create_school_group")
+				return
+			}
+			// Join the existing group via the normal transactional path
+			joinErr := h.groupRepo.JoinGroupTransactional(r.Context(), existingGroup.ID, claims.UserID)
+			if joinErr != nil {
+				switch {
+				case errors.Is(joinErr, database.ErrUserBlockedFromGroup):
+					writeError(w, http.StatusForbidden, "blocked", "You cannot join this group")
+				case errors.Is(joinErr, database.ErrGroupAlreadyMember):
+					writeError(w, http.StatusConflict, "already_member", "You are already a member of this school's group")
+				default:
+					writeServerError(w, r, joinErr, "Failed to join school group", "school", "join_school")
+				}
+				return
+			}
+
+			// Audit log
+			if h.auditRepo != nil {
+				resourceType := "group"
+				logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionSchoolJoined, &resourceType, &existingGroup.ID, map[string]interface{}{
+					"school_id": schoolID,
+					"group_id":  existingGroup.ID,
+				}), "school_joined")
+			}
+
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"group_id":  existingGroup.ID,
+				"school_id": schoolID,
+				"status":    "joined",
+			})
+			return
+		}
 		writeServerError(w, r, err, "Failed to create school group", "school", "create_school_group")
 		return
 	}

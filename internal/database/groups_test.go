@@ -3721,3 +3721,109 @@ func TestGroupRepository_JoinGroupTransactional(t *testing.T) {
 		}
 	})
 }
+
+// =============================================================================
+// School Group Uniqueness Tests
+// =============================================================================
+
+func TestGroupRepository_SchoolIDUnique(t *testing.T) {
+	db := testDB(t)
+	repo := NewGroupRepository(db)
+	ctx := context.Background()
+
+	userID := createGroupTestUser(t, db, "school_unique")
+	schoolID := uuid.New().String()
+
+	// Insert a test school
+	_, err := db.ExecContext(ctx,
+		"INSERT INTO schools (id, nces_id, name, state, created_at) VALUES (?, ?, ?, ?, NOW())",
+		schoolID, "123456789", "Test School", "CA")
+	if err != nil {
+		t.Fatalf("Failed to create test school: %v", err)
+	}
+
+	createdGroupIDs := []string{}
+	t.Cleanup(func() {
+		cleanupGroupTest(t, db, createdGroupIDs, []string{userID}, []string{})
+		_, _ = db.ExecContext(ctx, "DELETE FROM schools WHERE id = ?", schoolID)
+	})
+
+	t.Run("second group with same school_id fails with duplicate key error", func(t *testing.T) {
+		// Create first group linked to school
+		req1 := &models.CreateGroupRequest{
+			Name:       "School Group 1",
+			Visibility: "unlisted",
+			SchoolID:   &schoolID,
+		}
+		group1, err := repo.Create(ctx, req1, userID)
+		if err != nil {
+			t.Fatalf("Failed to create first group: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group1.ID)
+
+		// Try to create second group linked to same school
+		req2 := &models.CreateGroupRequest{
+			Name:       "School Group 2",
+			Visibility: "unlisted",
+			SchoolID:   &schoolID,
+		}
+		group2, err := repo.Create(ctx, req2, userID)
+
+		// Should fail with duplicate key error
+		if err == nil {
+			t.Fatalf("Expected error when creating second group with same school_id, but got nil")
+		}
+		if !strings.Contains(err.Error(), "Duplicate entry") {
+			t.Errorf("Expected Duplicate entry error, got: %v", err)
+		}
+		if group2 != nil {
+			createdGroupIDs = append(createdGroupIDs, group2.ID)
+			t.Error("Expected group2 to be nil after duplicate key error")
+		}
+	})
+
+	t.Run("can create group with NULL school_id", func(t *testing.T) {
+		req := &models.CreateGroupRequest{
+			Name:       "Non-School Group",
+			Visibility: "unlisted",
+			SchoolID:   nil,
+		}
+		group, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Failed to create group with NULL school_id: %v", err)
+		}
+		if group.SchoolID != nil {
+			t.Errorf("Expected SchoolID to be nil, got %v", group.SchoolID)
+		}
+		createdGroupIDs = append(createdGroupIDs, group.ID)
+	})
+
+	t.Run("GetBySchoolID returns the group with given school_id", func(t *testing.T) {
+		// Create a group linked to school
+		req := &models.CreateGroupRequest{
+			Name:       "Lookup School Group",
+			Visibility: "unlisted",
+			SchoolID:   &schoolID,
+		}
+		originalGroup, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Failed to create group: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, originalGroup.ID)
+
+		// Look it up by school_id
+		foundGroup, err := repo.GetBySchoolID(ctx, schoolID)
+		if err != nil {
+			t.Fatalf("GetBySchoolID failed: %v", err)
+		}
+		if foundGroup == nil {
+			t.Fatal("Expected to find group, but got nil")
+		}
+		if foundGroup.ID != originalGroup.ID {
+			t.Errorf("Expected group ID %s, got %s", originalGroup.ID, foundGroup.ID)
+		}
+		if foundGroup.SchoolID == nil || *foundGroup.SchoolID != schoolID {
+			t.Errorf("Expected school_id %s, got %v", schoolID, foundGroup.SchoolID)
+		}
+	})
+}

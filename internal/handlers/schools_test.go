@@ -619,6 +619,60 @@ func TestSchoolHandler_Join(t *testing.T) {
 			t.Errorf("Expected error 'already_member', got %v", body["error"])
 		}
 	})
+
+	t.Run("handles race condition when group created concurrently", func(t *testing.T) {
+		// Create a school with no group
+		raceSchool := suite.createTestSchool("990000000009", "Race Condition School", "TX", &district.ID)
+		defer suite.cleanup(nil, nil, []string{raceSchool.ID}, nil)
+
+		raceUser1 := suite.createTestUser("school_race_user1")
+		raceUser2 := suite.createTestUser("school_race_user2")
+		defer suite.cleanup([]string{raceUser1.ID, raceUser2.ID}, nil, nil, nil)
+
+		// Simulate race: raceUser2 creates the group first
+		createReq := &models.CreateGroupRequest{
+			Name:       "Race Condition Group",
+			Visibility: "unlisted",
+			SchoolID:   &raceSchool.ID,
+		}
+		existingGroup, err := suite.groupRepo.Create(context.Background(), createReq, raceUser2.ID)
+		if err != nil {
+			t.Fatalf("Failed to create group for race simulation: %v", err)
+		}
+		defer suite.cleanup(nil, []string{existingGroup.ID}, nil, nil)
+
+		// Now raceUser1 tries to join; GetBySchoolID will find the group
+		// and the handler should join it successfully (not create a duplicate)
+		req := httptest.NewRequest("POST", "/api/v1/schools/"+raceSchool.ID+"/join?id="+raceSchool.ID, nil)
+		ctx := middleware.ContextWithUser(req.Context(), suite.claimsForUser(raceUser1))
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Join(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected status 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var body map[string]interface{}
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+
+		if body["status"] != "joined" {
+			t.Errorf("Expected status 'joined', got %v", body["status"])
+		}
+		if body["group_id"] != existingGroup.ID {
+			t.Errorf("Expected group_id %s, got %v", existingGroup.ID, body["group_id"])
+		}
+
+		// Verify user1 is now a member
+		isMember, err := suite.groupRepo.IsUserMember(context.Background(), existingGroup.ID, raceUser1.ID)
+		if err != nil {
+			t.Fatalf("Failed to check membership: %v", err)
+		}
+		if !isMember {
+			t.Error("Expected user1 to be a member after race condition recovery")
+		}
+	})
 }
 
 // =============================================================================
