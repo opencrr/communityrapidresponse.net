@@ -175,7 +175,7 @@ test.describe('Group Detail', () => {
 
         // Wait for resources to load
         await expect(page.getByText('Resources')).toBeVisible();
-        await expect(page.getByText('Javascript URL')).toBeVisible();
+        await expect(page.getByText('Javascript URL', { exact: true })).toBeVisible();
 
         // The javascript: URL should be rendered as a span, not a link
         const resourceSpan = page.locator('span.resource-item__url:has-text("javascript:alert(1)")');
