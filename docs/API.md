@@ -46,8 +46,7 @@ Global per-IP rate limiting is applied when `RATE_LIMIT_ENABLED=true` (default
 | `POST /api/v1/auth/reset-password`    | 10 / 15 min / IP   |
 | `POST /api/v1/auth/resend-verification` | 3 / 15 min / IP  |
 
-Application-level rate limits also apply to verification (3/30d/user), vouches
-(10/month/user), and blocklist proposals (5/month/user).
+Application-level rate limits also apply to verification (3/30d/user) and vouches (10/month/user).
 
 ## Endpoint Index
 
@@ -118,7 +117,6 @@ Note: the public API uses `/api/v1/communities/...`. Internally these are called
 | POST   | `/api/v1/communities/:id/membership-requests`          | `full` | Request to join                             |
 | GET    | `/api/v1/communities/:id/membership-requests`          | `full` | List pending requests (admin)               |
 | POST   | `/api/v1/communities/:id/invitations`                  | `full` | Invite user (admin)                         |
-| POST   | `/api/v1/communities/:id/blocklist-proposals`          | `full` | Open blocklist proposal (≥3 admins required)|
 | POST   | `/api/v1/communities/:id/reports`                      | `full` | Report user (scope = region)                |
 
 ### Membership Requests
@@ -186,15 +184,6 @@ approval.
 | POST   | `/api/v1/deletion-proposals/:id/vote`             | `full` | Vote               |
 | POST   | `/api/v1/deletion-proposals/:id/expire`           | `full` | Force-expire       |
 
-### Blocklist Proposals
-
-| Method | Path                                              | Auth   | Notes                          |
-|--------|---------------------------------------------------|--------|--------------------------------|
-| GET    | `/api/v1/blocklist-proposals`                     | `full` | List proposals                 |
-| GET    | `/api/v1/blocklist-proposals/:id`                 | `full` | Detail                         |
-| POST   | `/api/v1/blocklist-proposals/:id/vote`            | `full` | Vote                           |
-| POST   | `/api/v1/blocklist-proposals/:id/expire`          | `full` | Force-expire (superuser only)  |
-
 ### User Reports
 
 | Method | Path                                              | Auth   | Notes                       |
@@ -256,8 +245,6 @@ Same shape as Signal groups, with three-way XOR ownership.
 | POST   | `/api/v1/admin/users/:id/unblock`                     | `full` | Unblock user                       |
 | GET    | `/api/v1/admin/audit-logs`                            | `full` | List audit log entries             |
 | GET    | `/api/v1/admin/audit-logs/export`                     | `full` | Export audit log as CSV/JSON       |
-| GET    | `/api/v1/admin/blocked-addresses`                     | `full` | List blocked address hashes        |
-| POST   | `/api/v1/admin/blocked-addresses/:hash/expire`        | `full` | Expire a blocked address hash      |
 
 ## Errors
 
