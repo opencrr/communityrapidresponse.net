@@ -2429,7 +2429,7 @@ When an invite link update proposal is approved (3-admin consensus reached):
 
 3. **Unsubscribe option**
    - Users can opt out of non-essential notifications
-   - Critical security notifications (account changes, global block) cannot be disabled
+   - Critical security notifications (account changes) cannot be disabled
 
 ### Email Notification Queue
 
