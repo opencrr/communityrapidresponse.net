@@ -8,6 +8,7 @@ import { isAuthenticated, getUser, isSuperuser } from '../utils/store.js';
 import { getPrivateKey, decryptSecret, encryptForMembers } from '../crypto/index.js';
 import { getOwnerGroupPublicKeys } from '../api/encryption.js';
 import { navigate } from '../app.js';
+import { escapeHtml, safeUrl } from '../utils/html.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
 
@@ -684,32 +685,6 @@ function formatDate(dateStr) {
     }
 }
 
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
-
-/**
- * Return the URL only if it is an http(s) URL, else ''. Defense-in-depth against
- * javascript:/data: scheme XSS when a stored URL is rendered into an href.
- * @param {string} rawUrl
- * @returns {string}
- */
-function safeUrl(rawUrl) {
-    if (!rawUrl) return '';
-    try {
-        const parsed = new URL(rawUrl, window.location.origin);
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return rawUrl;
-    } catch (e) { /* malformed URL */ }
-    return '';
-}
 
 export function cleanup() {}
 

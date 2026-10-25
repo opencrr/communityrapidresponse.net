@@ -99,4 +99,40 @@ test.describe('Group Detail', () => {
         await expect(page.getByText('Signal group created.')).toBeVisible();
         await expect(page.getByText('New Open Chat')).toBeVisible();
     });
+
+    test('resource with malicious URL does not inject attributes', async ({ page }) => {
+        await apiLogin(page, 'alice@test.com');
+        await page.goto('/groups/group-seattle-ma');
+
+        // Wait for resources to load
+        await expect(page.getByText('Resources')).toBeVisible();
+
+        // Find the resource links
+        const resourceLinks = page.locator('a.resource-item__url');
+
+        // Verify that no link has a style attribute (checking for XSS injection)
+        const count = await resourceLinks.count();
+        for (let i = 0; i < count; i++) {
+            const link = resourceLinks.nth(i);
+            const style = await link.getAttribute('style');
+            expect(style).toBeNull();
+        }
+    });
+
+    test('javascript: URLs are not rendered as links', async ({ page }) => {
+        await apiLogin(page, 'alice@test.com');
+        await page.goto('/groups/group-seattle-ma');
+
+        // Wait for resources to load
+        await expect(page.getByText('Resources')).toBeVisible();
+
+        // Verify no resource link starts with javascript:
+        const resourceLinks = page.locator('a.resource-item__url');
+        const count = await resourceLinks.count();
+        for (let i = 0; i < count; i++) {
+            const link = resourceLinks.nth(i);
+            const href = await link.getAttribute('href');
+            expect(href).not.toMatch(/^javascript:/i);
+        }
+    });
 });
