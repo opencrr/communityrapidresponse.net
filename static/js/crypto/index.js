@@ -17,12 +17,14 @@ import {
 
 import {
     encryptForMembers,
+    encryptForMembersStrict,
     decryptSecret,
     generateDEK,
     aesGcmEncrypt,
     wrapDEK,
     unwrapDEK,
     wrapDEKForRecipients,
+    wrapDEKForRecipientsStrict,
 } from './envelope.js';
 
 import * as encryptionAPI from '../api/encryption.js';
@@ -166,4 +168,4 @@ export async function getPublicKey() {
 export { hasLocalKey, clearLocalKeys };
 
 // Re-export envelope encryption functions for direct use
-export { encryptForMembers, decryptSecret, generateDEK, aesGcmEncrypt, wrapDEK, unwrapDEK, wrapDEKForRecipients, importPublicKey, exportPublicKey };
+export { encryptForMembers, encryptForMembersStrict, decryptSecret, generateDEK, aesGcmEncrypt, wrapDEK, unwrapDEK, wrapDEKForRecipients, wrapDEKForRecipientsStrict, importPublicKey, exportPublicKey };

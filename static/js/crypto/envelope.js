@@ -107,22 +107,57 @@ export async function unwrapDEK(wrappedDekBase64, privateKey) {
 
 /**
  * Encrypt a secret for multiple members using envelope encryption
+ * Skips members whose public keys fail to import (for chat/secret creation)
  * @param {string} plaintext - the secret to encrypt
  * @param {Array<{user_id: string, public_key: string}>} memberPublicKeys - base64-encoded SPKI keys
- * @returns {Promise<{ciphertext: string, iv: string, wrappedKeys: Array<{user_id: string, wrapped_dek: string}>}>}
+ * @returns {Promise<{ciphertext: string, iv: string, wrappedKeys: Array<{user_id: string, wrapped_dek: string}>, skippedUserIds: Array<string>}>}
  */
 export async function encryptForMembers(plaintext, memberPublicKeys) {
     const dek = await generateDEK();
     const { ciphertext, iv } = await encryptPayload(plaintext, dek);
 
     const wrappedKeys = [];
+    const skippedUserIds = [];
     for (const member of memberPublicKeys) {
-        const publicKey = await importPublicKey(member.public_key);
-        const wrappedDek = await wrapDEK(dek, publicKey);
-        wrappedKeys.push({
-            user_id: member.user_id,
-            wrapped_dek: wrappedDek,
-        });
+        try {
+            const publicKey = await importPublicKey(member.public_key);
+            const wrappedDek = await wrapDEK(dek, publicKey);
+            wrappedKeys.push({
+                user_id: member.user_id,
+                wrapped_dek: wrappedDek,
+            });
+        } catch (error) {
+            console.warn(`Failed to encrypt for member ${member.user_id}:`, error);
+            skippedUserIds.push(member.user_id);
+        }
+    }
+
+    return { ciphertext, iv, wrappedKeys, skippedUserIds };
+}
+
+/**
+ * Encrypt a secret for multiple members, rejecting any with bad keys (for group rotation)
+ * @param {string} plaintext - the secret to encrypt
+ * @param {Array<{user_id: string, public_key: string}>} memberPublicKeys - base64-encoded SPKI keys
+ * @returns {Promise<{ciphertext: string, iv: string, wrappedKeys: Array<{user_id: string, wrapped_dek: string}>}>}
+ * @throws {Error} if any member's key fails to import
+ */
+export async function encryptForMembersStrict(plaintext, memberPublicKeys) {
+    const dek = await generateDEK();
+    const { ciphertext, iv } = await encryptPayload(plaintext, dek);
+
+    const wrappedKeys = [];
+    for (const member of memberPublicKeys) {
+        try {
+            const publicKey = await importPublicKey(member.public_key);
+            const wrappedDek = await wrapDEK(dek, publicKey);
+            wrappedKeys.push({
+                user_id: member.user_id,
+                wrapped_dek: wrappedDek,
+            });
+        } catch (error) {
+            throw new Error(`Cannot rotate secret: member ${member.user_id} has an invalid public key`);
+        }
     }
 
     return { ciphertext, iv, wrappedKeys };
@@ -143,19 +178,50 @@ export async function decryptSecret(ciphertextBase64, ivBase64, wrappedDekBase64
 
 /**
  * Wrap a DEK for multiple recipients using their public keys
+ * Skips recipients whose keys fail to import (for chat/secret creation)
  * @param {CryptoKey} dek - Data Encryption Key to wrap
  * @param {Array<{user_id: string, public_key: string}>} recipientPublicKeys - base64-encoded SPKI keys
- * @returns {Promise<Array<{user_id: string, wrapped_dek: string}>>}
+ * @returns {Promise<{wrappedKeys: Array<{user_id: string, wrapped_dek: string}>, skippedUserIds: Array<string>}>}
  */
 export async function wrapDEKForRecipients(dek, recipientPublicKeys) {
     const wrappedKeys = [];
+    const skippedUserIds = [];
     for (const recipient of recipientPublicKeys) {
-        const publicKey = await importPublicKey(recipient.public_key);
-        const wrappedDek = await wrapDEK(dek, publicKey);
-        wrappedKeys.push({
-            user_id: recipient.user_id,
-            wrapped_dek: wrappedDek,
-        });
+        try {
+            const publicKey = await importPublicKey(recipient.public_key);
+            const wrappedDek = await wrapDEK(dek, publicKey);
+            wrappedKeys.push({
+                user_id: recipient.user_id,
+                wrapped_dek: wrappedDek,
+            });
+        } catch (error) {
+            console.warn(`Failed to wrap DEK for recipient ${recipient.user_id}:`, error);
+            skippedUserIds.push(recipient.user_id);
+        }
+    }
+    return { wrappedKeys, skippedUserIds };
+}
+
+/**
+ * Wrap a DEK for multiple recipients, rejecting any with bad keys (for group rotation)
+ * @param {CryptoKey} dek - Data Encryption Key to wrap
+ * @param {Array<{user_id: string, public_key: string}>} recipientPublicKeys - base64-encoded SPKI keys
+ * @returns {Promise<Array<{user_id: string, wrapped_dek: string}>>}
+ * @throws {Error} if any recipient's key fails to import
+ */
+export async function wrapDEKForRecipientsStrict(dek, recipientPublicKeys) {
+    const wrappedKeys = [];
+    for (const recipient of recipientPublicKeys) {
+        try {
+            const publicKey = await importPublicKey(recipient.public_key);
+            const wrappedDek = await wrapDEK(dek, publicKey);
+            wrappedKeys.push({
+                user_id: recipient.user_id,
+                wrapped_dek: wrappedDek,
+            });
+        } catch (error) {
+            throw new Error(`Cannot rotate secret: recipient ${recipient.user_id} has an invalid public key`);
+        }
     }
     return wrappedKeys;
 }

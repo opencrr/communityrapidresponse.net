@@ -353,6 +353,9 @@ async function handleCreateGroup() {
 
         await createGroup(data);
         modal.closeModal();
+        if (encrypted.skippedUserIds && encrypted.skippedUserIds.length > 0) {
+            toast.warning(`${encrypted.skippedUserIds.length} member${encrypted.skippedUserIds.length !== 1 ? 's' : ''} could not be included in this group due to invalid encryption keys.`);
+        }
         toast.success('Signal group created successfully!');
         await loadGroups(document.getElementById('main'));
     } catch (error) {
@@ -552,6 +555,9 @@ async function handleUpdateLink(groupId, scopeParams) {
             reason: reason,
         });
         modal.closeModal();
+        if (encrypted.skippedUserIds && encrypted.skippedUserIds.length > 0) {
+            toast.warning(`${encrypted.skippedUserIds.length} admin${encrypted.skippedUserIds.length !== 1 ? 's' : ''} could not be included in this update due to invalid encryption keys.`);
+        }
         toast.success('Invite link update proposal submitted. Other admins will vote on it.');
     } catch (error) {
         let errorMessage = 'Failed to submit proposal.';

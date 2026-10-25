@@ -552,6 +552,9 @@ async function handleFinalize(proposal, decryptedSecret) {
         });
 
         modal.closeModal();
+        if (encrypted.skippedUserIds && encrypted.skippedUserIds.length > 0) {
+            toast.warning(`${encrypted.skippedUserIds.length} member${encrypted.skippedUserIds.length !== 1 ? 's' : ''} could not be included in this update due to invalid encryption keys.`);
+        }
         toast.success('Secret update finalized! All members can now access the new link.');
         await loadProposals();
     } catch (error) {

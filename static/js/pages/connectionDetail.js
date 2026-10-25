@@ -443,6 +443,9 @@ async function handleProposeChatSubmit(connection) {
             requestData.encrypted_payload = encrypted.ciphertext;
             requestData.encryption_iv = encrypted.iv;
             requestData.wrapped_keys = encrypted.wrappedKeys;
+            if (encrypted.skippedUserIds && encrypted.skippedUserIds.length > 0) {
+                toast.warning(`${encrypted.skippedUserIds.length} admin${encrypted.skippedUserIds.length !== 1 ? 's' : ''} could not be included in this chat due to invalid encryption keys.`);
+            }
         } catch (encryptError) {
             console.error('Encryption failed:', encryptError);
             showProposeChatError(errorElement, encryptError.message || 'Encryption failed. Ensure your encryption keys are set up.');

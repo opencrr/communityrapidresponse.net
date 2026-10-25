@@ -421,6 +421,9 @@ async function handleCreateChannel() {
 
         await createMeshtasticChannel(data);
         modal.closeModal();
+        if (encrypted.skippedUserIds && encrypted.skippedUserIds.length > 0) {
+            toast.warning(`${encrypted.skippedUserIds.length} member${encrypted.skippedUserIds.length !== 1 ? 's' : ''} could not be included in this channel due to invalid encryption keys.`);
+        }
         toast.success('Meshtastic channel created successfully!');
         await loadChannels(document.getElementById('main'));
     } catch (error) {
