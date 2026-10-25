@@ -212,5 +212,9 @@ test.describe('Group Detail', () => {
 
         // Verify group appears in the list
         await expect(page.getByText('Chat with Malformed Admin Key')).toBeVisible();
+
+        // Verify that alice (the valid recipient) can still access the chat after reload
+        await page.reload();
+        await expect(page.getByText('Chat with Malformed Admin Key')).toBeVisible();
     });
 });
