@@ -31,7 +31,7 @@ Categories used inside each flow:
 - **Rate-limit & quota** — per-IP, per-user, per-resource counters
 - **Time & expiration** — token TTLs, proposal/request expiry, lockouts
 - **State transitions** — pending → approved/rejected/expired/cancelled
-- **Cascade & consistency** — deletes, blacklists, sub-region propagation
+- **Cascade & consistency** — deletes, global blocks, sub-region propagation
 - **Privacy invariants** — zero-address-storage, no-secrets-in-email, audit redaction
 - **Observability** — audit log entries, structured error surfaces
 
@@ -247,38 +247,22 @@ Categories used inside each flow:
 
 ---
 
-## 6. Blacklisting (Blocklist Proposals)
+## 6. Global Block (Superuser)
 
-### Validation
-- `Covered` Proposal rejected when region has < 3 admins (vote floor).
-- `Uncovered` Proposal targeting a superuser. *(integration)*
-- `Uncovered` Proposal targeting a user already blocklisted in this region. *(unit)*
+> Regional blocklist proposals/votes were removed in v2. A superuser blocks and unblocks users globally (`POST /api/v1/admin/users/{id}/block`, `/unblock`).
 
 ### Authorization
-- `Covered` Only admins may propose / vote.
-- `Uncovered` Voter who lost admin status between proposal and vote. *(integration)*
+- `Uncovered` Non-superuser (and superuser demoted in DB mid-session) rejected on block/unblock. *(integration)*
 
-### Concurrency
-- `Partial` Transactional vote + apply — code uses a transaction; explicit "two simultaneous 3rd votes" race not asserted. *(integration)*
-
-### Rate-limit & quota
-- `Partial` `ProposalRateLimitPerMonth` — rate limit test exists but monthly boundary not asserted. *(integration)*
-
-### Time & expiration
-- `Uncovered` 7-day proposal expiration (created + 7d). *(integration)*
-
-### State transitions
-- `Uncovered` Proposal where target user deletes their account mid-vote. *(integration)*
+### Validation
+- `Uncovered` Blocking a superuser or oneself. *(integration)*
 
 ### Cascade & consistency
-- `Partial` Cascade to sub-regions — `IsUserBlockedAnywhere` covers reads; explicit assertion that a child-region row is created on parent blacklist is missing. *(integration)*
-- `Uncovered` Blacklist applied to a user who is currently in a Signal group — group membership revocation flow. *(integration)*
-
-### Privacy invariants
-- `Uncovered` Blacklist reason / notes do not leak into the target user's notifications. *(unit)*
+- `Uncovered` Blocked user's tokens are invalidated and login is refused. *(integration)*
+- `Uncovered` Existing group memberships of a blocked user are not auto-revoked. *(integration)*
 
 ### Observability
-- `Covered` `ProposalCreated`, `ProposalVoted`, `ProposalApplied`, `AffectedUserBlocklisted` audit entries.
+- `Covered` Block, unblock and delete write audit log entries.
 
 ---
 
@@ -423,8 +407,8 @@ for a dedicated test PR.
 5. **AES-256-GCM round-trip on signal-group payload** — current tests assert the
    payload is set, not that it decrypts with the expected algorithm. Corruption /
    downgrade attacks would pass silently today.
-6. **Concurrency on consensus 3rd vote** — blacklist, deletion, and invite-link
-   proposals all share the "3rd approval triggers apply" pattern; none have a
+6. **Concurrency on consensus 3rd vote** — deletion and invite-link
+   proposals share the "3rd approval triggers apply" pattern; none have a
    simultaneous-vote race test. Risk: double-apply or inconsistent state.
 7. **Expired full JWT** — exercise the path where a 24h JWT is presented after
    expiry on a protected endpoint, including audit-log differentiation between

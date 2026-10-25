@@ -42,7 +42,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ### Database Schema (MariaDB)
 
-Key tables: `users`, `geographic_regions`, `user_regions`, `verification_requests`, `vouches`, `signal_groups`, `deletion_proposals`, `deletion_votes`, `invite_link_update_proposals`, `invite_link_update_votes`, `blacklist_proposals`, `blacklist_votes`, `blacklisted_users`, `email_notifications`, `audit_log`, `sub_region_membership_requests`, `sub_region_membership_votes`, `school_districts`, `schools`, `user_schools`, `school_vouches`, `school_blocked_users`
+Key tables: `users`, `geographic_regions`, `user_regions`, `verification_requests`, `vouches`, `signal_groups`, `deletion_proposals`, `deletion_votes`, `invite_link_update_proposals`, `invite_link_update_votes`, `blocklist_proposals`, `blocklist_votes`, `blacklisted_users` (legacy, removed in v2), `email_notifications`, `audit_log`, `sub_region_membership_requests`, `sub_region_membership_votes`, `school_districts`, `schools`, `user_schools`, `school_vouches`, `school_blocked_users`
 
 Geographic regions use MariaDB spatial `GEOMETRY SRID 4326` for boundary storage (nullable for regions without boundaries). UUIDs are `CHAR(36)` generated at the application layer.
 
