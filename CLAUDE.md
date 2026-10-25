@@ -28,7 +28,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   - Postcard-verified only: Read-only access to Signal groups
   - Vouch-verified only: Read-only access to Signal groups (vouched by 2+ verified users)
   - **Admin (Both postcard AND vouch verified)**: Can create regions, manage Signal groups, vouch for others
-  - **Superuser**: Global admin access to all regions. Must be created directly in the database (is_superuser flag). Can grant/revoke vouch verification for any user.
+  - **Superuser**: Global admin access to all regions. Must be created directly in the database (is_superuser flag). Can grant/revoke vouch verification for any user. Can delete any user or region and globally block/unblock any user (single-actor, no consensus required). Mitigations: DB-only superuser creation, DB re-check on every admin call, comprehensive audit logging.
 - **Geographic Hierarchy**: City Block → Neighborhood → Locality (optional) → City/Town → County → State
   - Locality is for boroughs/sub-city divisions (e.g., Brooklyn in NYC)
   - Most neighborhoods (~92%) and some localities lack polygon boundaries
@@ -90,10 +90,12 @@ Key endpoint groups:
 - `/api/v1/signal-groups/:id/invite-link-proposals` - propose invite link update (3-admin consensus)
 - `/api/v1/signal-groups/invite-link-proposals/:id/vote` - vote on invite link proposal
 - `/api/v1/deletion-proposals/*` - consensus-based asset deletion
-- `/api/v1/blacklist-proposals/*` - user blacklisting (requires ≥3 admins in region)
 - `/api/v1/admin/users` - search users (superuser only)
+- `/api/v1/admin/users/:id` - get user, delete user (superuser only)
 - `/api/v1/admin/users/:id/grant-vouch` - grant vouch verification (superuser only)
 - `/api/v1/admin/users/:id/revoke-vouch` - revoke vouch verification (superuser only)
+- `/api/v1/admin/users/:id/block` - block user globally (superuser only)
+- `/api/v1/admin/users/:id/unblock` - unblock user globally (superuser only)
 - `/api/v1/membership-requests/*` - sub-region membership management
   - POST `/api/v1/regions/:id/membership-requests` - request to join sub-region (verified users)
   - GET `/api/v1/membership-requests` - list user's own requests
@@ -138,7 +140,7 @@ Key endpoint groups:
 6. **Region Creation**: Admin (with both verifications) uses Mapbox Draw to create polygon → validated to ensure polygon is within a region where user has admin access (MariaDB `ST_Contains`) → type/parent hierarchy enforced (city→neighborhood→block) → stored in MariaDB
 7. **Region Deletion**: Superuser only → cascade deletes user_regions, signal_groups, and child regions
 8. **Signal Group Invite Update**: Admin proposes new invite link (requires ≥3 admins in region) → other admins vote → on 3rd approval: link updated + email notifications queued for all verified users → email says "log in to view new link" (link NOT included in email for security) → rate limited to 1 notification per user per group per 24h
-9. **Superuser Operations**: Superuser (created in DB with is_superuser=true) can search for any user → grant or revoke vouch verification → this bypasses the normal vouch process for bootstrapping or special cases
+9. **Superuser Operations**: Superuser (created in DB with is_superuser=true) can search for any user → grant or revoke vouch verification → delete users → globally block/unblock users → this bypasses the normal vouch/consensus process for bootstrapping or special cases (all operations are single-actor and fully audit-logged)
 10. **Sub-Region Membership (Self-Selection)**: Verified user requests to join admin-created sub-region (city block, custom neighborhood) → validates user is in parent region → request created with 7-day expiration → 2+ region admins vote to approve → on approval: user added to region (with admin flag if fully verified)
 11. **Sub-Region Membership (Admin Invitation)**: Admin invites user to sub-region → validates user is in parent region → invitation created with 7-day expiration → user accepts/declines → on accept: user added to region
 12. **School Membership & Verification**: User searches NCES schools → joins school (pending membership) → gets vouched by verified school members (3 in bootstrap, 2 normally) → on verification: gains access to school Signal groups; becomes admin if enough vouches
