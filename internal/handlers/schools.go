@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -15,11 +16,21 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/services"
 )
 
+// GroupRepositoryInterface defines the methods from GroupRepository used by the school handler.
+type GroupRepositoryInterface interface {
+	GetBySchoolID(ctx context.Context, schoolID string) (*models.Group, error)
+	Create(ctx context.Context, req *models.CreateGroupRequest, creatorID string) (*models.Group, error)
+	IsUserMember(ctx context.Context, groupID, userID string) (bool, error)
+	JoinGroupTransactional(ctx context.Context, groupID, userID string) error
+	AddMember(ctx context.Context, groupID, userID string, isAdmin, isFoundingMember bool) error
+	ListByUser(ctx context.Context, userID string) ([]models.GroupWithDetails, error)
+}
+
 // SchoolHandler handles school NCES search and school-to-group linking.
 type SchoolHandler struct {
 	schoolRepo   *database.SchoolRepository
 	districtRepo *database.SchoolDistrictRepository
-	groupRepo    *database.GroupRepository
+	groupRepo    GroupRepositoryInterface
 	userRepo     *database.UserRepository
 	auditRepo    *database.AuditRepository
 	ncesService  services.NCESServiceInterface
@@ -29,7 +40,7 @@ type SchoolHandler struct {
 func NewSchoolHandler(
 	schoolRepo *database.SchoolRepository,
 	districtRepo *database.SchoolDistrictRepository,
-	groupRepo *database.GroupRepository,
+	groupRepo GroupRepositoryInterface,
 	userRepo *database.UserRepository,
 	auditRepo *database.AuditRepository,
 	ncesService services.NCESServiceInterface,

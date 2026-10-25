@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/config"
@@ -148,6 +149,76 @@ func (s *schoolTestSuite) cleanup(userIDs, groupIDs, schoolIDs, districtIDs []st
 		_, _ = s.db.ExecContext(ctx, "DELETE FROM audit_log WHERE user_id = ?", id)
 		_, _ = s.db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", id)
 	}
+}
+
+// raceConditionGroupRepo wraps GroupRepository to simulate the race condition where a competing
+// group is created between the initial lookup and the create attempt.
+type raceConditionGroupRepo struct {
+	delegate      *database.GroupRepository
+	schoolID      string
+	creatorID     string
+	competingGroup *models.Group
+	getBySchoolID int
+	mu            sync.Mutex
+}
+
+func (r *raceConditionGroupRepo) GetBySchoolID(ctx context.Context, schoolID string) (*models.Group, error) {
+	r.mu.Lock()
+	r.getBySchoolID++
+	callNum := r.getBySchoolID
+	r.mu.Unlock()
+
+	// First call: return nil to simulate no group existing
+	if callNum == 1 {
+		return nil, nil
+	}
+
+	// Second call: return the competing group (created during the first Create attempt)
+	if callNum == 2 && r.competingGroup != nil {
+		return r.competingGroup, nil
+	}
+
+	// Fallback to delegate for other schools or other calls
+	return r.delegate.GetBySchoolID(ctx, schoolID)
+}
+
+func (r *raceConditionGroupRepo) Create(ctx context.Context, req *models.CreateGroupRequest, creatorID string) (*models.Group, error) {
+	// If this is for our race condition school and we haven't created the competing group yet,
+	// create it now to force the duplicate key error on the actual Create call
+	if req.SchoolID != nil && *req.SchoolID == r.schoolID && r.competingGroup == nil {
+		competingReq := &models.CreateGroupRequest{
+			Name:       "Race Condition Competing Group",
+			Visibility: "unlisted",
+			SchoolID:   req.SchoolID,
+		}
+		competing, err := r.delegate.Create(ctx, competingReq, r.creatorID)
+		if err != nil {
+			return nil, err
+		}
+		r.mu.Lock()
+		r.competingGroup = competing
+		r.mu.Unlock()
+	}
+
+	// Now attempt the actual Create, which will fail with duplicate key error
+	return r.delegate.Create(ctx, req, creatorID)
+}
+
+// Forward all other methods to delegate
+func (r *raceConditionGroupRepo) AddMember(ctx context.Context, groupID, userID string, isAdmin, isFoundingMember bool) error {
+	return r.delegate.AddMember(ctx, groupID, userID, isAdmin, isFoundingMember)
+}
+
+func (r *raceConditionGroupRepo) IsUserMember(ctx context.Context, groupID, userID string) (bool, error) {
+	return r.delegate.IsUserMember(ctx, groupID, userID)
+}
+
+func (r *raceConditionGroupRepo) JoinGroupTransactional(ctx context.Context, groupID, userID string) error {
+	return r.delegate.JoinGroupTransactional(ctx, groupID, userID)
+}
+
+func (r *raceConditionGroupRepo) ListByUser(ctx context.Context, userID string) ([]models.GroupWithDetails, error) {
+	return r.delegate.ListByUser(ctx, userID)
 }
 
 // =============================================================================
@@ -621,7 +692,6 @@ func TestSchoolHandler_Join(t *testing.T) {
 	})
 
 	t.Run("handles race condition when group created concurrently", func(t *testing.T) {
-		// Create a school with no group
 		raceSchool := suite.createTestSchool("990000000009", "Race Condition School", "TX", &district.ID)
 		defer suite.cleanup(nil, nil, []string{raceSchool.ID}, nil)
 
@@ -629,25 +699,29 @@ func TestSchoolHandler_Join(t *testing.T) {
 		raceUser2 := suite.createTestUser("school_race_user2")
 		defer suite.cleanup([]string{raceUser1.ID, raceUser2.ID}, nil, nil, nil)
 
-		// Simulate race: another user creates the group first
-		createReq := &models.CreateGroupRequest{
-			Name:       "Race Condition Group",
-			Visibility: "unlisted",
-			SchoolID:   &raceSchool.ID,
+		// Wrap groupRepo to simulate the race condition:
+		// 1. First GetBySchoolID returns nil (no group exists)
+		// 2. During Create, inject competing group to force duplicate key error
+		// 3. Second GetBySchoolID returns the competing group
+		wrappedRepo := &raceConditionGroupRepo{
+			delegate:      suite.groupRepo,
+			schoolID:      raceSchool.ID,
+			creatorID:     raceUser2.ID,
+			getBySchoolID: 0,
 		}
-		existingGroup, err := suite.groupRepo.Create(context.Background(), createReq, raceUser2.ID)
-		if err != nil {
-			t.Fatalf("Failed to create group for race simulation: %v", err)
-		}
-		defer suite.cleanup(nil, []string{existingGroup.ID}, nil, nil)
+		originalHandler := suite.handler
+		suite.handler = NewSchoolHandler(suite.schoolRepo, suite.districtRepo, wrappedRepo, suite.userRepo, suite.auditRepo, nil)
 
-		// Now user1 tries to join; handler should find existing group and join it (not error)
+		// Now user1 tries to join; the race condition should be handled
 		req := httptest.NewRequest("POST", "/api/v1/schools/"+raceSchool.ID+"/join?id="+raceSchool.ID, nil)
 		ctx := middleware.ContextWithUser(req.Context(), suite.claimsForUser(raceUser1))
 		req = req.WithContext(ctx)
 
 		rec := httptest.NewRecorder()
 		suite.handler.Join(rec, req)
+
+		// Restore original handler
+		suite.handler = originalHandler
 
 		if rec.Code != http.StatusOK {
 			t.Fatalf("Expected status 200, got %d: %s", rec.Code, rec.Body.String())
@@ -659,17 +733,23 @@ func TestSchoolHandler_Join(t *testing.T) {
 		if body["status"] != "joined" {
 			t.Errorf("Expected status 'joined', got %v", body["status"])
 		}
-		if body["group_id"] != existingGroup.ID {
-			t.Errorf("Expected group_id %s, got %v", existingGroup.ID, body["group_id"])
+
+		// Verify the recovery path was exercised (GetBySchoolID called twice)
+		wrappedRepo.mu.Lock()
+		callCount := wrappedRepo.getBySchoolID
+		wrappedRepo.mu.Unlock()
+		if callCount != 2 {
+			t.Errorf("Expected GetBySchoolID to be called twice (first lookup + re-read after create race), got %d calls", callCount)
 		}
 
-		// Verify user1 is now a member
-		isMember, err := suite.groupRepo.IsUserMember(context.Background(), existingGroup.ID, raceUser1.ID)
+		// Verify user1 is a member of the group
+		groupID := body["group_id"].(string)
+		isMember, err := suite.groupRepo.IsUserMember(context.Background(), groupID, raceUser1.ID)
 		if err != nil {
 			t.Fatalf("Failed to check membership: %v", err)
 		}
 		if !isMember {
-			t.Error("Expected user1 to be a member after joining the existing group")
+			t.Error("Expected user1 to be a member after joining via race recovery")
 		}
 	})
 }
@@ -931,4 +1011,3 @@ func TestSchoolHandler_AuthRequired(t *testing.T) {
 		})
 	}
 }
-

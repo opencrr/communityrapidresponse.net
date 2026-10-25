@@ -3807,6 +3807,9 @@ func TestGroupRepository_SchoolIDUnique(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Failed to create lookup test school: %v", err)
 		}
+		defer func() {
+			_, _ = db.ExecContext(ctx, "DELETE FROM schools WHERE id = ?", lookupSchoolID)
+		}()
 
 		req := &models.CreateGroupRequest{
 			Name:       "Lookup School Group",
