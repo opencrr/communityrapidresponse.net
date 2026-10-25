@@ -196,14 +196,14 @@ func (h *GroupHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if validationMsg := validateStruct(&req); validationMsg != "" {
-		writeError(w, http.StatusBadRequest, "validation_error", validationMsg)
+	// Reject if school_id is included (check before validation to ensure this error takes precedence)
+	if req.SchoolID != nil {
+		writeError(w, http.StatusBadRequest, "school_id_not_allowed", "school_id is not allowed on group creation")
 		return
 	}
 
-	// Reject if school_id is included
-	if req.SchoolID != nil {
-		writeError(w, http.StatusBadRequest, "school_id_not_allowed", "school_id is not allowed on group creation")
+	if validationMsg := validateStruct(&req); validationMsg != "" {
+		writeError(w, http.StatusBadRequest, "validation_error", validationMsg)
 		return
 	}
 

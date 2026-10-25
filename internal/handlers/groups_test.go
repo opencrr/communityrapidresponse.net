@@ -4251,12 +4251,15 @@ func TestGroupHandler_Create_RejectsSchoolID(t *testing.T) {
 
 	var errResp map[string]interface{}
 	_ = json.NewDecoder(rec.Body).Decode(&errResp)
-	if errResp["error_code"] != "school_id_not_allowed" {
-		t.Errorf("Expected error_code 'school_id_not_allowed', got '%v'", errResp["error_code"])
+	if errResp["error"] != "school_id_not_allowed" {
+		t.Errorf("Expected error 'school_id_not_allowed', got '%v'", errResp["error"])
 	}
 
 	// Verify no group was created
-	groups, _ := suite.groupRepo.ListByUser(context.Background(), user.ID)
+	groups, err := suite.groupRepo.ListByUser(context.Background(), user.ID)
+	if err != nil {
+		t.Fatalf("Failed to list groups: %v", err)
+	}
 	for _, g := range groups {
 		if g.Name == "Should Fail" {
 			t.Error("Expected no group to be created when school_id is provided")
