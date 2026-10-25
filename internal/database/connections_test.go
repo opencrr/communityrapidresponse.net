@@ -1055,11 +1055,29 @@ func TestConnectionRepository_LeaveConnection_RevokesSecrets(t *testing.T) {
 	user1 := encCreateUser(t, db, "leave_secret_u1")
 	user2 := encCreateUser(t, db, "leave_secret_u2")
 	user3 := encCreateUser(t, db, "leave_secret_u3")
+	user4 := encCreateUser(t, db, "leave_secret_u4")
 
 	regionID := createConnectionTestRegion(t, db, "Secret Leave Region")
 	groupAID := createConnectionTestGroup(t, db, "Secret Leave GA", user1.ID, regionID)
 	groupBID := createConnectionTestGroup(t, db, "Secret Leave GB", user2.ID, regionID)
 	groupCID := createConnectionTestGroup(t, db, "Secret Leave GC", user3.ID, regionID)
+
+	// Add user4 as admin to both groupA and groupB
+	var err error
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
+		VALUES (?, ?, ?, TRUE, FALSE, NOW())
+	`, uuid.New().String(), groupAID, user4.ID)
+	if err != nil {
+		t.Fatalf("Failed to add user4 to groupA: %v", err)
+	}
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
+		VALUES (?, ?, ?, TRUE, FALSE, NOW())
+	`, uuid.New().String(), groupBID, user4.ID)
+	if err != nil {
+		t.Fatalf("Failed to add user4 to groupB: %v", err)
+	}
 
 	// Form connection with all three groups
 	proposal, _ := connRepo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
@@ -1073,7 +1091,7 @@ func TestConnectionRepository_LeaveConnection_RevokesSecrets(t *testing.T) {
 		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE connection_id = ?", connectionID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id IN (SELECT id FROM encrypted_secrets WHERE signal_group_id IS NOT NULL)")
 		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE signal_group_id IS NOT NULL")
-		cleanupConnectionTest(t, db, []string{groupAID, groupBID, groupCID}, []string{user1.ID, user2.ID, user3.ID}, []string{regionID}, []string{connectionID})
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID, groupCID}, []string{user1.ID, user2.ID, user3.ID, user4.ID}, []string{regionID}, []string{connectionID})
 	})
 
 	// Create a signal group and encrypted secret for this connection
@@ -1092,13 +1110,14 @@ func TestConnectionRepository_LeaveConnection_RevokesSecrets(t *testing.T) {
 		{UserID: user1.ID, WrappedDEK: "dek_u1"},
 		{UserID: user2.ID, WrappedDEK: "dek_u2"},
 		{UserID: user3.ID, WrappedDEK: "dek_u3"},
+		{UserID: user4.ID, WrappedDEK: "dek_u4"},
 	}
 	if err := secretRepo.Create(ctx, secret, wrappedKeys); err != nil {
 		t.Fatalf("Failed to create secret: %v", err)
 	}
 
 	// Group B leaves the connection
-	err := connRepo.LeaveConnection(ctx, connectionID, groupBID)
+	err = connRepo.LeaveConnection(ctx, connectionID, groupBID)
 	if err != nil {
 		t.Fatalf("LeaveConnection failed: %v", err)
 	}
@@ -1145,10 +1164,53 @@ func TestConnectionRepository_LeaveConnection_RevokesSecrets(t *testing.T) {
 		t.Error("user3 (survivor) should have group_rotation_pending=true")
 	}
 
-	// Verify user2 (groupB, leaving) key is deleted
+	// Verify user2 (groupB, leaving, no other groups) key is deleted
 	_, err = secretRepo.GetWrappedDEK(ctx, secret.ID, user2.ID)
 	if err == nil {
 		t.Error("user2 (leaving) key should be deleted")
+	}
+
+	// Verify user4 (admin of both groupB and groupA, overlapping) still has key with rotation flag
+	dek4, err := secretRepo.GetWrappedDEK(ctx, secret.ID, user4.ID)
+	if err != nil {
+		t.Fatalf("Failed to get user4 DEK: %v", err)
+	}
+	if dek4 != "dek_u4" {
+		t.Errorf("user4 (overlapping) key should be unchanged, got '%s'", dek4)
+	}
+
+	var grpRotPending4 bool
+	err = db.QueryRowContext(ctx, `
+		SELECT group_rotation_pending FROM encrypted_secret_keys
+		WHERE secret_id = ? AND user_id = ?
+	`, secret.ID, user4.ID).Scan(&grpRotPending4)
+	if err != nil {
+		t.Fatalf("Failed to query group rotation flag for user4: %v", err)
+	}
+	if !grpRotPending4 {
+		t.Error("user4 (overlapping) should have group_rotation_pending=true")
+	}
+
+	// Verify SubmitGroupRotation succeeds with user4 in the recipient set
+	newWrappedKeys := []models.WrappedKeyEntry{
+		{UserID: user1.ID, WrappedDEK: "new_dek_u1"},
+		{UserID: user3.ID, WrappedDEK: "new_dek_u3"},
+		{UserID: user4.ID, WrappedDEK: "new_dek_u4"},
+	}
+	err = secretRepo.SubmitGroupRotation(ctx, secret.ID, user4.ID, "new_payload", "new_iv", newWrappedKeys)
+	if err != nil {
+		t.Fatalf("SubmitGroupRotation failed: %v", err)
+	}
+
+	// Verify rotation completed successfully
+	updatedDek1, _ := secretRepo.GetWrappedDEK(ctx, secret.ID, user1.ID)
+	if updatedDek1 != "new_dek_u1" {
+		t.Errorf("user1 key should be rotated, got '%s'", updatedDek1)
+	}
+
+	updatedDek4, _ := secretRepo.GetWrappedDEK(ctx, secret.ID, user4.ID)
+	if updatedDek4 != "new_dek_u4" {
+		t.Errorf("user4 key should be rotated, got '%s'", updatedDek4)
 	}
 }
 
@@ -1164,11 +1226,29 @@ func TestGroupRepository_BlockGroup_RevokesSecrets(t *testing.T) {
 	user1 := encCreateUser(t, db, "block_secret_u1")
 	user2 := encCreateUser(t, db, "block_secret_u2")
 	user3 := encCreateUser(t, db, "block_secret_u3")
+	user4 := encCreateUser(t, db, "block_secret_u4")
 
 	regionID := createConnectionTestRegion(t, db, "Secret Block Region")
 	groupAID := createConnectionTestGroup(t, db, "Secret Block GA", user1.ID, regionID)
 	groupBID := createConnectionTestGroup(t, db, "Secret Block GB", user2.ID, regionID)
 	groupCID := createConnectionTestGroup(t, db, "Secret Block GC", user3.ID, regionID)
+
+	// Add user4 as admin to both groupA and groupC
+	var err error
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
+		VALUES (?, ?, ?, TRUE, FALSE, NOW())
+	`, uuid.New().String(), groupAID, user4.ID)
+	if err != nil {
+		t.Fatalf("Failed to add user4 to groupA: %v", err)
+	}
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
+		VALUES (?, ?, ?, TRUE, FALSE, NOW())
+	`, uuid.New().String(), groupCID, user4.ID)
+	if err != nil {
+		t.Fatalf("Failed to add user4 to groupC: %v", err)
+	}
 
 	// Form connection with all three groups
 	proposal, _ := connRepo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
@@ -1182,7 +1262,7 @@ func TestGroupRepository_BlockGroup_RevokesSecrets(t *testing.T) {
 		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE connection_id = ?", connectionID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id IN (SELECT id FROM encrypted_secrets WHERE signal_group_id IS NOT NULL)")
 		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE signal_group_id IS NOT NULL")
-		cleanupConnectionTest(t, db, []string{groupAID, groupBID, groupCID}, []string{user1.ID, user2.ID, user3.ID}, []string{regionID}, []string{connectionID})
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID, groupCID}, []string{user1.ID, user2.ID, user3.ID, user4.ID}, []string{regionID}, []string{connectionID})
 	})
 
 	// Create a signal group and encrypted secret for this connection
@@ -1201,13 +1281,14 @@ func TestGroupRepository_BlockGroup_RevokesSecrets(t *testing.T) {
 		{UserID: user1.ID, WrappedDEK: "dek_u1"},
 		{UserID: user2.ID, WrappedDEK: "dek_u2"},
 		{UserID: user3.ID, WrappedDEK: "dek_u3"},
+		{UserID: user4.ID, WrappedDEK: "dek_u4"},
 	}
 	if err := secretRepo.Create(ctx, secret, wrappedKeys); err != nil {
 		t.Fatalf("Failed to create secret: %v", err)
 	}
 
 	// Group A blocks Group C (evicting C from connection)
-	err := groupRepo.BlockGroup(ctx, groupAID, groupCID)
+	err = groupRepo.BlockGroup(ctx, groupAID, groupCID)
 	if err != nil {
 		t.Fatalf("BlockGroup failed: %v", err)
 	}
@@ -1250,9 +1331,52 @@ func TestGroupRepository_BlockGroup_RevokesSecrets(t *testing.T) {
 		t.Error("user1 (survivor) should have group_rotation_pending=true")
 	}
 
-	// Verify user3 (blocked group) key is deleted
+	// Verify user3 (blocked group, no other groups) key is deleted
 	_, err = secretRepo.GetWrappedDEK(ctx, secret.ID, user3.ID)
 	if err == nil {
 		t.Error("user3 (blocked) key should be deleted")
+	}
+
+	// Verify user4 (admin of both groupC and groupA, overlapping) still has key with rotation flag
+	dek4, err := secretRepo.GetWrappedDEK(ctx, secret.ID, user4.ID)
+	if err != nil {
+		t.Fatalf("Failed to get user4 DEK: %v", err)
+	}
+	if dek4 != "dek_u4" {
+		t.Errorf("user4 (overlapping) key should be unchanged, got '%s'", dek4)
+	}
+
+	var grpRotPending4 bool
+	err = db.QueryRowContext(ctx, `
+		SELECT group_rotation_pending FROM encrypted_secret_keys
+		WHERE secret_id = ? AND user_id = ?
+	`, secret.ID, user4.ID).Scan(&grpRotPending4)
+	if err != nil {
+		t.Fatalf("Failed to query group rotation flag for user4: %v", err)
+	}
+	if !grpRotPending4 {
+		t.Error("user4 (overlapping) should have group_rotation_pending=true")
+	}
+
+	// Verify SubmitGroupRotation succeeds with user4 in the recipient set
+	newWrappedKeys := []models.WrappedKeyEntry{
+		{UserID: user1.ID, WrappedDEK: "new_dek_u1"},
+		{UserID: user2.ID, WrappedDEK: "new_dek_u2"},
+		{UserID: user4.ID, WrappedDEK: "new_dek_u4"},
+	}
+	err = secretRepo.SubmitGroupRotation(ctx, secret.ID, user4.ID, "new_payload", "new_iv", newWrappedKeys)
+	if err != nil {
+		t.Fatalf("SubmitGroupRotation failed: %v", err)
+	}
+
+	// Verify rotation completed successfully
+	updatedDek1, _ := secretRepo.GetWrappedDEK(ctx, secret.ID, user1.ID)
+	if updatedDek1 != "new_dek_u1" {
+		t.Errorf("user1 key should be rotated, got '%s'", updatedDek1)
+	}
+
+	updatedDek4, _ := secretRepo.GetWrappedDEK(ctx, secret.ID, user4.ID)
+	if updatedDek4 != "new_dek_u4" {
+		t.Errorf("user4 key should be rotated, got '%s'", updatedDek4)
 	}
 }

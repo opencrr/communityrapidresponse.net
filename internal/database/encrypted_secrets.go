@@ -490,7 +490,8 @@ func (r *EncryptedSecretRepository) SubmitGroupRotation(ctx context.Context, sec
 }
 
 // RevokeConnectionSecretKeysForGroup deletes encrypted_secret_keys for users in a leaving group
-// and flags rekey_needed on users in surviving groups within the connection.
+// who are NOT entitled through another remaining member group, and flags group_rotation_pending
+// on users whose keys survive.
 func (r *EncryptedSecretRepository) RevokeConnectionSecretKeysForGroup(ctx context.Context, tx *sql.Tx, connID, groupID string) error {
 	// Get all encrypted secrets for this connection
 	// #nosec G101 -- variable name matches "secret" pattern, not a credential
@@ -542,17 +543,55 @@ func (r *EncryptedSecretRepository) RevokeConnectionSecretKeysForGroup(ctx conte
 		return fmt.Errorf("iterate leaving users: %w", err)
 	}
 
-	// Delete keys for leaving group members
-	if len(leavingUserIDs) > 0 {
+	// Get users entitled through remaining admin_only groups in the connection.
+	// These users should not have their keys deleted.
+	// Exclude the departing group from the entitled calculation.
+	entitledQuery := `
+		SELECT DISTINCT gm.user_id
+		FROM group_members gm
+		INNER JOIN connection_members cm ON gm.group_id = cm.group_id
+		WHERE cm.connection_id = ?
+		AND cm.group_id != ?
+		AND gm.is_admin = TRUE
+	`
+	rows, err = tx.QueryContext(ctx, entitledQuery, connID, groupID)
+	if err != nil {
+		return fmt.Errorf("get entitled users: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	entitledMap := make(map[string]bool)
+	for rows.Next() {
+		var userID string
+		if err := rows.Scan(&userID); err != nil {
+			return fmt.Errorf("scan entitled user id: %w", err)
+		}
+		entitledMap[userID] = true
+	}
+	if err = rows.Err(); err != nil {
+		return fmt.Errorf("iterate entitled users: %w", err)
+	}
+
+	// Filter leaving users to only those NOT entitled through another group
+	var usersToDelete []string
+	for _, uid := range leavingUserIDs {
+		if !entitledMap[uid] {
+			usersToDelete = append(usersToDelete, uid)
+		}
+	}
+
+	// Delete keys for departing-group users who are NOT entitled through another remaining member group
+	var rowsDeleted int64
+	if len(usersToDelete) > 0 {
 		secretPlaceholders := make([]string, len(secretIDs))
-		userPlaceholders := make([]string, len(leavingUserIDs))
-		args := make([]interface{}, 0, len(secretIDs)+len(leavingUserIDs))
+		userPlaceholders := make([]string, len(usersToDelete))
+		args := make([]interface{}, 0, len(secretIDs)+len(usersToDelete))
 
 		for i, sID := range secretIDs {
 			secretPlaceholders[i] = "?"
 			args = append(args, sID)
 		}
-		for i, uID := range leavingUserIDs {
+		for i, uID := range usersToDelete {
 			userPlaceholders[i] = "?"
 			args = append(args, uID)
 		}
@@ -564,64 +603,71 @@ func (r *EncryptedSecretRepository) RevokeConnectionSecretKeysForGroup(ctx conte
 			AND user_id IN (%s)
 		`, strings.Join(secretPlaceholders, ","), strings.Join(userPlaceholders, ","))
 
-		_, err = tx.ExecContext(ctx, deleteQuery, args...)
+		result, err := tx.ExecContext(ctx, deleteQuery, args...)
 		if err != nil {
 			return fmt.Errorf("delete leaving user keys: %w", err)
 		}
-	}
-
-	// Get users in surviving groups (members of other groups in the connection)
-	survivingUsersQuery := `
-		SELECT DISTINCT gm.user_id
-		FROM group_members gm
-		INNER JOIN connection_members cm ON gm.group_id = cm.group_id
-		WHERE cm.connection_id = ?
-		AND gm.group_id != ?
-	`
-	rows, err = tx.QueryContext(ctx, survivingUsersQuery, connID, groupID)
-	if err != nil {
-		return fmt.Errorf("get surviving group users: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var survivingUserIDs []string
-	for rows.Next() {
-		var userID string
-		if err := rows.Scan(&userID); err != nil {
-			return fmt.Errorf("scan surviving user id: %w", err)
-		}
-		survivingUserIDs = append(survivingUserIDs, userID)
-	}
-	if err = rows.Err(); err != nil {
-		return fmt.Errorf("iterate surviving users: %w", err)
-	}
-
-	// Flag group_rotation_pending for surviving users so they know to generate a fresh DEK
-	if len(survivingUserIDs) > 0 {
-		secretPlaceholders := make([]string, len(secretIDs))
-		userPlaceholders := make([]string, len(survivingUserIDs))
-		args := make([]interface{}, 0, len(secretIDs)+len(survivingUserIDs))
-
-		for i, sID := range secretIDs {
-			secretPlaceholders[i] = "?"
-			args = append(args, sID)
-		}
-		for i, uID := range survivingUserIDs {
-			userPlaceholders[i] = "?"
-			args = append(args, uID)
-		}
-
-		// #nosec G201 -- SQL string is parameterized with ? placeholders; no user input in format
-		updateQuery := fmt.Sprintf(`
-			UPDATE encrypted_secret_keys
-			SET group_rotation_pending = TRUE
-			WHERE secret_id IN (%s)
-			AND user_id IN (%s)
-		`, strings.Join(secretPlaceholders, ","), strings.Join(userPlaceholders, ","))
-
-		_, err = tx.ExecContext(ctx, updateQuery, args...)
+		rowsDeleted, err = result.RowsAffected()
 		if err != nil {
-			return fmt.Errorf("flag group rotation for survivors: %w", err)
+			return fmt.Errorf("get rows deleted: %w", err)
+		}
+	}
+
+	// Flag group_rotation_pending only on surviving rows if keys were actually deleted
+	if rowsDeleted > 0 {
+		// Get users in surviving groups (members of other groups in the connection)
+		survivingUsersQuery := `
+			SELECT DISTINCT gm.user_id
+			FROM group_members gm
+			INNER JOIN connection_members cm ON gm.group_id = cm.group_id
+			WHERE cm.connection_id = ?
+			AND gm.group_id != ?
+		`
+		rows, err = tx.QueryContext(ctx, survivingUsersQuery, connID, groupID)
+		if err != nil {
+			return fmt.Errorf("get surviving group users: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+
+		var survivingUserIDs []string
+		for rows.Next() {
+			var userID string
+			if err := rows.Scan(&userID); err != nil {
+				return fmt.Errorf("scan surviving user id: %w", err)
+			}
+			survivingUserIDs = append(survivingUserIDs, userID)
+		}
+		if err = rows.Err(); err != nil {
+			return fmt.Errorf("iterate surviving users: %w", err)
+		}
+
+		// Flag group_rotation_pending on surviving rows
+		if len(survivingUserIDs) > 0 {
+			secretPlaceholders := make([]string, len(secretIDs))
+			userPlaceholders := make([]string, len(survivingUserIDs))
+			args := make([]interface{}, 0, len(secretIDs)+len(survivingUserIDs))
+
+			for i, sID := range secretIDs {
+				secretPlaceholders[i] = "?"
+				args = append(args, sID)
+			}
+			for i, uID := range survivingUserIDs {
+				userPlaceholders[i] = "?"
+				args = append(args, uID)
+			}
+
+			// #nosec G201 -- SQL string is parameterized with ? placeholders; no user input in format
+			updateQuery := fmt.Sprintf(`
+				UPDATE encrypted_secret_keys
+				SET group_rotation_pending = TRUE
+				WHERE secret_id IN (%s)
+				AND user_id IN (%s)
+			`, strings.Join(secretPlaceholders, ","), strings.Join(userPlaceholders, ","))
+
+			_, err = tx.ExecContext(ctx, updateQuery, args...)
+			if err != nil {
+				return fmt.Errorf("flag group rotation for survivors: %w", err)
+			}
 		}
 	}
 
