@@ -338,6 +338,28 @@ func TestSecurityHeaders_HSTS_OnlyWhenSecure(t *testing.T) {
 	})
 }
 
+func TestSecurityHeaders_FormAction(t *testing.T) {
+	cspDirectives := "default-src 'self'; form-action 'self'"
+	cfg := &SecurityConfig{
+		SecureCookies: false,
+		CSPDirectives: cspDirectives,
+	}
+
+	handler := SecurityHeadersWithConfig(cfg)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest("GET", "/test", nil)
+	rec := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec, req)
+
+	actualCSP := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(actualCSP, "form-action 'self'") {
+		t.Errorf("Expected CSP to contain \"form-action 'self'\", got '%s'", actualCSP)
+	}
+}
+
 func TestResponseWriter(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wrapped := &responseWriter{ResponseWriter: w, status: http.StatusOK}

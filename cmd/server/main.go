@@ -272,6 +272,7 @@ func main() {
 		"style-src 'self' https://api.mapbox.com 'unsafe-inline'; " +
 		"img-src 'self' data: blob: https://api.mapbox.com; " +
 		"connect-src 'self' https://api.mapbox.com https://events.mapbox.com; " +
+		"form-action 'self'; " +
 		"worker-src blob:; " +
 		"child-src blob:; " +
 		"object-src 'none'; " +
