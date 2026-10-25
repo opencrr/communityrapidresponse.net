@@ -64,14 +64,14 @@ func (h *ConnectionHandler) ProposeConnection(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// Any member can propose connections (acceptance still requires consensus)
-	isMember, err := h.groupRepo.IsUserMember(r.Context(), proposerGroupID, claims.UserID)
+	// Only an admin can propose connections
+	isAdmin, err := h.groupRepo.IsUserAdmin(r.Context(), proposerGroupID, claims.UserID)
 	if err != nil {
-		writeServerError(w, r, err, "Failed to check membership", "connection", "propose")
+		writeServerError(w, r, err, "Failed to check admin status", "connection", "propose")
 		return
 	}
-	if !isMember {
-		writeError(w, http.StatusForbidden, "forbidden", "Must be a member of the proposing group")
+	if !isAdmin {
+		writeError(w, http.StatusForbidden, "not_group_admin", "Must be an admin of the proposing group")
 		return
 	}
 
