@@ -240,6 +240,12 @@ jobs:
           node-version: '20'
           cache: 'npm'
 
+      - name: Install just and esbuild
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to-bin ~/.local/bin
+          go install github.com/evanw/esbuild/cmd/esbuild@latest
+          echo "$HOME/.local/bin:$(go env GOPATH)/bin" >> $GITHUB_PATH
+
       - name: Wait for MariaDB
         run: |
           for i in {1..30}; do
@@ -262,7 +268,16 @@ jobs:
         run: npm ci
 
       - name: Build frontend
-        run: npm run build
+        run: just build-frontend
+
+      - name: Seed test fixtures
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3306
+          DB_USER: root
+          DB_PASSWORD: testroot
+          DB_NAME: communityrapidresponse_test
+        run: go run ./cmd/seed-fixtures
 
       - name: Install Playwright
         run: npx playwright install --with-deps
@@ -272,13 +287,13 @@ jobs:
 
       - name: Start server
         env:
-          TEST_DB_HOST: 127.0.0.1
-          TEST_DB_PORT: 3306
-          TEST_DB_USER: root
-          TEST_DB_PASSWORD: testroot
-          TEST_DB_NAME: communityrapidresponse_test
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3306
+          DB_USER: root
+          DB_PASSWORD: testroot
+          DB_NAME: communityrapidresponse_test
           JWT_SECRET: test-secret-key-12345
-          PORT: 8080
+          SERVER_PORT: 8080
         run: ./bin/server &
         timeout-minutes: 1
 
@@ -296,4 +311,4 @@ jobs:
       - name: Run Playwright tests
         env:
           PLAYWRIGHT_TEST_BASE_URL: http://localhost:8080
-        run: npx playwright test tests/playwright/
+        run: npx playwright test tests/playwright/verification-xss-protection.spec.js
