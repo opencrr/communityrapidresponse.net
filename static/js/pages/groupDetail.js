@@ -516,18 +516,22 @@ async function loadResources(groupId) {
         section.innerHTML = `
             <h2 class="group-detail__section-title">Resources</h2>
             <div class="resource-list">
-                ${resources.map(resource => `
+                ${resources.map(resource => {
+                    const validUrl = resource.url ? safeUrl(resource.url) : '';
+                    const urlHtml = validUrl
+                        ? `<a href="${escapeHtml(validUrl)}" target="_blank" rel="noopener noreferrer" class="resource-item__url">${escapeHtml(resource.url)}</a>`
+                        : (resource.url ? `<span class="resource-item__url">${escapeHtml(resource.url)}</span>` : '');
+                    return `
                     <div class="resource-item">
                         <div>
                             <div class="resource-item__title">${escapeHtml(resource.title)}</div>
-                            ${resource.url ? (safeUrl(resource.url)
-                                ? `<a href="${escapeHtml(safeUrl(resource.url))}" target="_blank" rel="noopener noreferrer" class="resource-item__url">${escapeHtml(resource.url)}</a>`
-                                : `<span class="resource-item__url">${escapeHtml(resource.url)}</span>`) : ''}
+                            ${urlHtml}
                             ${resource.description ? `<div class="resource-item__description">${escapeHtml(resource.description)}</div>` : ''}
                         </div>
                         ${resource.access_tier ? `<span class="tier-badge tier-badge--${resource.access_tier}">${formatAccessTier(resource.access_tier)}</span>` : ''}
                     </div>
-                `).join('')}
+                `;
+                }).join('')}
             </div>
         `;
     } catch (error) {
@@ -684,7 +688,6 @@ function formatDate(dateStr) {
         return 'N/A';
     }
 }
-
 
 export function cleanup() {}
 

@@ -230,18 +230,22 @@ async function loadResources(connectionId) {
             return;
         }
 
-        const listHtml = resources.map(resource => `
+        const listHtml = resources.map(resource => {
+            const validUrl = resource.url ? safeUrl(resource.url) : '';
+            const urlHtml = validUrl
+                ? `<a href="${escapeHtml(validUrl)}" target="_blank" rel="noopener noreferrer" class="resource-item__url">${escapeHtml(resource.url)}</a>`
+                : (resource.url ? `<span class="resource-item__url">${escapeHtml(resource.url)}</span>` : '');
+            return `
             <div class="resource-item">
                 <div>
                     <div class="resource-item__title">${escapeHtml(resource.title)}</div>
-                    ${resource.url ? (safeUrl(resource.url)
-                        ? `<a href="${escapeHtml(safeUrl(resource.url))}" target="_blank" rel="noopener noreferrer" class="resource-item__url">${escapeHtml(resource.url)}</a>`
-                        : `<span class="resource-item__url">${escapeHtml(resource.url)}</span>`) : ''}
+                    ${urlHtml}
                     ${resource.description ? `<div class="resource-item__description">${escapeHtml(resource.description)}</div>` : ''}
                 </div>
                 ${resource.visibility ? `<span class="visibility-badge visibility-badge--${resource.visibility}">${formatVisibility(resource.visibility)}</span>` : ''}
             </div>
-        `).join('');
+        `;
+        }).join('');
 
         section.innerHTML = `<h2 class="connection-detail__section-title">Shared Resources</h2><div class="resource-list">${listHtml}</div>`;
     } catch (error) {
@@ -630,7 +634,6 @@ function formatDate(dateStr) {
         return '';
     }
 }
-
 
 export function cleanup() {}
 

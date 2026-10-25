@@ -12,12 +12,12 @@ export function escapeHtml(text) {
 }
 
 export function safeUrl(rawUrl) {
-    if (!rawUrl) return '#';
+    if (!rawUrl) return '';
     try {
         const parsed = new URL(rawUrl, window.location.origin);
         if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
             return parsed.href;
         }
     } catch (e) { /* malformed URL */ }
-    return '#';
+    return '';
 }
