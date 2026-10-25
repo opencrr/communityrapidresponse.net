@@ -3,6 +3,8 @@ package tests
 import (
 	"bytes"
 	"context"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -230,29 +232,39 @@ func (s *EmailVerificationTestSuite) cleanup(userIDs ...string) {
 	}
 }
 
+func (s *EmailVerificationTestSuite) deriveEmailVerificationKey() []byte {
+	const label = "email_verification_key"
+	key, _ := hkdf.Key(sha256.New, []byte(s.jwtSecret), nil, label, 32)
+	return key
+}
+
 func (s *EmailVerificationTestSuite) generateExpiredToken(userID, email string) string {
+	key := s.deriveEmailVerificationKey()
 	claims := jwt.MapClaims{
 		"user_id": userID,
 		"email":   email,
+		"purpose": "email_verification",
 		"sub":     "email_verification",
 		"exp":     time.Now().Add(-1 * time.Hour).Unix(), // Expired 1 hour ago
 		"iat":     time.Now().Add(-25 * time.Hour).Unix(),
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	tokenString, _ := token.SignedString([]byte(s.jwtSecret))
+	tokenString, _ := token.SignedString(key)
 	return tokenString
 }
 
 func (s *EmailVerificationTestSuite) generateValidToken(userID, email string) string {
+	key := s.deriveEmailVerificationKey()
 	claims := jwt.MapClaims{
 		"user_id": userID,
 		"email":   email,
+		"purpose": "email_verification",
 		"sub":     "email_verification",
 		"exp":     time.Now().Add(24 * time.Hour).Unix(),
 		"iat":     time.Now().Unix(),
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	tokenString, _ := token.SignedString([]byte(s.jwtSecret))
+	tokenString, _ := token.SignedString(key)
 	return tokenString
 }
 
@@ -1030,6 +1042,56 @@ func TestE2E_ProtectedRoute_AllowsVerifiedUser(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("Expected status 200, got %d", resp.StatusCode)
+	}
+
+	// Cleanup
+	suite.cleanup(userID)
+}
+
+// =============================================================================
+// Security Tests: Email Verification Token Isolation
+// =============================================================================
+
+func TestE2E_SecurityEmailVerificationTokenCannotActAsSessionToken(t *testing.T) {
+	suite := SetupEmailVerificationTest(t, true)
+	suite.emailService.Reset()
+
+	// Register a user
+	regReq := map[string]string{
+		"username": "securitytest",
+		"email":    "securitytest@example.com",
+		"password": "testpassword123",
+	}
+
+	regResp := suite.request("POST", "/api/v1/auth/register", regReq, "")
+	defer func() { _ = regResp.Body.Close() }()
+
+	var regBody map[string]interface{}
+	_ = json.NewDecoder(regResp.Body).Decode(&regBody)
+	userID := regBody["user_id"].(string)
+
+	// Capture the verification token from the sent email
+	if len(suite.emailService.SentEmails) == 0 {
+		t.Fatal("Expected verification email to be sent")
+	}
+	verificationToken := suite.emailService.SentEmails[0].Token
+
+	// Try to use the verification token as a Bearer token to access /api/v1/users/me
+	// This should fail with 401 (Unauthorized)
+	resp := suite.request("GET", "/api/v1/users/me", nil, verificationToken)
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("Expected status 401 Unauthorized for email verification token used as Bearer, got %d", resp.StatusCode)
+	}
+
+	// Verify that email verification itself still works
+	verifyReq := fmt.Sprintf("/api/v1/auth/verify-email?token=%s", verificationToken)
+	verifyResp := suite.request("GET", verifyReq, nil, "")
+	defer func() { _ = verifyResp.Body.Close() }()
+
+	if verifyResp.StatusCode != http.StatusOK {
+		t.Errorf("Expected email verification to succeed with status 200, got %d", verifyResp.StatusCode)
 	}
 
 	// Cleanup

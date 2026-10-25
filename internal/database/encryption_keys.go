@@ -2,15 +2,46 @@ package database
 
 import (
 	"context"
+	"crypto/rsa"
+	"crypto/x509"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
 
 var ErrEncryptionKeyNotFound = errors.New("encryption key not found")
+
+func isValidPublicKey(publicKeyStr string) bool {
+	decoded, err := base64.StdEncoding.DecodeString(publicKeyStr)
+	if err != nil {
+		return false
+	}
+
+	pubKey, err := x509.ParsePKIXPublicKey(decoded)
+	if err != nil {
+		return false
+	}
+
+	rsaKey, ok := pubKey.(*rsa.PublicKey)
+	if !ok {
+		return false
+	}
+
+	if rsaKey.N.BitLen() != 2048 {
+		return false
+	}
+
+	if rsaKey.E != 65537 {
+		return false
+	}
+
+	return true
+}
 
 // EncryptionKeyRepository handles user encryption key database operations
 type EncryptionKeyRepository struct {
@@ -221,6 +252,10 @@ func (r *EncryptionKeyRepository) queryPublicKeys(ctx context.Context, query str
 		var entry models.PublicKeyEntry
 		if err := rows.Scan(&entry.UserID, &entry.PublicKey); err != nil {
 			return nil, err
+		}
+		if !isValidPublicKey(entry.PublicKey) {
+			slog.WarnContext(ctx, "skipping invalid public key", "user_id", entry.UserID)
+			continue
 		}
 		keys = append(keys, entry)
 	}

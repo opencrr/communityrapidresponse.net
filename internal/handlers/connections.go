@@ -64,14 +64,14 @@ func (h *ConnectionHandler) ProposeConnection(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// Any member can propose connections (acceptance still requires consensus)
-	isMember, err := h.groupRepo.IsUserMember(r.Context(), proposerGroupID, claims.UserID)
+	// Only an admin can propose connections
+	isAdmin, err := h.groupRepo.IsUserAdmin(r.Context(), proposerGroupID, claims.UserID)
 	if err != nil {
-		writeServerError(w, r, err, "Failed to check membership", "connection", "propose")
+		writeServerError(w, r, err, "Failed to check admin status", "connection", "propose")
 		return
 	}
-	if !isMember {
-		writeError(w, http.StatusForbidden, "forbidden", "Must be a member of the proposing group")
+	if !isAdmin {
+		writeError(w, http.StatusForbidden, "not_group_admin", "Must be an admin of the proposing group")
 		return
 	}
 
@@ -181,6 +181,9 @@ func (h *ConnectionHandler) RespondToProposal(w http.ResponseWriter, r *http.Req
 		}
 		if errors.Is(err, database.ErrAlreadyResponded) {
 			writeError(w, http.StatusConflict, "already_responded", "Group has already responded")
+			return
+		}
+		if writeDeadlockRetry(w, err) {
 			return
 		}
 		writeServerError(w, r, err, "Failed to respond to proposal", "connection", "respond")
@@ -607,6 +610,13 @@ func (h *ConnectionHandler) VoteOnChatProposal(w http.ResponseWriter, r *http.Re
 		}
 		if errors.Is(err, database.ErrChatProposalAlreadyVoted) {
 			writeError(w, http.StatusConflict, "already_voted", "Group has already voted")
+			return
+		}
+		if errors.Is(err, database.ErrConnectionSignalGroupLimitReached) {
+			writeError(w, http.StatusConflict, "limit_reached", "Connection signal group limit reached (max 5)")
+			return
+		}
+		if writeDeadlockRetry(w, err) {
 			return
 		}
 		writeServerError(w, r, err, "Failed to vote on chat proposal", "connection", "vote_chat")
@@ -1182,4 +1192,13 @@ func (h *ConnectionHandler) GetConnectionChatSecret(w http.ResponseWriter, r *ht
 		EncryptionIV:     secret.EncryptionIV,
 		WrappedDEK:       wrappedDEK,
 	})
+}
+
+// writeDeadlockRetry writes a retryable 409 if err is a database deadlock.
+func writeDeadlockRetry(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, database.ErrDeadlock) {
+		return false
+	}
+	writeError(w, http.StatusConflict, "deadlock_retry", "Please retry")
+	return true
 }

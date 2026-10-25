@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -251,6 +253,11 @@ func TestConnectionHandler_Propose_NonAdmin(t *testing.T) {
 	groupB := s.createTestGroup("Group NonAdmin B", admin.ID, []string{region.ID})
 	defer s.cleanup([]string{admin.ID, nonAdmin.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID}, nil)
 
+	// Add nonAdmin as a plain member (not admin) of groupA
+	if err := s.groupRepo.AddMember(context.Background(), groupA.ID, nonAdmin.ID, false, false); err != nil {
+		t.Fatalf("AddMember failed: %v", err)
+	}
+
 	body, _ := json.Marshal(models.ProposeConnectionRequest{
 		GroupIDs: []string{groupB.ID},
 	})
@@ -264,6 +271,22 @@ func TestConnectionHandler_Propose_NonAdmin(t *testing.T) {
 
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("Expected 403, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// Verify that an admin can still propose successfully
+	body, _ = json.Marshal(models.ProposeConnectionRequest{
+		GroupIDs: []string{groupB.ID},
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/connections?proposer_group_id="+groupA.ID, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	ctx = context.WithValue(req.Context(), middleware.UserContextKey, s.claimsForUser(admin))
+	req = req.WithContext(ctx)
+
+	rr = httptest.NewRecorder()
+	s.handler.ProposeConnection(rr, req)
+
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("Expected 201 for admin proposal, got %d: %s", rr.Code, rr.Body.String())
 	}
 }
 
@@ -1529,5 +1552,96 @@ func TestConnectionHandler_GetConnectionChatSecret_SuperuserBypass(t *testing.T)
 	_ = json.NewDecoder(rr.Body).Decode(&result)
 	if result.SecretID != secret.ID {
 		t.Errorf("Expected SecretID %s, got %s", secret.ID, result.SecretID)
+	}
+}
+
+func TestWriteDeadlockRetry_MapsTo409(t *testing.T) {
+	rr := httptest.NewRecorder()
+	wrapped := fmt.Errorf("respond: %w", database.ErrDeadlock)
+	if !writeDeadlockRetry(rr, wrapped) {
+		t.Fatal("Expected deadlock error to be handled")
+	}
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("Expected 409, got %d", rr.Code)
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
+		t.Fatalf("Failed to decode response: %v", err)
+	}
+	if body.Error != "deadlock_retry" {
+		t.Errorf("Expected error=deadlock_retry, got %q", body.Error)
+	}
+
+	rr = httptest.NewRecorder()
+	if writeDeadlockRetry(rr, errors.New("other")) {
+		t.Error("Non-deadlock error must not be handled")
+	}
+}
+
+func TestConnectionHandler_VoteOnChatProposal_LimitReached(t *testing.T) {
+	s := setupConnectionTestSuite(t)
+	ctx := context.Background()
+	user := s.createTestUser("conn_chat_limit_user", 1, false)
+	user.VouchVerified = true
+	region := s.createTestRegion("Conn Chat Limit Region", models.RegionTypeState, nil)
+	groupA := s.createTestGroup("Group Limit A", user.ID, []string{region.ID})
+	groupB := s.createTestGroup("Group Limit B", user.ID, []string{region.ID})
+	defer s.cleanup([]string{user.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID}, nil)
+
+	proposal, err := s.connectionRepo.ProposeConnection(ctx, groupA.ID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupB.ID},
+	})
+	if err != nil {
+		t.Fatalf("ProposeConnection failed: %v", err)
+	}
+	formResult, err := s.connectionRepo.RespondToProposal(ctx, proposal.ID, groupB.ID, true)
+	if err != nil || formResult.ConnectionID == nil {
+		t.Fatalf("Expected connection to be formed: %v", err)
+	}
+	connectionID := *formResult.ConnectionID
+	defer s.cleanup(nil, nil, nil, []string{connectionID})
+
+	// Six pending proposals can coexist; only five chats may be created.
+	const numProposals = 6
+	ids := make([]string, numProposals)
+	for i := range ids {
+		cp, err := s.connectionRepo.ProposeSignalChat(ctx, connectionID, groupA.ID, &models.ProposeConnectionChatRequest{
+			GroupName:   fmt.Sprintf("Limit Chat %d", i),
+			AccessLevel: "all_members",
+		})
+		if err != nil {
+			t.Fatalf("ProposeSignalChat %d failed: %v", i, err)
+		}
+		ids[i] = cp.ID
+	}
+	for i := 0; i < numProposals-1; i++ {
+		if _, err := s.connectionRepo.VoteOnChatProposal(ctx, ids[i], groupB.ID, true); err != nil {
+			t.Fatalf("VoteOnChatProposal %d failed: %v", i, err)
+		}
+	}
+
+	body, _ := json.Marshal(map[string]interface{}{"approve": true, "group_id": groupB.ID})
+	last := ids[numProposals-1]
+	req := httptest.NewRequest(http.MethodPost,
+		"/api/v1/connection-chat-proposals/"+last+"/vote?id="+last, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(context.WithValue(req.Context(), middleware.UserContextKey, s.claimsForUser(user)))
+
+	rr := httptest.NewRecorder()
+	s.handler.VoteOnChatProposal(rr, req)
+
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("Expected 409, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&errBody); err != nil {
+		t.Fatalf("Failed to decode response: %v", err)
+	}
+	if errBody.Error != "limit_reached" {
+		t.Errorf("Expected error=limit_reached, got %q", errBody.Error)
 	}
 }

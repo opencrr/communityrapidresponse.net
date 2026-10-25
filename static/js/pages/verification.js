@@ -103,6 +103,14 @@ export async function render(container) {
         </div>
     `;
 
+    // Populate region options with DOM APIs
+    if (!hasPendingRequest) {
+        const regionSelect = document.getElementById('region_id');
+        if (regionSelect) {
+            populateRegionOptions(regionSelect);
+        }
+    }
+
     // Bind form handlers
     if (hasPendingRequest) {
         bindCodeFormHandlers();
@@ -120,10 +128,6 @@ function renderAddressForm() {
         `<option value="${s.code}">${s.name}</option>`
     ).join('');
 
-    const regionOptions = availableRegions.map(r =>
-        `<option value="${r.id}">${r.name} (${r.type})</option>`
-    ).join('');
-
     return `
         <div class="privacy-notice">
             <div class="privacy-notice__icon">&#x1F512;</div>
@@ -139,7 +143,6 @@ function renderAddressForm() {
                 <label for="region_id" class="form-label">Community (optional)</label>
                 <select id="region_id" name="region_id" class="form-input">
                     <option value="">Auto-detect from address</option>
-                    ${regionOptions}
                 </select>
                 <p class="form-hint">Leave blank to auto-detect, or select an existing community.</p>
             </div>
@@ -276,6 +279,19 @@ function renderCodeEntryForm(postcardRef) {
             </div>
         </div>
     `;
+}
+
+/**
+ * Populate region options using DOM APIs
+ * @param {HTMLSelectElement} select - The region select element
+ */
+function populateRegionOptions(select) {
+    availableRegions.forEach(region => {
+        const option = document.createElement('option');
+        option.value = region.id;
+        option.textContent = `${region.name} (${region.type})`;
+        select.appendChild(option);
+    });
 }
 
 /**
