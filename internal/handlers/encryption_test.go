@@ -64,6 +64,22 @@ func generateTestECPublicKey(t *testing.T) string {
 	return base64.StdEncoding.EncodeToString(publicKeyDER)
 }
 
+// testRSA2048Keys holds pre-generated valid RSA-2048 test keys for use in handler tests
+var testRSA2048Keys = [...]string{
+	generateStaticRSA2048Key(), // testKey1
+	generateStaticRSA2048Key(), // testKey2
+	generateStaticRSA2048Key(), // testKey3
+	generateStaticRSA2048Key(), // testKey4
+	generateStaticRSA2048Key(), // testKey5
+	generateStaticRSA2048Key(), // testKey6
+}
+
+func generateStaticRSA2048Key() string {
+	privateKey, _ := rsa.GenerateKey(rand.Reader, 2048)
+	publicKeyDER, _ := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
+	return base64.StdEncoding.EncodeToString(publicKeyDER)
+}
+
 // encryptionTestSuite holds shared test dependencies for encryption handler tests.
 type encryptionTestSuite struct {
 	handler    *EncryptionHandler
@@ -1377,8 +1393,8 @@ func TestEncryptionHandler_GetPublicKeys_ByRegion(t *testing.T) {
 		WithArgs("region-abc").
 		WillReturnRows(
 			sqlmock.NewRows(columns).
-				AddRow("user-1", "pub-key-1").
-				AddRow("user-2", "pub-key-2"),
+				AddRow("user-1", testRSA2048Keys[0]).
+				AddRow("user-2", testRSA2048Keys[1]),
 		)
 
 	req := authenticatedRequest(http.MethodGet, "/api/v1/encryption/public-keys?region_id=region-abc", nil, testClaims())
@@ -1421,7 +1437,7 @@ func TestEncryptionHandler_GetPublicKeys_BySchool(t *testing.T) {
 		WithArgs("school-xyz").
 		WillReturnRows(
 			sqlmock.NewRows(columns).
-				AddRow("user-3", "pub-key-3"),
+				AddRow("user-3", testRSA2048Keys[2]),
 		)
 
 	req := authenticatedRequest(http.MethodGet, "/api/v1/encryption/public-keys?school_id=school-xyz", nil, testClaims())
@@ -1470,9 +1486,9 @@ func TestEncryptionHandler_GetPublicKeys_ByDistrict(t *testing.T) {
 		WithArgs("district-99").
 		WillReturnRows(
 			sqlmock.NewRows(columns).
-				AddRow("user-4", "pub-key-4").
-				AddRow("user-5", "pub-key-5").
-				AddRow("user-6", "pub-key-6"),
+				AddRow("user-4", testRSA2048Keys[3]).
+				AddRow("user-5", testRSA2048Keys[4]).
+				AddRow("user-6", testRSA2048Keys[5]),
 		)
 
 	req := authenticatedRequest(http.MethodGet, "/api/v1/encryption/public-keys?district_id=district-99", nil, testClaims())
@@ -1664,7 +1680,7 @@ func TestEncryptionHandler_GetPublicKeys_SuperuserBypassesMembership(t *testing.
 		WithArgs("region-abc").
 		WillReturnRows(
 			sqlmock.NewRows(columns).
-				AddRow("user-1", "pub-key-1"),
+				AddRow("user-1", testRSA2048Keys[0]),
 		)
 
 	req := authenticatedRequest(http.MethodGet, "/api/v1/encryption/public-keys?region_id=region-abc", nil, superuserClaims)
@@ -1706,9 +1722,9 @@ func TestEncryptionHandler_GetPublicKeys_ByConnection(t *testing.T) {
 		WithArgs("conn-abc").
 		WillReturnRows(
 			sqlmock.NewRows(columns).
-				AddRow("user-1", "pub-key-1").
-				AddRow("user-2", "pub-key-2").
-				AddRow("user-3", "pub-key-3"),
+				AddRow("user-1", testRSA2048Keys[0]).
+				AddRow("user-2", testRSA2048Keys[1]).
+				AddRow("user-3", testRSA2048Keys[2]),
 		)
 
 	req := authenticatedRequest(http.MethodGet, "/api/v1/encryption/public-keys?connection_id=conn-abc", nil, testClaims())
@@ -1802,7 +1818,7 @@ func TestEncryptionHandler_GetPublicKeys_SuperuserBypassesMembershipConnection(t
 		WithArgs("conn-any").
 		WillReturnRows(
 			sqlmock.NewRows(columns).
-				AddRow("user-1", "pub-key-1"),
+				AddRow("user-1", testRSA2048Keys[0]),
 		)
 
 	req := authenticatedRequest(http.MethodGet, "/api/v1/encryption/public-keys?connection_id=conn-any", nil, superuserClaims)
@@ -1845,8 +1861,8 @@ func TestEncryptionHandler_GetPublicKeys_ByConnectionAdminOnly(t *testing.T) {
 		WithArgs("conn-abc").
 		WillReturnRows(
 			sqlmock.NewRows(columns).
-				AddRow("admin-1", "pub-key-1").
-				AddRow("admin-2", "pub-key-2"),
+				AddRow("admin-1", testRSA2048Keys[0]).
+				AddRow("admin-2", testRSA2048Keys[1]),
 		)
 
 	req := authenticatedRequest(http.MethodGet, "/api/v1/encryption/public-keys?connection_id=conn-abc&access_level=admin_only", nil, testClaims())
@@ -1890,9 +1906,9 @@ func TestEncryptionHandler_GetPublicKeys_ByConnectionUnknownLevelDefaultsAllMemb
 		WithArgs("conn-abc").
 		WillReturnRows(
 			sqlmock.NewRows(columns).
-				AddRow("user-1", "pub-key-1").
-				AddRow("user-2", "pub-key-2").
-				AddRow("user-3", "pub-key-3"),
+				AddRow("user-1", testRSA2048Keys[0]).
+				AddRow("user-2", testRSA2048Keys[1]).
+				AddRow("user-3", testRSA2048Keys[2]),
 		)
 
 	req := authenticatedRequest(http.MethodGet, "/api/v1/encryption/public-keys?connection_id=conn-abc&access_level=bogus", nil, testClaims())
@@ -1960,8 +1976,8 @@ func TestEncryptionHandler_GetPublicKeys_ByGroup(t *testing.T) {
 		WithArgs(ownerGroupID).
 		WillReturnRows(
 			sqlmock.NewRows([]string{"user_id", "public_key"}).
-				AddRow("user-1", "pub-key-1").
-				AddRow("user-2", "pub-key-2"),
+				AddRow("user-1", testRSA2048Keys[0]).
+				AddRow("user-2", testRSA2048Keys[1]),
 		)
 
 	req := authenticatedRequest(http.MethodGet, "/api/v1/encryption/public-keys?group_id=sg-group-1", nil, testClaims())
@@ -2105,7 +2121,7 @@ func TestEncryptionHandler_GetPublicKeys_SuperuserBypassesMembershipGroup(t *tes
 		WithArgs(ownerGroupID).
 		WillReturnRows(
 			sqlmock.NewRows([]string{"user_id", "public_key"}).
-				AddRow("user-1", "pub-key-1"),
+				AddRow("user-1", testRSA2048Keys[0]),
 		)
 
 	req := authenticatedRequest(http.MethodGet, "/api/v1/encryption/public-keys?group_id=sg-any", nil, superuserClaims)
@@ -2153,8 +2169,8 @@ func TestEncryptionHandler_GetPublicKeys_ByOwnerGroup(t *testing.T) {
 		WithArgs(ownerGroupID).
 		WillReturnRows(
 			sqlmock.NewRows([]string{"user_id", "public_key"}).
-				AddRow("user-1", "pub-key-1").
-				AddRow("user-2", "pub-key-2"),
+				AddRow("user-1", testRSA2048Keys[0]).
+				AddRow("user-2", testRSA2048Keys[1]),
 		)
 
 	req := authenticatedRequest(http.MethodGet, "/api/v1/encryption/public-keys?owner_group_id="+ownerGroupID+"&access_tier=admin_only", nil, testClaims())
@@ -2300,7 +2316,7 @@ func TestEncryptionHandler_GetPublicKeys_SuperuserBypassesMembershipOwnerGroup(t
 		WithArgs(ownerGroupID).
 		WillReturnRows(
 			sqlmock.NewRows([]string{"user_id", "public_key"}).
-				AddRow("user-1", "pub-key-1"),
+				AddRow("user-1", testRSA2048Keys[0]),
 		)
 
 	req := authenticatedRequest(http.MethodGet, "/api/v1/encryption/public-keys?owner_group_id="+ownerGroupID+"&access_tier=trusted", nil, superuserClaims)
