@@ -760,7 +760,7 @@ func main() {
 			INSERT IGNORE INTO user_encryption_keys
 				(user_id, public_key, wrapped_private_key, key_salt, key_iv, created_at, rotated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, tk.userID, tk.key, "test-wrapped-key", "test-salt-24-chars-1234567890", "test-iv-16-chars!", now, now)
+		`, tk.userID, tk.key, "test-wrapped-key", "AAECAwQFBgcICQoLDA0ODw==", "AQIDBAUGBwgJCgw=", now, now)
 		if err != nil {
 			log.Fatalf("failed to insert encryption key for user %s: %v", tk.userID, err)
 		}

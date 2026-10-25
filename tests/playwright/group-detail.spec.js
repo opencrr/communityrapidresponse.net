@@ -205,10 +205,10 @@ test.describe('Group Detail', () => {
         // Create the group
         await page.getByRole('button', { name: 'Create' }).click();
 
-        // Wait for success toast and warning about skipped admin
+        // Wait for success toast and warning about skipped member
         // Bob (the other admin) has a malformed key, so he should be skipped
         await expect(page.getByText('Signal group created.')).toBeVisible();
-        await expect(page.getByText(/1 admin could not be included in this chat due to invalid encryption keys/)).toBeVisible();
+        await expect(page.getByText(/1 member could not be included in this chat due to invalid encryption keys/)).toBeVisible();
 
         // Verify group appears in the list
         await expect(page.getByText('Chat with Malformed Admin Key')).toBeVisible();
