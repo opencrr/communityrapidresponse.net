@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+
 	"github.com/opencrr/communityrapidresponse.net/internal/config"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
@@ -462,6 +464,102 @@ func TestJWTAuth_AuthenticateWithTypes(t *testing.T) {
 			t.Error("Expected error message in response body")
 		}
 	})
+
+	t.Run("rejects token without token_type", func(t *testing.T) {
+		handler := auth.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Error("Handler should not be called")
+		}))
+
+		// Create a token without token_type
+		now := time.Now()
+		claims := &Claims{
+			UserID:   "test-user-id",
+			Username: "testuser",
+			Email:    "test@example.com",
+			RegisteredClaims: jwt.RegisteredClaims{
+				ExpiresAt: jwt.NewNumericDate(now.Add(24 * time.Hour)),
+				IssuedAt:  jwt.NewNumericDate(now),
+				Issuer:    "test_issuer",
+				// Note: TokenType is deliberately omitted
+			},
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+		tokenStr, _ := token.SignedString([]byte(testJWTConfig().Secret))
+
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.Header.Set("Authorization", "Bearer "+tokenStr)
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("Expected status 403 for token without token_type, got %d", rec.Code)
+		}
+	})
+
+	t.Run("rejects token with wrong issuer", func(t *testing.T) {
+		handler := auth.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Error("Handler should not be called")
+		}))
+
+		// Create a token with wrong issuer
+		now := time.Now()
+		claims := &Claims{
+			UserID:    "test-user-id",
+			Username:  "testuser",
+			Email:     "test@example.com",
+			TokenType: TokenTypeFull,
+			RegisteredClaims: jwt.RegisteredClaims{
+				ExpiresAt: jwt.NewNumericDate(now.Add(24 * time.Hour)),
+				IssuedAt:  jwt.NewNumericDate(now),
+				Issuer:    "wrong_issuer",
+			},
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+		tokenStr, _ := token.SignedString([]byte(testJWTConfig().Secret))
+
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.Header.Set("Authorization", "Bearer "+tokenStr)
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("Expected status 401 for token with wrong issuer, got %d", rec.Code)
+		}
+	})
+
+	t.Run("rejects token signed with HS512", func(t *testing.T) {
+		handler := auth.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Error("Handler should not be called")
+		}))
+
+		// Create a token signed with HS512 instead of HS256
+		now := time.Now()
+		claims := &Claims{
+			UserID:    "test-user-id",
+			Username:  "testuser",
+			Email:     "test@example.com",
+			TokenType: TokenTypeFull,
+			RegisteredClaims: jwt.RegisteredClaims{
+				ExpiresAt: jwt.NewNumericDate(now.Add(24 * time.Hour)),
+				IssuedAt:  jwt.NewNumericDate(now),
+				Issuer:    "test_issuer",
+			},
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodHS512, claims)
+		tokenStr, _ := token.SignedString([]byte(testJWTConfig().Secret))
+
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.Header.Set("Authorization", "Bearer "+tokenStr)
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("Expected status 401 for HS512 token, got %d", rec.Code)
+		}
+	})
 }
 
 func TestTokenExpiration(t *testing.T) {
@@ -679,6 +777,45 @@ func TestJWTAuth_TokenRevocation(t *testing.T) {
 		// But claims should be nil (treated as unauthenticated)
 		if claimsInHandler != nil {
 			t.Error("Expected claims to be nil for blocked user in optional auth")
+		}
+	})
+
+	t.Run("OptionalAuthenticate passes through untyped token as unauthenticated", func(t *testing.T) {
+		auth := NewJWTAuth(testJWTConfig())
+
+		var claimsInHandler *Claims
+		handler := auth.OptionalAuthenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claimsInHandler = GetUserFromContext(r.Context())
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		// Create a token without token_type
+		now := time.Now()
+		claims := &Claims{
+			UserID:   "test-user-id",
+			Username: "testuser",
+			Email:    "test@example.com",
+			RegisteredClaims: jwt.RegisteredClaims{
+				ExpiresAt: jwt.NewNumericDate(now.Add(24 * time.Hour)),
+				IssuedAt:  jwt.NewNumericDate(now),
+				Issuer:    "test_issuer",
+			},
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+		tokenStr, _ := token.SignedString([]byte(testJWTConfig().Secret))
+
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.Header.Set("Authorization", "Bearer "+tokenStr)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		// Handler should still be called (it's optional auth)
+		if rec.Code != http.StatusOK {
+			t.Errorf("Expected status 200, got %d", rec.Code)
+		}
+		// Claims should be nil (rejected due to missing token_type)
+		if claimsInHandler != nil {
+			t.Error("Expected claims to be nil for untyped token in optional auth")
 		}
 	})
 

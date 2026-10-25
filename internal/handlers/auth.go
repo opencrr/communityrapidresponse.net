@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -47,8 +48,9 @@ const (
 
 // EmailVerificationClaims represents JWT claims for email verification tokens
 type EmailVerificationClaims struct {
-	UserID string `json:"user_id"`
-	Email  string `json:"email"`
+	UserID  string `json:"user_id"`
+	Email   string `json:"email"`
+	Purpose string `json:"purpose"`
 	jwt.RegisteredClaims
 }
 
@@ -1153,12 +1155,24 @@ func (h *AuthHandler) DeletionPreflight(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+// deriveEmailVerificationKey derives a key for email verification tokens using HKDF
+func (h *AuthHandler) deriveEmailVerificationKey() ([]byte, error) {
+	const label = "email_verification_key"
+	return hkdf.Key(sha256.New, []byte(h.jwtSecret), nil, label, 32)
+}
+
 // generateEmailVerificationToken generates a JWT token for email verification
 func (h *AuthHandler) generateEmailVerificationToken(userID, email string) (string, error) {
+	key, err := h.deriveEmailVerificationKey()
+	if err != nil {
+		return "", err
+	}
+
 	now := time.Now()
 	claims := &EmailVerificationClaims{
-		UserID: userID,
-		Email:  email,
+		UserID:  userID,
+		Email:   email,
+		Purpose: "email_verification",
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(now.Add(24 * time.Hour)),
 			IssuedAt:  jwt.NewNumericDate(now),
@@ -1167,16 +1181,21 @@ func (h *AuthHandler) generateEmailVerificationToken(userID, email string) (stri
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString([]byte(h.jwtSecret))
+	return token.SignedString(key)
 }
 
 // validateEmailVerificationToken validates an email verification JWT token
 func (h *AuthHandler) validateEmailVerificationToken(tokenString string) (*EmailVerificationClaims, error) {
+	key, err := h.deriveEmailVerificationKey()
+	if err != nil {
+		return nil, err
+	}
+
 	token, err := jwt.ParseWithClaims(tokenString, &EmailVerificationClaims{}, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+		if token.Method != jwt.SigningMethodHS256 {
 			return nil, errors.New("invalid signing method")
 		}
-		return []byte(h.jwtSecret), nil
+		return key, nil
 	})
 
 	if err != nil {
@@ -1191,6 +1210,11 @@ func (h *AuthHandler) validateEmailVerificationToken(tokenString string) (*Email
 	// Verify the subject is email_verification
 	if claims.Subject != "email_verification" {
 		return nil, errors.New("invalid token type")
+	}
+
+	// Verify the purpose claim
+	if claims.Purpose != "email_verification" {
+		return nil, errors.New("invalid token purpose")
 	}
 
 	return claims, nil
