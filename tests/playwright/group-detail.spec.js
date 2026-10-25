@@ -186,52 +186,31 @@ test.describe('Group Detail', () => {
         await expect(resourceLink).not.toBeVisible();
     });
 
-    test('admin can create restricted chat with member having malformed key, showing warning for skipped member', async ({ page }) => {
+    test('admin can create restricted chat with admin having malformed key, showing warning for skipped admin', async ({ page }) => {
+        // alice (admin) creates an admin_only chat
+        // bob (admin) has a malformed encryption key and will be skipped
+        // alice has a valid key and can encrypt the invite link
         await apiLogin(page, 'alice@test.com');
         await page.goto('/groups/group-seattle-ma');
-
-        // Mock the encryption public keys API to return keys for bob (valid) and liam (malformed)
-        await page.route('**/api/v1/encryption/public-keys*', async route => {
-            const url = route.request().url();
-            if (url.includes('owner_group_id=group-seattle-ma')) {
-                await route.fulfill({
-                    status: 200,
-                    contentType: 'application/json',
-                    body: JSON.stringify({
-                        public_keys: [
-                            {
-                                user_id: 'user-bob',
-                                public_key: '-----BEGIN RSA ENCRYPTION ISSUE-----' // Intentionally malformed
-                            },
-                            {
-                                user_id: 'user-liam',
-                                public_key: 'invalid_not_base64_@@##$$' // Malformed - will not import
-                            }
-                        ]
-                    })
-                });
-            } else {
-                await route.continue();
-            }
-        });
 
         // Open create signal group modal
         await page.getByRole('button', { name: '+ Create Signal Group' }).click();
         await expect(page.getByText('Create Signal Group')).toBeVisible();
 
-        // Fill in the form for a restricted chat
-        await page.getByLabel('Chat Name').fill('Chat with Malformed Key');
+        // Fill in the form for a restricted (admin_only) chat
+        await page.getByLabel('Chat Name').fill('Chat with Malformed Admin Key');
         await page.getByLabel('Admin Only').check();
         await page.getByLabel('Signal Invite Link').fill('https://signal.group/test-invite-abc123');
 
         // Create the group
         await page.getByRole('button', { name: 'Create' }).click();
 
-        // Wait for success toast and warning about skipped members
+        // Wait for success toast and warning about skipped admin
+        // Bob (the other admin) has a malformed key, so he should be skipped
         await expect(page.getByText('Signal group created.')).toBeVisible();
-        await expect(page.getByText(/\d+ member(s)? could not be included in this chat due to invalid encryption keys/)).toBeVisible();
+        await expect(page.getByText(/1 admin could not be included in this chat due to invalid encryption keys/)).toBeVisible();
 
         // Verify group appears in the list
-        await expect(page.getByText('Chat with Malformed Key')).toBeVisible();
+        await expect(page.getByText('Chat with Malformed Admin Key')).toBeVisible();
     });
 });

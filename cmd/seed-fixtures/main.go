@@ -746,11 +746,13 @@ func main() {
 		userID string
 		key    string
 	}{
-		// Valid keys for bob and carol
-		{userBob, generateTestRSA2048Key()},
+		// Valid key for alice (admin of Seattle MA)
+		{userAlice, generateTestRSA2048Key()},
+		// Valid key for carol (admin of Seattle Tenants Union)
 		{userCarol, generateTestRSA2048Key()},
-		// Malformed key for liam (will fail to import)
-		{userLiam, "invalid_not_base64_@@##$$"},
+		// Malformed key for bob (admin of Seattle MA, will fail to import)
+		// Used to test skipped admins in signal group creation
+		{userBob, "invalid_not_base64_@@##$$"},
 	}
 
 	for _, tk := range testKeys {
