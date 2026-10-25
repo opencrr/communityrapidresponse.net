@@ -629,7 +629,9 @@ func TestRegionRepository_IsUserAdmin_VerificationCheck(t *testing.T) {
 
 	// Create a user with is_admin=TRUE in the DB but no verification flags
 	user := &models.User{Username: "noverify", Email: "noverify@test.com", PasswordHash: "hash"}
-	_ = userRepo.Create(ctx, user)
+	if err := userRepo.Create(ctx, user); err != nil {
+		t.Fatalf("Failed to create user: %v", err)
+	}
 
 	// Create region
 	region := &models.GeographicRegion{
@@ -638,10 +640,18 @@ func TestRegionRepository_IsUserAdmin_VerificationCheck(t *testing.T) {
 		CreatedBy:  strPtr(user.ID),
 	}
 	geoJSON := `{"type":"Polygon","coordinates":[[[-122.5,37.7],[-122.4,37.7],[-122.4,37.8],[-122.5,37.8],[-122.5,37.7]]]}`
-	_ = regionRepo.Create(ctx, region, geoJSON)
+	if err := regionRepo.Create(ctx, region, geoJSON); err != nil {
+		t.Fatalf("Failed to create region: %v", err)
+	}
 
-	// Manually insert user_region with is_admin=TRUE but no verification flags
-	_, _ = db.ExecContext(ctx, "INSERT INTO user_regions (user_id, region_id, is_admin, joined_at) VALUES (?, ?, TRUE, NOW())", user.ID, region.ID)
+	// Insert user_region with is_admin=TRUE but no verification flags
+	if err := regionRepo.AddUserToRegion(ctx, user.ID, region.ID, true); err != nil {
+		t.Fatalf("Failed to add user to region: %v", err)
+	}
+	var rowAdmin bool
+	if err := db.QueryRowContext(ctx, "SELECT is_admin FROM user_regions WHERE user_id = ? AND region_id = ?", user.ID, region.ID).Scan(&rowAdmin); err != nil || !rowAdmin {
+		t.Fatalf("Setup: expected user_regions.is_admin=TRUE (err=%v, is_admin=%v)", err, rowAdmin)
+	}
 
 	// IsUserAdmin should return false because user lacks verification flags
 	isAdmin, err := regionRepo.IsUserAdmin(ctx, user.ID, region.ID)
@@ -672,19 +682,37 @@ func TestUserRepository_RevokeVouchAndAdmin_Atomic(t *testing.T) {
 
 	region := &models.GeographicRegion{Name: "Revoke Atomic Region", RegionType: models.RegionTypeCity, CreatedBy: strPtr(user.ID)}
 	geoJSON := `{"type":"Polygon","coordinates":[[[-122.5,37.7],[-122.4,37.7],[-122.4,37.8],[-122.5,37.8],[-122.5,37.7]]]}`
-	_ = regionRepo.Create(ctx, region, geoJSON)
-	_, _ = db.ExecContext(ctx, "INSERT INTO user_regions (user_id, region_id, is_admin, joined_at) VALUES (?, ?, TRUE, NOW())", user.ID, region.ID)
+	if err := regionRepo.Create(ctx, region, geoJSON); err != nil {
+		t.Fatalf("Failed to create region: %v", err)
+	}
+	if err := regionRepo.AddUserToRegion(ctx, user.ID, region.ID, true); err != nil {
+		t.Fatalf("Failed to add user to region: %v", err)
+	}
 	defer func() {
 		_, _ = db.ExecContext(ctx, "DELETE FROM user_regions WHERE region_id = ?", region.ID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
 	}()
 
-	// Failure path: a cancelled context must leave every field untouched.
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	if err := userRepo.RevokeVouchAndAdmin(cancelled, user.ID); err == nil {
-		t.Fatal("Expected error with cancelled context")
+	// Failure path: force a statement in the middle of the transaction (the tier
+	// reset, after the vouch flag and is_admin updates) to fail, then verify the
+	// earlier mutations were rolled back.
+	if _, err := db.ExecContext(ctx, "DROP TRIGGER IF EXISTS test_revoke_atomic_fail"); err != nil {
+		t.Skipf("cannot manage triggers: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TRIGGER test_revoke_atomic_fail BEFORE UPDATE ON users
+		FOR EACH ROW
+		BEGIN
+			IF NEW.id = '`+user.ID+`' AND NEW.verification_tier = 0 THEN
+				SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'forced failure';
+			END IF;
+		END`); err != nil {
+		t.Skipf("cannot create trigger: %v", err)
+	}
+	failErr := userRepo.RevokeVouchAndAdmin(ctx, user.ID)
+	_, _ = db.ExecContext(ctx, "DROP TRIGGER IF EXISTS test_revoke_atomic_fail")
+	if failErr == nil {
+		t.Fatal("Expected error from forced mid-transaction failure")
 	}
 	got, err := userRepo.GetByID(ctx, user.ID)
 	if err != nil {
@@ -694,7 +722,9 @@ func TestUserRepository_RevokeVouchAndAdmin_Atomic(t *testing.T) {
 		t.Errorf("Failed revoke must not partially apply: vouch=%v tier=%v", got.VouchVerified, got.VerificationTier)
 	}
 	var isAdmin bool
-	_ = db.QueryRowContext(ctx, "SELECT is_admin FROM user_regions WHERE user_id = ? AND region_id = ?", user.ID, region.ID).Scan(&isAdmin)
+	if err := db.QueryRowContext(ctx, "SELECT is_admin FROM user_regions WHERE user_id = ? AND region_id = ?", user.ID, region.ID).Scan(&isAdmin); err != nil {
+		t.Fatalf("Failed to read is_admin: %v", err)
+	}
 	if !isAdmin {
 		t.Error("Failed revoke must not clear is_admin")
 	}
@@ -703,11 +733,16 @@ func TestUserRepository_RevokeVouchAndAdmin_Atomic(t *testing.T) {
 	if err := userRepo.RevokeVouchAndAdmin(ctx, user.ID); err != nil {
 		t.Fatalf("RevokeVouchAndAdmin failed: %v", err)
 	}
-	got, _ = userRepo.GetByID(ctx, user.ID)
+	got, err = userRepo.GetByID(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("GetByID failed: %v", err)
+	}
 	if got.VouchVerified || got.VerificationTier != models.TierUnverified {
 		t.Errorf("Expected vouch revoked and tier unverified, got vouch=%v tier=%v", got.VouchVerified, got.VerificationTier)
 	}
-	_ = db.QueryRowContext(ctx, "SELECT is_admin FROM user_regions WHERE user_id = ? AND region_id = ?", user.ID, region.ID).Scan(&isAdmin)
+	if err := db.QueryRowContext(ctx, "SELECT is_admin FROM user_regions WHERE user_id = ? AND region_id = ?", user.ID, region.ID).Scan(&isAdmin); err != nil {
+		t.Fatalf("Failed to read is_admin: %v", err)
+	}
 	if isAdmin {
 		t.Error("Expected is_admin cleared")
 	}
