@@ -522,6 +522,103 @@ func TestSchoolHandler_Join(t *testing.T) {
 			t.Errorf("Expected status 401, got %d", rec.Code)
 		}
 	})
+
+	t.Run("blocked user gets 403 and is not re-added", func(t *testing.T) {
+		// Create school and group
+		blockedSchool := suite.createTestSchool("990000000007", "Blocked Test School", "TX", &district.ID)
+		defer suite.cleanup(nil, nil, []string{blockedSchool.ID}, nil)
+
+		blockedUser := suite.createTestUser("school_blocked_user")
+		defer suite.cleanup([]string{blockedUser.ID}, nil, nil, nil)
+
+		createReq := &models.CreateGroupRequest{
+			Name:       "Blocked Test Group",
+			Visibility: "unlisted",
+			SchoolID:   &blockedSchool.ID,
+		}
+		blockedGroup, err := suite.groupRepo.Create(context.Background(), createReq, user1.ID)
+		if err != nil {
+			t.Fatalf("Failed to create group: %v", err)
+		}
+		defer suite.cleanup(nil, []string{blockedGroup.ID}, nil, nil)
+
+		// Block the user from the group
+		if err := suite.groupRepo.BlockUser(context.Background(), blockedGroup.ID, blockedUser.ID, nil, nil); err != nil {
+			t.Fatalf("Failed to block user: %v", err)
+		}
+
+		// Attempt to join blocked group
+		req := httptest.NewRequest("POST", "/api/v1/schools/"+blockedSchool.ID+"/join?id="+blockedSchool.ID, nil)
+		ctx := middleware.ContextWithUser(req.Context(), suite.claimsForUser(blockedUser))
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Join(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("Expected status 403, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var body map[string]interface{}
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+
+		if body["error"] != "blocked" {
+			t.Errorf("Expected error 'blocked', got %v", body["error"])
+		}
+
+		// Verify user is not a member
+		isMember, err := suite.groupRepo.IsUserMember(context.Background(), blockedGroup.ID, blockedUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to check membership: %v", err)
+		}
+		if isMember {
+			t.Error("Expected user to not be a member after blocked join attempt")
+		}
+	})
+
+	t.Run("second join returns 409 conflict", func(t *testing.T) {
+		// Create school and group
+		secondJoinSchool := suite.createTestSchool("990000000008", "Second Join School", "TX", &district.ID)
+		defer suite.cleanup(nil, nil, []string{secondJoinSchool.ID}, nil)
+
+		secondJoinUser := suite.createTestUser("school_second_join_user")
+		defer suite.cleanup([]string{secondJoinUser.ID}, nil, nil, nil)
+
+		createReq := &models.CreateGroupRequest{
+			Name:       "Second Join Test Group",
+			Visibility: "unlisted",
+			SchoolID:   &secondJoinSchool.ID,
+		}
+		secondJoinGroup, err := suite.groupRepo.Create(context.Background(), createReq, user1.ID)
+		if err != nil {
+			t.Fatalf("Failed to create group: %v", err)
+		}
+		defer suite.cleanup(nil, []string{secondJoinGroup.ID}, nil, nil)
+
+		// First join - add user to group
+		if err := suite.groupRepo.AddMember(context.Background(), secondJoinGroup.ID, secondJoinUser.ID, false, false); err != nil {
+			t.Fatalf("Failed to add member: %v", err)
+		}
+
+		// Try joining again
+		req := httptest.NewRequest("POST", "/api/v1/schools/"+secondJoinSchool.ID+"/join?id="+secondJoinSchool.ID, nil)
+		ctx := middleware.ContextWithUser(req.Context(), suite.claimsForUser(secondJoinUser))
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Join(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("Expected status 409, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var body map[string]interface{}
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+
+		if body["error"] != "already_member" {
+			t.Errorf("Expected error 'already_member', got %v", body["error"])
+		}
+	})
 }
 
 // =============================================================================

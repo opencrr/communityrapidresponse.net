@@ -3641,3 +3641,83 @@ func TestGroupRepository_BlockAndRemoveMemberRevokesKeys(t *testing.T) {
 		}
 	}
 }
+
+// =============================================================================
+// JoinGroupTransactional Tests
+// =============================================================================
+
+func TestGroupRepository_JoinGroupTransactional(t *testing.T) {
+	db := testDB(t)
+	repo := NewGroupRepository(db)
+	ctx := context.Background()
+
+	creatorID := createGroupTestUser(t, db, "transact_join_creator")
+	regionID := createGroupTestRegion(t, db, "Transact Join Region")
+
+	group, err := repo.Create(ctx, &models.CreateGroupRequest{
+		Name:      "Transact Join Group",
+		RegionIDs: []string{regionID},
+	}, creatorID)
+	if err != nil {
+		t.Fatalf("Setup: Create failed: %v", err)
+	}
+
+	user1 := createGroupTestUser(t, db, "transact_join_user1")
+	user2 := createGroupTestUser(t, db, "transact_join_user2")
+	user3 := createGroupTestUser(t, db, "transact_join_user3")
+
+	t.Cleanup(func() {
+		cleanupGroupTest(t, db, []string{group.ID}, []string{creatorID, user1, user2, user3}, []string{regionID})
+	})
+
+	t.Run("successful join adds membership", func(t *testing.T) {
+		err := repo.JoinGroupTransactional(ctx, group.ID, user1)
+		if err != nil {
+			t.Fatalf("JoinGroupTransactional failed: %v", err)
+		}
+
+		isMember, err := repo.IsUserMember(ctx, group.ID, user1)
+		if err != nil {
+			t.Fatalf("IsUserMember failed: %v", err)
+		}
+		if !isMember {
+			t.Error("Expected user to be a member after join")
+		}
+	})
+
+	t.Run("returns ErrGroupAlreadyMember if user already a member", func(t *testing.T) {
+		// First join
+		err := repo.JoinGroupTransactional(ctx, group.ID, user2)
+		if err != nil {
+			t.Fatalf("Setup: First join failed: %v", err)
+		}
+
+		// Second join should fail
+		err = repo.JoinGroupTransactional(ctx, group.ID, user2)
+		if err != ErrGroupAlreadyMember {
+			t.Errorf("Expected ErrGroupAlreadyMember, got %v", err)
+		}
+	})
+
+	t.Run("returns ErrUserBlockedFromGroup if user is blocked", func(t *testing.T) {
+		// Block user3
+		if err := repo.BlockUser(ctx, group.ID, user3, nil, nil); err != nil {
+			t.Fatalf("Setup: BlockUser failed: %v", err)
+		}
+
+		// Try to join blocked group
+		err := repo.JoinGroupTransactional(ctx, group.ID, user3)
+		if err != ErrUserBlockedFromGroup {
+			t.Errorf("Expected ErrUserBlockedFromGroup, got %v", err)
+		}
+
+		// Verify user is not a member
+		isMember, err := repo.IsUserMember(ctx, group.ID, user3)
+		if err != nil {
+			t.Fatalf("IsUserMember failed: %v", err)
+		}
+		if isMember {
+			t.Error("Expected blocked user to not be a member")
+		}
+	})
+}
