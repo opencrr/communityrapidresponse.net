@@ -1063,14 +1063,21 @@ func TestConnectionRepository_LeaveConnection_RevokesSecrets(t *testing.T) {
 	groupCID := createConnectionTestGroup(t, db, "Secret Leave GC", user3.ID, regionID)
 
 	// Add user4 as admin to both groupA and groupB
-	_, _ = db.ExecContext(ctx, `
+	var err error
+	_, err = db.ExecContext(ctx, `
 		INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
 		VALUES (?, ?, ?, TRUE, FALSE, NOW())
 	`, uuid.New().String(), groupAID, user4.ID)
-	_, _ = db.ExecContext(ctx, `
+	if err != nil {
+		t.Fatalf("Failed to add user4 to groupA: %v", err)
+	}
+	_, err = db.ExecContext(ctx, `
 		INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
 		VALUES (?, ?, ?, TRUE, FALSE, NOW())
 	`, uuid.New().String(), groupBID, user4.ID)
+	if err != nil {
+		t.Fatalf("Failed to add user4 to groupB: %v", err)
+	}
 
 	// Form connection with all three groups
 	proposal, _ := connRepo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
@@ -1110,7 +1117,7 @@ func TestConnectionRepository_LeaveConnection_RevokesSecrets(t *testing.T) {
 	}
 
 	// Group B leaves the connection
-	err := connRepo.LeaveConnection(ctx, connectionID, groupBID)
+	err = connRepo.LeaveConnection(ctx, connectionID, groupBID)
 	if err != nil {
 		t.Fatalf("LeaveConnection failed: %v", err)
 	}
@@ -1185,21 +1192,6 @@ func TestConnectionRepository_LeaveConnection_RevokesSecrets(t *testing.T) {
 	}
 
 	// Verify SubmitGroupRotation succeeds with user4 in the recipient set
-	// First get the user's public keys for re-encryption
-	var u1PubKey, u3PubKey, u4PubKey string
-	err = db.QueryRowContext(ctx, "SELECT public_key FROM user_encryption_keys WHERE user_id = ?", user1.ID).Scan(&u1PubKey)
-	if err != nil {
-		t.Fatalf("Failed to get user1 public key: %v", err)
-	}
-	err = db.QueryRowContext(ctx, "SELECT public_key FROM user_encryption_keys WHERE user_id = ?", user3.ID).Scan(&u3PubKey)
-	if err != nil {
-		t.Fatalf("Failed to get user3 public key: %v", err)
-	}
-	err = db.QueryRowContext(ctx, "SELECT public_key FROM user_encryption_keys WHERE user_id = ?", user4.ID).Scan(&u4PubKey)
-	if err != nil {
-		t.Fatalf("Failed to get user4 public key: %v", err)
-	}
-
 	newWrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "new_dek_u1"},
 		{UserID: user3.ID, WrappedDEK: "new_dek_u3"},
@@ -1242,14 +1234,21 @@ func TestGroupRepository_BlockGroup_RevokesSecrets(t *testing.T) {
 	groupCID := createConnectionTestGroup(t, db, "Secret Block GC", user3.ID, regionID)
 
 	// Add user4 as admin to both groupA and groupC
-	_, _ = db.ExecContext(ctx, `
+	var err error
+	_, err = db.ExecContext(ctx, `
 		INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
 		VALUES (?, ?, ?, TRUE, FALSE, NOW())
 	`, uuid.New().String(), groupAID, user4.ID)
-	_, _ = db.ExecContext(ctx, `
+	if err != nil {
+		t.Fatalf("Failed to add user4 to groupA: %v", err)
+	}
+	_, err = db.ExecContext(ctx, `
 		INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
 		VALUES (?, ?, ?, TRUE, FALSE, NOW())
 	`, uuid.New().String(), groupCID, user4.ID)
+	if err != nil {
+		t.Fatalf("Failed to add user4 to groupC: %v", err)
+	}
 
 	// Form connection with all three groups
 	proposal, _ := connRepo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
@@ -1289,7 +1288,7 @@ func TestGroupRepository_BlockGroup_RevokesSecrets(t *testing.T) {
 	}
 
 	// Group A blocks Group C (evicting C from connection)
-	err := groupRepo.BlockGroup(ctx, groupAID, groupCID)
+	err = groupRepo.BlockGroup(ctx, groupAID, groupCID)
 	if err != nil {
 		t.Fatalf("BlockGroup failed: %v", err)
 	}

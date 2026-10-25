@@ -545,9 +545,16 @@ func (r *EncryptedSecretRepository) RevokeConnectionSecretKeysForGroup(ctx conte
 
 	// Get users entitled through remaining admin_only groups in the connection.
 	// These users should not have their keys deleted.
-	entitledPredicate := ConnectionChatUserAccessPredicate(string(models.ConnectionAccessLevelAdminOnly))
-	entitledQuery := fmt.Sprintf(`SELECT user_id FROM (%s) AS entitled_users`, entitledPredicate)
-	rows, err = tx.QueryContext(ctx, entitledQuery, connID)
+	// Exclude the departing group from the entitled calculation.
+	entitledQuery := `
+		SELECT DISTINCT gm.user_id
+		FROM group_members gm
+		INNER JOIN connection_members cm ON gm.group_id = cm.group_id
+		WHERE cm.connection_id = ?
+		AND cm.group_id != ?
+		AND gm.is_admin = TRUE
+	`
+	rows, err = tx.QueryContext(ctx, entitledQuery, connID, groupID)
 	if err != nil {
 		return fmt.Errorf("get entitled users: %w", err)
 	}
@@ -574,6 +581,7 @@ func (r *EncryptedSecretRepository) RevokeConnectionSecretKeysForGroup(ctx conte
 	}
 
 	// Delete keys for departing-group users who are NOT entitled through another remaining member group
+	var rowsDeleted int64
 	if len(usersToDelete) > 0 {
 		secretPlaceholders := make([]string, len(secretIDs))
 		userPlaceholders := make([]string, len(usersToDelete))
@@ -595,14 +603,18 @@ func (r *EncryptedSecretRepository) RevokeConnectionSecretKeysForGroup(ctx conte
 			AND user_id IN (%s)
 		`, strings.Join(secretPlaceholders, ","), strings.Join(userPlaceholders, ","))
 
-		_, err = tx.ExecContext(ctx, deleteQuery, args...)
+		result, err := tx.ExecContext(ctx, deleteQuery, args...)
 		if err != nil {
 			return fmt.Errorf("delete leaving user keys: %w", err)
+		}
+		rowsDeleted, err = result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("get rows deleted: %w", err)
 		}
 	}
 
 	// Flag group_rotation_pending only on surviving rows if keys were actually deleted
-	if len(usersToDelete) > 0 {
+	if rowsDeleted > 0 {
 		// Get users in surviving groups (members of other groups in the connection)
 		survivingUsersQuery := `
 			SELECT DISTINCT gm.user_id
