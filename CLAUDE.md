@@ -136,11 +136,10 @@ Key endpoint groups:
 2. **Postcard Verification**: User enters address (UI shows "address never stored") → Postgrid validates (rejects PO Boxes/CMRA) → Mapbox geocodes + extracts full hierarchy (state/county/city/locality/neighborhood) → region hierarchy created (with OSM boundaries where available) → user assigned to most specific region (neighborhood > locality > city) → postcard sent via Postgrid → address discarded from memory (NEVER written to DB) → user enters code → user gains read-only access (admin access requires vouch verification too)
 3. **Vouch Verification Request**: User enters address → Mapbox geocodes → pending `user_regions` entries created at all hierarchy levels (neighborhood through state) → user connects with verified neighbors (out-of-band) → 2 different fully verified users from same or shared ancestor region (up to city/county, NOT state) vouch via app → system validates (10/month limit, no circular patterns, ancestor-level matching) → verification cascades upward when threshold met → user gains vouch-verified status (read-only access, or admin access if already postcard-verified). Bootstrap mode still requires exact-region vouching.
 4. **Becoming an Admin**: User must complete BOTH postcard verification AND vouch verification → once both are complete, user gains full admin rights (create regions, manage groups, vouch for others)
-5. **User Blacklisting**: Admin proposes blacklist (requires ≥3 admins in region) → 3 admins vote to approve → user access revoked, cascades to sub-regions
-6. **Region Creation**: Admin (with both verifications) uses Mapbox Draw to create polygon → validated to ensure polygon is within a region where user has admin access (MariaDB `ST_Contains`) → type/parent hierarchy enforced (city→neighborhood→block) → stored in MariaDB
-7. **Region Deletion**: Superuser only → cascade deletes user_regions, signal_groups, and child regions
-8. **Signal Group Invite Update**: Admin proposes new invite link (requires ≥3 admins in region) → other admins vote → on 3rd approval: link updated + email notifications queued for all verified users → email says "log in to view new link" (link NOT included in email for security) → rate limited to 1 notification per user per group per 24h
-9. **Superuser Operations**: Superuser (created in DB with is_superuser=true) can search for any user → grant or revoke vouch verification → delete users → globally block/unblock users → this bypasses the normal vouch/consensus process for bootstrapping or special cases (all operations are single-actor and fully audit-logged)
+5. **Region Creation**: Admin (with both verifications) uses Mapbox Draw to create polygon → validated to ensure polygon is within a region where user has admin access (MariaDB `ST_Contains`) → type/parent hierarchy enforced (city→neighborhood→block) → stored in MariaDB
+6. **Region Deletion**: Superuser only → cascade deletes user_regions, signal_groups, and child regions
+7. **Signal Group Invite Update**: Admin proposes new invite link (requires ≥3 admins in region) → other admins vote → on 3rd approval: link updated + email notifications queued for all verified users → email says "log in to view new link" (link NOT included in email for security) → rate limited to 1 notification per user per group per 24h
+8. **Superuser Operations**: Superuser (created in DB with is_superuser=true) can search for any user → grant or revoke vouch verification → delete users → delete groups → globally block/unblock users → this bypasses the normal vouch/consensus process for bootstrapping or special cases (all operations are single-actor and fully audit-logged)
 10. **Sub-Region Membership (Self-Selection)**: Verified user requests to join admin-created sub-region (city block, custom neighborhood) → validates user is in parent region → request created with 7-day expiration → 2+ region admins vote to approve → on approval: user added to region (with admin flag if fully verified)
 11. **Sub-Region Membership (Admin Invitation)**: Admin invites user to sub-region → validates user is in parent region → invitation created with 7-day expiration → user accepts/declines → on accept: user added to region
 12. **School Membership & Verification**: User searches NCES schools → joins school (pending membership) → gets vouched by verified school members (3 in bootstrap, 2 normally) → on verification: gains access to school Signal groups; becomes admin if enough vouches
@@ -163,12 +162,11 @@ Key endpoint groups:
 - **Address Validation**: PO Boxes and CMRA addresses rejected; only residential/business street addresses accepted
 - **Email Security**: Sensitive data (invite links, verification codes, addresses) NEVER included in emails
 - Bcrypt password hashing (cost factor 12), minimum 12 characters
-- Rate limiting: 3 verification requests/30 days, 10 vouches/month, 5 blacklist proposals/month, 100 API requests/min/IP
+- Rate limiting: 3 verification requests/30 days, 10 vouches/month, 100 API requests/min/IP
 - **Auth rate limiting** (per IP): login 10/5min, register 3/hr, forgot-password 5/15min, reset-password 10/15min, resend-verification 3/15min
 - **Account lockout**: 10 failed login attempts → 15-minute lock; resets on successful login; audit-logged
 - Audit logging for all admin actions (90-day retention)
 - Only fully verified users (both postcard AND vouch) can vouch for others
-- Blacklisting requires minimum 3 admins in region (prevents abuse)
 
 ## Reference
 

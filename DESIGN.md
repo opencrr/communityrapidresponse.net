@@ -63,7 +63,6 @@ Users have two independent verification flags that can be obtained in any order:
   - Can vouch for new users
   - Can create geographic sub-regions **only within their verified city limits** (or county limits if in unincorporated area)
   - Can propose asset deletions (requires 3-admin consensus)
-  - Can propose user blacklisting (requires 3-admin consensus)
 - **Geographic Restrictions**:
   - Region creation limited to the municipal boundary (city/town) where postcard was verified
   - For unincorporated addresses, region creation limited to county boundary
@@ -80,7 +79,6 @@ Users have two independent verification flags that can be obtained in any order:
 | Create regions | ❌ | ❌ | ❌ | ✅ |
 | Create Signal groups | ❌ | ❌ | ❌ | ✅ |
 | Propose deletions | ❌ | ❌ | ❌ | ✅ |
-| Propose blacklisting | ❌ | ❌ | ❌ | ✅ |
 
 ### Superusers
 - **Creation**: Must be created directly in the database via CLI commands (no self-registration)
@@ -88,11 +86,12 @@ Users have two independent verification flags that can be obtained in any order:
   - All admin privileges globally (not limited to specific regions)
   - Can create regions anywhere (bypasses geographic containment checks)
   - Can delete any region
+  - Can delete any group
   - Can delete any user (single-actor, no consensus required)
   - Can globally block/unblock any user (single-actor, no consensus required)
   - Can grant/revoke vouch verification for any user
   - Can view and manage all users
-- **Accepted risk**: Superuser delete and global block are single-actor powers by design. This intentionally differs from region-scoped admin consensus rules (3-admin approval required for asset deletion). Mitigations: (1) DB-only superuser creation (no self-registration), (2) DB re-check on every admin call to verify superuser status, (3) comprehensive audit logging of all admin actions.
+- **Accepted risk**: Superuser region, group, and user deletion are single-actor powers by design. This intentionally differs from region-scoped admin consensus rules (3-admin approval required for asset deletion). Mitigations: (1) DB-only superuser creation (no self-registration), (2) DB re-check on every admin call to verify superuser status, (3) comprehensive audit logging of all admin actions.
 - **Management Commands**:
   - `just create-superuser` - Interactive superuser creation
   - `just promote-superuser EMAIL` - Promote existing user to superuser
@@ -2517,54 +2516,6 @@ Signal group invite links require 3-admin consensus to update. This prevents a s
 - Proposer's proposal counts as 1 automatic approval vote
 - Votes cannot be changed after submission
 - Proposal expires after 30 days if not resolved
-
-### 3-Admin User Blacklist
-
-Users who have joined a region surreptitiously (fraudulent verification, compromised vouches, etc.) can be blacklisted by admin consensus.
-
-**Prerequisites:**
-- Region must have **minimum 3 admins** to enable blacklisting
-- Regions with <3 admins cannot blacklist users (prevents abuse in small communities)
-
-**Blacklist Flow:**
-
-1. Admin identifies user who gained access through fraudulent means
-2. Admin proposes blacklist with required reason and optional evidence
-3. System validates region has ≥3 admins; rejects if insufficient
-4. System creates `blacklist_proposal` record
-5. Other admins in region receive notification
-6. Admins vote (approve/reject)
-7. When 3 approvals reached:
-   - User added to `blacklisted_users` table for that region
-   - User's access to region's Signal groups revoked (invite links no longer shown)
-   - User's `user_regions` entry for that region removed
-   - Any vouches given by the blacklisted user in that region invalidated
-   - Audit log entry created
-   - Blacklisted user notified (no details given to prevent gaming)
-8. If majority rejects before 3 approvals:
-   - Proposal marked as 'rejected'
-
-**Blacklist Effects:**
-- User cannot access Signal group invite links for the region
-- User cannot request verification for that region
-- User cannot be vouched for in that region
-- Blacklist applies to the specific region and its sub-regions
-- User retains access to other unrelated regions
-
-**Blacklist Scope:**
-- Blacklist cascades to all sub-regions of the blacklisted region
-- Example: Blacklisted from "Downtown" neighborhood → also blacklisted from all city blocks within Downtown
-
-**Appeal Process:**
-- Blacklisted users may appeal to Application Managers
-- Managers can remove blacklist entries with documented justification
-- All appeals and decisions recorded in audit log
-
-**Anti-Abuse Safeguards:**
-- Minimum 3-admin requirement prevents small cliques from weaponizing blacklists
-- All blacklist actions fully audited
-- Proposer cannot vote on their own proposal (their proposal is their vote)
-- Rate limit: Maximum 5 blacklist proposals per admin per month
 
 ## Security Considerations
 

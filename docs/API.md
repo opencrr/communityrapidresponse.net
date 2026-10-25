@@ -46,8 +46,7 @@ Global per-IP rate limiting is applied when `RATE_LIMIT_ENABLED=true` (default
 | `POST /api/v1/auth/reset-password`    | 10 / 15 min / IP   |
 | `POST /api/v1/auth/resend-verification` | 3 / 15 min / IP  |
 
-Application-level rate limits also apply to verification (3/30d/user), vouches
-(10/month/user), and blocklist proposals (5/month/user).
+Application-level rate limits also apply to verification (3/30d/user) and vouches (10/month/user).
 
 ## Endpoint Index
 
