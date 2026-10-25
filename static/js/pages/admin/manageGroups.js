@@ -342,6 +342,12 @@ async function handleCreateGroup() {
         // Encrypt invite link for all members
         const encrypted = await encryptForMembers(inviteLink, memberKeys);
 
+        if (encrypted.wrappedKeys.length === 0) {
+            errorElement.textContent = 'Could not create group: all members have invalid encryption keys.';
+            errorElement.classList.remove('hidden');
+            return;
+        }
+
         const data = {
             name: form.name.value.trim(),
             region_id: regionId,
@@ -547,6 +553,12 @@ async function handleUpdateLink(groupId, scopeParams) {
 
         // Encrypt the new link for admins only (during proposal phase)
         const encrypted = await encryptForMembers(newLink, adminKeys);
+
+        if (encrypted.wrappedKeys.length === 0) {
+            errorElement.textContent = 'Could not submit proposal: all admins have invalid encryption keys.';
+            errorElement.classList.remove('hidden');
+            return;
+        }
 
         await createSecretProposal(groupId, {
             encrypted_payload: encrypted.ciphertext,

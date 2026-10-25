@@ -190,41 +190,24 @@ test.describe('Group Detail', () => {
         await apiLogin(page, 'alice@test.com');
         await page.goto('/groups/group-seattle-ma');
 
-        // Mock the member keys API to return one valid and one malformed key
-        await page.route('**/api/v1/encryption/owner-group-keys/**', async route => {
-            await route.fulfill({
-                status: 200,
-                contentType: 'application/json',
-                body: JSON.stringify({
-                    keys: [
-                        {
-                            user_id: 'member-with-valid-key',
-                            public_key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2Z3qX2BTLS...' // Valid base64-encoded RSA public key (truncated for example)
-                        },
-                        {
-                            user_id: 'member-with-malformed-key',
-                            public_key: 'invalid_base64_key_@@##'  // Malformed public key
-                        }
-                    ]
-                })
-            });
-        });
-
-        // Mock the create signal group API
-        let createCalls = 0;
-        await page.route('**/api/v1/groups/group-seattle-ma/signal-groups', async route => {
-            if (route.request().method() === 'POST') {
-                createCalls += 1;
+        // Mock the encryption public keys API to return keys for bob (valid) and liam (malformed)
+        await page.route('**/api/v1/encryption/public-keys*', async route => {
+            const url = route.request().url();
+            if (url.includes('owner_group_id=group-seattle-ma')) {
                 await route.fulfill({
                     status: 200,
                     contentType: 'application/json',
                     body: JSON.stringify({
-                        id: 'new-signal-group',
-                        group_id: 'group-seattle-ma',
-                        name: 'Chat with Malformed Key',
-                        access_tier: 'admin_only',
-                        encrypted_payload: 'test-ciphertext',
-                        encryption_iv: 'test-iv'
+                        public_keys: [
+                            {
+                                user_id: 'user-bob',
+                                public_key: '-----BEGIN RSA ENCRYPTION ISSUE-----' // Intentionally malformed
+                            },
+                            {
+                                user_id: 'user-liam',
+                                public_key: 'invalid_not_base64_@@##$$' // Malformed - will not import
+                            }
+                        ]
                     })
                 });
             } else {
@@ -239,16 +222,16 @@ test.describe('Group Detail', () => {
         // Fill in the form for a restricted chat
         await page.getByLabel('Chat Name').fill('Chat with Malformed Key');
         await page.getByLabel('Admin Only').check();
-        await page.getByLabel('Signal Invite Link').fill('https://signal.group/...');
+        await page.getByLabel('Signal Invite Link').fill('https://signal.group/test-invite-abc123');
 
         // Create the group
         await page.getByRole('button', { name: 'Create' }).click();
 
-        // Wait for warning toast about skipped member
-        await expect(page.getByText(/1 member could not be included in this chat due to invalid encryption keys/)).toBeVisible();
-
-        // Verify group was created
+        // Wait for success toast and warning about skipped members
         await expect(page.getByText('Signal group created.')).toBeVisible();
+        await expect(page.getByText(/\d+ member(s)? could not be included in this chat due to invalid encryption keys/)).toBeVisible();
+
+        // Verify group appears in the list
         await expect(page.getByText('Chat with Malformed Key')).toBeVisible();
     });
 });

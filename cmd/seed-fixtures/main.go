@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"log"
 	"log/slog"
@@ -733,10 +737,53 @@ func main() {
 	slog.Info("group blocks seeded", "count", 1)
 
 	// =========================================================================
+	// Encryption Keys
+	// =========================================================================
+	slog.Info("seeding encryption keys...")
+
+	// Generate test RSA keys
+	testKeys := []struct {
+		userID string
+		key    string
+	}{
+		// Valid keys for bob and carol
+		{userBob, generateTestRSA2048Key()},
+		{userCarol, generateTestRSA2048Key()},
+		// Malformed key for liam (will fail to import)
+		{userLiam, "invalid_not_base64_@@##$$"},
+	}
+
+	for _, tk := range testKeys {
+		_, err := db.ExecContext(ctx, `
+			INSERT IGNORE INTO user_encryption_keys
+				(user_id, public_key, wrapped_private_key, key_salt, key_iv, created_at, rotated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`, tk.userID, tk.key, "test-wrapped-key", "test-salt-24-chars-1234567890", "test-iv-16-chars!", now, now)
+		if err != nil {
+			log.Fatalf("failed to insert encryption key for user %s: %v", tk.userID, err)
+		}
+	}
+	slog.Info("encryption keys seeded", "count", len(testKeys))
+
+	// =========================================================================
 	// Done
 	// =========================================================================
 	slog.Info("fixtures seeded successfully!")
 	printSummary()
+}
+
+// generateTestRSA2048Key generates a random RSA-2048 public key in base64-encoded SPKI format.
+// This is used for test fixtures.
+func generateTestRSA2048Key() string {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		log.Fatalf("failed to generate RSA key: %v", err)
+	}
+	publicKeyDER, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
+	if err != nil {
+		log.Fatalf("failed to marshal public key: %v", err)
+	}
+	return base64.StdEncoding.EncodeToString(publicKeyDER)
 }
 
 func strPtr(s string) *string {

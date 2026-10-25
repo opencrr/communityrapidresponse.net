@@ -415,6 +415,7 @@ async function handleCreateSignalGroupSubmit(groupId) {
     const requestData = { group_name: name, access_tier: accessTier };
     if (description) requestData.description = description;
 
+    let skippedUserIds = [];
     if (isRestricted) {
         try {
             const keysResponse = await getOwnerGroupPublicKeys(groupId, accessTier);
@@ -427,8 +428,10 @@ async function handleCreateSignalGroupSubmit(groupId) {
             requestData.encrypted_payload = encrypted.ciphertext;
             requestData.encryption_iv = encrypted.iv;
             requestData.wrapped_keys = encrypted.wrappedKeys;
-            if (encrypted.skippedUserIds && encrypted.skippedUserIds.length > 0) {
-                toast.warning(`${encrypted.skippedUserIds.length} member${encrypted.skippedUserIds.length !== 1 ? 's' : ''} could not be included in this chat due to invalid encryption keys.`);
+            skippedUserIds = encrypted.skippedUserIds || [];
+            if (encrypted.wrappedKeys.length === 0) {
+                showCreateSgError(errorEl, 'Could not create chat: all members have invalid encryption keys.');
+                return;
             }
         } catch (encryptError) {
             console.error('Encryption failed:', encryptError);
@@ -443,6 +446,9 @@ async function handleCreateSignalGroupSubmit(groupId) {
         await createSignalGroup(groupId, requestData);
         modal.closeModal();
         toast.success('Signal group created.');
+        if (skippedUserIds.length > 0) {
+            toast.warning(`${skippedUserIds.length} member${skippedUserIds.length !== 1 ? 's' : ''} could not be included in this chat due to invalid encryption keys.`);
+        }
         loadSignalGroups(groupId, true);
     } catch (error) {
         showCreateSgError(errorEl, error.data?.message || error.message || 'Failed to create signal group.');

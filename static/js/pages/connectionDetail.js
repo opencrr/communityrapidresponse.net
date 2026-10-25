@@ -428,6 +428,7 @@ async function handleProposeChatSubmit(connection) {
 
     // Restricted (admin_only) chats require an encrypted secret wrapped for the
     // connection's admins. all_members chats carry no encrypted bundle.
+    let skippedUserIds = [];
     if (accessLevel === 'admin_only') {
         try {
             const publicKeysResponse = await getConnectionPublicKeys(connection.id, 'admin_only');
@@ -443,8 +444,10 @@ async function handleProposeChatSubmit(connection) {
             requestData.encrypted_payload = encrypted.ciphertext;
             requestData.encryption_iv = encrypted.iv;
             requestData.wrapped_keys = encrypted.wrappedKeys;
-            if (encrypted.skippedUserIds && encrypted.skippedUserIds.length > 0) {
-                toast.warning(`${encrypted.skippedUserIds.length} admin${encrypted.skippedUserIds.length !== 1 ? 's' : ''} could not be included in this chat due to invalid encryption keys.`);
+            skippedUserIds = encrypted.skippedUserIds || [];
+            if (encrypted.wrappedKeys.length === 0) {
+                showProposeChatError(errorElement, 'Could not create chat: all admins have invalid encryption keys.');
+                return;
             }
         } catch (encryptError) {
             console.error('Encryption failed:', encryptError);
@@ -457,6 +460,9 @@ async function handleProposeChatSubmit(connection) {
         await proposeSignalChat(connection.id, requestData);
         modal.closeModal();
         toast.success('Signal chat proposed. Other group admins must approve.');
+        if (skippedUserIds.length > 0) {
+            toast.warning(`${skippedUserIds.length} admin${skippedUserIds.length !== 1 ? 's' : ''} could not be included in this chat due to invalid encryption keys.`);
+        }
         loadChatProposals(connection.id);
     } catch (error) {
         showProposeChatError(errorElement, error.data?.message || 'Failed to propose signal chat');

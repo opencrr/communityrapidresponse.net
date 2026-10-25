@@ -410,6 +410,12 @@ async function handleCreateChannel() {
         // Encrypt channel URL for all members
         const encrypted = await encryptForMembers(channelURL, memberKeys);
 
+        if (encrypted.wrappedKeys.length === 0) {
+            errorElement.textContent = 'Could not create channel: all members have invalid encryption keys.';
+            errorElement.classList.remove('hidden');
+            return;
+        }
+
         const data = {
             name: form.name.value.trim(),
             region_id: regionId,

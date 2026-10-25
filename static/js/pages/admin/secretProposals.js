@@ -545,6 +545,11 @@ async function handleFinalize(proposal, decryptedSecret) {
         // Re-encrypt the secret for all members
         const encrypted = await encryptForMembers(decryptedSecret, memberKeys);
 
+        if (encrypted.wrappedKeys.length === 0) {
+            toast.error('Could not finalize update: all members have invalid encryption keys.');
+            return;
+        }
+
         await finalizeSecretUpdate(proposal.encrypted_secret_id, {
             encrypted_payload: encrypted.ciphertext,
             encryption_iv: encrypted.iv,
