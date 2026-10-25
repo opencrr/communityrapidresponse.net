@@ -87,8 +87,8 @@ Users have two independent verification flags that can be obtained in any order:
   - Can create regions anywhere (bypasses geographic containment checks)
   - Can delete any region
   - Can delete any group
-  - Can delete any user (single-actor, no consensus required)
-  - Can globally block/unblock any user (single-actor, no consensus required)
+  - Can delete any non-superuser user other than themselves (single-actor, no consensus required)
+  - Can globally block any non-superuser user other than themselves, and unblock any blocked user (single-actor, no consensus required)
   - Can grant/revoke vouch verification for any user
   - Can view and manage all users
 - **Accepted risk**: Superuser region, group, and user deletion and global block/unblock are single-actor powers by design. This intentionally differs from region-scoped admin consensus rules (3-admin approval required for asset deletion). Mitigations: (1) DB-only superuser creation (no self-registration), (2) DB re-check on every admin call to verify superuser status, (3) comprehensive audit logging of all admin actions.
