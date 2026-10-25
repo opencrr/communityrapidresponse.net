@@ -157,7 +157,7 @@ async function renderGroupDetail(container, group) {
                         <div class="group-detail__section" style="margin-top: var(--space-6);">
                             <h2 class="group-detail__section-title">Admin</h2>
                             <div style="display: flex; flex-wrap: wrap; gap: var(--space-3);">
-                                <a href="/groups/${group.id}/manage" class="btn btn--secondary" data-link>Manage Group</a>
+                                <a href="/groups/${escapeHtml(group.id)}/manage" class="btn btn--secondary" data-link>Manage Group</a>
                             </div>
                             <div id="invite-links-section" class="mt-6"></div>
                         </div>
@@ -292,7 +292,7 @@ async function loadSignalGroups(groupId, isAdmin) {
                             <div class="card__body">
                                 <div class="group-card__name">${escapeHtml(sg.name)}</div>
                                 ${sg.description ? `<p style="margin-top: var(--space-2); font-size: var(--font-size-sm); color: var(--color-gray-600);">${escapeHtml(sg.description)}</p>` : ''}
-                                ${sg.access_tier ? `<span class="tier-badge tier-badge--${sg.access_tier}">${formatAccessTier(sg.access_tier)}</span>` : ''}
+                                ${sg.access_tier ? `<span class="tier-badge tier-badge--${escapeHtml(sg.access_tier)}">${formatAccessTier(sg.access_tier)}</span>` : ''}
                                 <div class="group-invite" style="margin-top: var(--space-3);">
                                     ${sg._decryptedLink ? `
                                         <span class="group-invite__link">${escapeHtml(sg._decryptedLink)}</span>
@@ -485,7 +485,7 @@ async function loadMeshtasticChannels(groupId) {
                         <div class="card__body">
                             <div class="group-card__name">${escapeHtml(ch.name)}</div>
                             ${ch.description ? `<p style="margin-top: var(--space-2); font-size: var(--font-size-sm); color: var(--color-gray-600);">${escapeHtml(ch.description)}</p>` : ''}
-                            ${ch.access_tier ? `<span class="tier-badge tier-badge--${ch.access_tier}">${formatAccessTier(ch.access_tier)}</span>` : ''}
+                            ${ch.access_tier ? `<span class="tier-badge tier-badge--${escapeHtml(ch.access_tier)}">${formatAccessTier(ch.access_tier)}</span>` : ''}
                         </div>
                     </div>
                 `).join('')}
@@ -528,7 +528,7 @@ async function loadResources(groupId) {
                             ${urlHtml}
                             ${resource.description ? `<div class="resource-item__description">${escapeHtml(resource.description)}</div>` : ''}
                         </div>
-                        ${resource.access_tier ? `<span class="tier-badge tier-badge--${resource.access_tier}">${formatAccessTier(resource.access_tier)}</span>` : ''}
+                        ${resource.access_tier ? `<span class="tier-badge tier-badge--${escapeHtml(resource.access_tier)}">${formatAccessTier(resource.access_tier)}</span>` : ''}
                     </div>
                 `;
                 }).join('')}

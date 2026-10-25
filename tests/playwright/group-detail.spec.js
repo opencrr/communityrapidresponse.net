@@ -136,11 +136,9 @@ test.describe('Group Detail', () => {
         const resourceLink = page.locator('a.resource-item__url').first();
         await expect(resourceLink).toBeVisible();
 
-        // Verify the href is normalized (quote should be encoded)
+        // Verify the href is normalized (quotes are percent-encoded)
         const href = await resourceLink.getAttribute('href');
-        expect(href).toContain('https://example.com/page');
-        expect(href).toContain('%22'); // Quote should be percent-encoded
-        expect(href).not.toContain('style=');
+        expect(href).toBe('https://example.com/page?q=%22style=%22background:red');
 
         // Verify no style attribute was injected
         const style = await resourceLink.getAttribute('style');

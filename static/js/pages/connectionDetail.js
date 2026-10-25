@@ -92,7 +92,7 @@ async function renderConnectionDetail(container, connection) {
                         <h2 class="connection-detail__section-title">Member Groups</h2>
                         <div class="discovery__results">
                             ${memberGroups.map(group => `
-                                <a href="/groups/${group.id}" class="connection-card" data-link>
+                                <a href="/groups/${escapeHtml(group.id)}" class="connection-card" data-link>
                                     <div style="font-weight: 500;">${escapeHtml(group.name)}</div>
                                     ${group.region_label ? `<div style="font-size: var(--font-size-sm); color: var(--color-gray-500); margin-top: var(--space-1);">${escapeHtml(group.region_label)}</div>` : ''}
                                 </a>
@@ -185,7 +185,7 @@ async function loadSignalChats(connectionId) {
                             <div style="font-weight: 500;">${escapeHtml(sg.group_name)}</div>
                             ${sg.description ? `<p style="font-size: var(--font-size-sm); color: var(--color-gray-600); margin-top: var(--space-1);">${escapeHtml(sg.description)}</p>` : ''}
                         </div>
-                        ${sg.access_tier ? `<span class="visibility-badge visibility-badge--${sg.access_tier}">${formatAccessLevel(sg.access_tier)}</span>` : ''}
+                        ${sg.access_tier ? `<span class="visibility-badge visibility-badge--${escapeHtml(sg.access_tier)}">${formatAccessLevel(sg.access_tier)}</span>` : ''}
                     </div>
                     <div class="group-invite" style="margin-top: var(--space-3);">
                         ${sg._decryptedLink ? `
@@ -242,7 +242,7 @@ async function loadResources(connectionId) {
                     ${urlHtml}
                     ${resource.description ? `<div class="resource-item__description">${escapeHtml(resource.description)}</div>` : ''}
                 </div>
-                ${resource.visibility ? `<span class="visibility-badge visibility-badge--${resource.visibility}">${formatVisibility(resource.visibility)}</span>` : ''}
+                ${resource.visibility ? `<span class="visibility-badge visibility-badge--${escapeHtml(resource.visibility)}">${formatVisibility(resource.visibility)}</span>` : ''}
             </div>
         `;
         }).join('');
