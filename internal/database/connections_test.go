@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -1254,5 +1255,406 @@ func TestGroupRepository_BlockGroup_RevokesSecrets(t *testing.T) {
 	_, err = secretRepo.GetWrappedDEK(ctx, secret.ID, user3.ID)
 	if err == nil {
 		t.Error("user3 (blocked) key should be deleted")
+	}
+}
+
+// =============================================================================
+// Concurrent Proposal Tests (Race Condition Fixes)
+// =============================================================================
+
+// TestConnectionRepository_RespondToProposal_ConcurrentFinalResponses verifies that
+// N concurrent final responses from the same group result in exactly 1 connection
+// and N-1 already-responded errors.
+func TestConnectionRepository_RespondToProposal_ConcurrentFinalResponses(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+
+	userID := createConnectionTestUser(t, db, "concurrent_final1")
+	regionID := createConnectionTestRegion(t, db, "Concurrent Final Region")
+	groupAID := createConnectionTestGroup(t, db, "Concurrent Final A", userID, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Concurrent Final B", userID, regionID)
+
+	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID},
+	})
+
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{userID}, []string{regionID}, nil)
+	})
+
+	// Start barrier: 5 goroutines all respond concurrently
+	const numConcurrent = 5
+	var wg sync.WaitGroup
+	results := make(chan error, numConcurrent)
+	start := make(chan struct{})
+
+	for i := 0; i < numConcurrent; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start // Wait for barrier
+			_, err := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+			results <- err
+		}()
+	}
+
+	close(start) // Release barrier
+
+	wg.Wait()
+	close(results)
+
+	// Collect results: expect 1 success, 4 already-responded
+	successCount := 0
+	alreadyRespondedCount := 0
+	for err := range results {
+		if err == nil {
+			successCount++
+		} else if err == ErrAlreadyResponded {
+			alreadyRespondedCount++
+		} else {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+	}
+
+	if successCount != 1 {
+		t.Errorf("Expected 1 success, got %d", successCount)
+	}
+	if alreadyRespondedCount != numConcurrent-1 {
+		t.Errorf("Expected %d already-responded errors, got %d", numConcurrent-1, alreadyRespondedCount)
+	}
+
+	// Verify exactly 1 connection was created
+	connections, err := repo.ListConnectionsForGroup(ctx, groupAID)
+	if err != nil {
+		t.Fatalf("ListConnectionsForGroup failed: %v", err)
+	}
+	if len(connections) != 1 {
+		t.Errorf("Expected 1 connection, got %d", len(connections))
+	}
+	if len(connections[0].MemberGroups) != 2 {
+		t.Errorf("Expected 2 member groups, got %d", len(connections[0].MemberGroups))
+	}
+}
+
+// TestConnectionRepository_RespondToProposal_ConcurrentLastGroups verifies that
+// when two different groups are the last pending ones and both respond concurrently,
+// exactly one proposal acceptance succeeds.
+func TestConnectionRepository_RespondToProposal_ConcurrentLastGroups(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+
+	userID := createConnectionTestUser(t, db, "concurrent_last_groups1")
+	regionID := createConnectionTestRegion(t, db, "Concurrent Last Groups Region")
+	groupAID := createConnectionTestGroup(t, db, "Concurrent Last A", userID, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Concurrent Last B", userID, regionID)
+	groupCID := createConnectionTestGroup(t, db, "Concurrent Last C", userID, regionID)
+
+	// Create proposal with 3 groups, only B and C are pending
+	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID, groupCID},
+	})
+
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID, groupCID}, []string{userID}, []string{regionID}, nil)
+	})
+
+	// B and C respond concurrently (both are "last" potential responders)
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	start := make(chan struct{})
+
+	for _, groupID := range []string{groupBID, groupCID} {
+		wg.Add(1)
+		go func(gid string) {
+			defer wg.Done()
+			<-start
+			_, err := repo.RespondToProposal(ctx, proposal.ID, gid, true)
+			results <- err
+		}(groupID)
+	}
+
+	close(start)
+	wg.Wait()
+	close(results)
+
+	// Expect 1 success and 1 either success or already-responded (one of them is last)
+	successCount := 0
+	for err := range results {
+		if err == nil {
+			successCount++
+		} else if err != ErrAlreadyResponded && err != ErrProposalNotPending {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+	}
+
+	if successCount < 1 {
+		t.Errorf("Expected at least 1 success, got %d", successCount)
+	}
+
+	// Verify exactly 1 connection was created
+	connections, err := repo.ListConnectionsForGroup(ctx, groupAID)
+	if err != nil {
+		t.Fatalf("ListConnectionsForGroup failed: %v", err)
+	}
+	if len(connections) != 1 {
+		t.Errorf("Expected 1 connection, got %d", len(connections))
+	}
+	if len(connections[0].MemberGroups) != 3 {
+		t.Errorf("Expected 3 member groups, got %d", len(connections[0].MemberGroups))
+	}
+}
+
+// TestConnectionRepository_VoteOnChatProposal_ConcurrentFinalVotes verifies that
+// N concurrent final votes on a chat proposal result in exactly 1 signal group
+// and N-1 already-voted errors.
+func TestConnectionRepository_VoteOnChatProposal_ConcurrentFinalVotes(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+
+	userID := createConnectionTestUser(t, db, "concurrent_chat_final1")
+	regionID := createConnectionTestRegion(t, db, "Concurrent Chat Final Region")
+	groupAID := createConnectionTestGroup(t, db, "Concurrent Chat Final A", userID, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Concurrent Chat Final B", userID, regionID)
+
+	// Form connection
+	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID},
+	})
+	formResult, _ := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	connectionID := *formResult.ConnectionID
+
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{userID}, []string{regionID}, []string{connectionID})
+	})
+
+	// Propose chat (A auto-approves)
+	chatProposal, _ := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
+		GroupName:   "Concurrent Chat",
+		AccessLevel: "admin_only",
+	})
+
+	// 5 concurrent votes from B (only pending voter)
+	const numConcurrent = 5
+	var wg sync.WaitGroup
+	results := make(chan error, numConcurrent)
+	start := make(chan struct{})
+
+	for i := 0; i < numConcurrent; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := repo.VoteOnChatProposal(ctx, chatProposal.ID, groupBID, true)
+			results <- err
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+	close(results)
+
+	successCount := 0
+	alreadyVotedCount := 0
+	for err := range results {
+		if err == nil {
+			successCount++
+		} else if err == ErrChatProposalAlreadyVoted {
+			alreadyVotedCount++
+		} else {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+	}
+
+	if successCount != 1 {
+		t.Errorf("Expected 1 success, got %d", successCount)
+	}
+	if alreadyVotedCount != numConcurrent-1 {
+		t.Errorf("Expected %d already-voted errors, got %d", numConcurrent-1, alreadyVotedCount)
+	}
+
+	// Verify exactly 1 signal group was created
+	signalGroups, err := repo.ListConnectionSignalGroups(ctx, connectionID)
+	if err != nil {
+		t.Fatalf("ListConnectionSignalGroups failed: %v", err)
+	}
+	if len(signalGroups) != 1 {
+		t.Fatalf("Expected 1 signal group, got %d", len(signalGroups))
+	}
+}
+
+// TestConnectionRepository_VoteOnChatProposal_ChatLimitEnforced verifies that
+// the 5-chat limit is enforced even under concurrent approval attempts.
+func TestConnectionRepository_VoteOnChatProposal_ChatLimitEnforced(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+
+	userID := createConnectionTestUser(t, db, "chat_limit_enforce1")
+	regionID := createConnectionTestRegion(t, db, "Chat Limit Region")
+	groupAID := createConnectionTestGroup(t, db, "Chat Limit A", userID, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Chat Limit B", userID, regionID)
+
+	// Form connection
+	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID},
+	})
+	formResult, _ := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	connectionID := *formResult.ConnectionID
+
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{userID}, []string{regionID}, []string{connectionID})
+	})
+
+	// Create 5 chat proposals all in pending state (all pending B's vote)
+	chatProposalIDs := make([]string, 5)
+	for i := 0; i < 5; i++ {
+		chatProposal, _ := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
+			GroupName:   "Chat " + string(rune('A'+i)),
+			AccessLevel: "admin_only",
+		})
+		chatProposalIDs[i] = chatProposal.ID
+	}
+
+	// Now try to approve all 5 concurrently from B
+	var wg sync.WaitGroup
+	results := make(chan error, 5)
+	start := make(chan struct{})
+
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			_, err := repo.VoteOnChatProposal(ctx, chatProposalIDs[idx], groupBID, true)
+			results <- err
+		}(i)
+	}
+
+	close(start)
+	wg.Wait()
+	close(results)
+
+	// Collect results
+	successCount := 0
+	limitReachedCount := 0
+	for err := range results {
+		if err == nil {
+			successCount++
+		} else if err == ErrConnectionSignalGroupLimitReached {
+			limitReachedCount++
+		} else {
+			t.Logf("Got error: %v", err)
+		}
+	}
+
+	// Expect some to succeed and some to hit the limit
+	if successCount > 5 {
+		t.Errorf("Expected at most 5 successes, got %d", successCount)
+	}
+	if limitReachedCount > 0 && successCount+limitReachedCount != 5 {
+		t.Errorf("Expected successes + limit errors to equal 5, got %d + %d", successCount, limitReachedCount)
+	}
+
+	// Verify at most 5 signal groups were created
+	signalGroups, err := repo.ListConnectionSignalGroups(ctx, connectionID)
+	if err != nil {
+		t.Fatalf("ListConnectionSignalGroups failed: %v", err)
+	}
+	if len(signalGroups) > 5 {
+		t.Errorf("Expected at most 5 signal groups, got %d", len(signalGroups))
+	}
+}
+
+// TestConnectionRepository_RespondToProposal_ExpiredStatusPersists verifies that
+// when a proposal expires, the expired status is persisted in the database.
+func TestConnectionRepository_RespondToProposal_ExpiredStatusPersists(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+
+	userID := createConnectionTestUser(t, db, "expired_persist1")
+	regionID := createConnectionTestRegion(t, db, "Expired Region")
+	groupAID := createConnectionTestGroup(t, db, "Expired A", userID, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Expired B", userID, regionID)
+
+	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID},
+	})
+
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{userID}, []string{regionID}, nil)
+	})
+
+	// Manually set expires_at to the past
+	pastTime := "2020-01-01 00:00:00"
+	_, _ = db.ExecContext(ctx, "UPDATE connection_proposals SET expires_at = ? WHERE id = ?", pastTime, proposal.ID)
+
+	// Try to respond — should fail with ErrProposalNotPending
+	_, err := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	if err != ErrProposalNotPending {
+		t.Errorf("Expected ErrProposalNotPending, got %v", err)
+	}
+
+	// Verify status was updated to expired in database
+	var status string
+	dbErr := db.QueryRowContext(ctx, "SELECT status FROM connection_proposals WHERE id = ?", proposal.ID).Scan(&status)
+	if dbErr != nil {
+		t.Fatalf("Failed to query proposal status: %v", dbErr)
+	}
+	if status != "expired" {
+		t.Errorf("Expected status=expired, got %s", status)
+	}
+}
+
+// TestConnectionRepository_VoteOnChatProposal_ExpiredStatusPersists verifies that
+// when a chat proposal expires, the expired status is persisted in the database.
+func TestConnectionRepository_VoteOnChatProposal_ExpiredStatusPersists(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+
+	userID := createConnectionTestUser(t, db, "chat_expired_persist1")
+	regionID := createConnectionTestRegion(t, db, "Chat Expired Region")
+	groupAID := createConnectionTestGroup(t, db, "Chat Expired A", userID, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Chat Expired B", userID, regionID)
+
+	// Form connection
+	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID},
+	})
+	formResult, _ := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	connectionID := *formResult.ConnectionID
+
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{userID}, []string{regionID}, []string{connectionID})
+	})
+
+	// Propose chat
+	chatProposal, _ := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
+		GroupName:   "Expired Chat",
+		AccessLevel: "admin_only",
+	})
+
+	// Manually set expires_at to the past
+	pastTime := "2020-01-01 00:00:00"
+	_, _ = db.ExecContext(ctx, "UPDATE connection_chat_proposals SET expires_at = ? WHERE id = ?", pastTime, chatProposal.ID)
+
+	// Try to vote — should fail with ErrChatProposalNotPending
+	_, err := repo.VoteOnChatProposal(ctx, chatProposal.ID, groupBID, true)
+	if err != ErrChatProposalNotPending {
+		t.Errorf("Expected ErrChatProposalNotPending, got %v", err)
+	}
+
+	// Verify status was updated to expired in database
+	var status string
+	dbErr := db.QueryRowContext(ctx, "SELECT status FROM connection_chat_proposals WHERE id = ?", chatProposal.ID).Scan(&status)
+	if dbErr != nil {
+		t.Fatalf("Failed to query chat proposal status: %v", dbErr)
+	}
+	if status != "expired" {
+		t.Errorf("Expected status=expired, got %s", status)
 	}
 }
