@@ -99,4 +99,90 @@ test.describe('Group Detail', () => {
         await expect(page.getByText('Signal group created.')).toBeVisible();
         await expect(page.getByText('New Open Chat')).toBeVisible();
     });
+
+    test('resource with quote in URL renders safely with normalized href', async ({ page }) => {
+        await apiLogin(page, 'alice@test.com');
+
+        // Mock the resources API to return a resource with a quote in the URL
+        await page.route('**/api/v1/groups/group-seattle-ma/resources', async route => {
+            if (route.request().method() === 'GET') {
+                await route.fulfill({
+                    status: 200,
+                    contentType: 'application/json',
+                    body: JSON.stringify({
+                        resources: [
+                            {
+                                id: 'test-quote-url',
+                                title: 'Quote in URL',
+                                url: 'https://example.com/page?q="style="background:red',
+                                description: 'Test resource with quote',
+                                access_tier: 'open'
+                            }
+                        ]
+                    })
+                });
+            } else {
+                await route.continue();
+            }
+        });
+
+        await page.goto('/groups/group-seattle-ma');
+
+        // Wait for resources to load
+        await expect(page.getByText('Resources')).toBeVisible();
+        await expect(page.getByText('Quote in URL')).toBeVisible();
+
+        // Find the link with this resource
+        const resourceLink = page.locator('a.resource-item__url').first();
+        await expect(resourceLink).toBeVisible();
+
+        // Verify the href is normalized (quotes are percent-encoded)
+        const href = await resourceLink.getAttribute('href');
+        expect(href).toBe('https://example.com/page?q=%22style=%22background:red');
+
+        // Verify no style attribute was injected
+        const style = await resourceLink.getAttribute('style');
+        expect(style).toBeNull();
+    });
+
+    test('javascript: URLs are not rendered as links', async ({ page }) => {
+        await apiLogin(page, 'alice@test.com');
+
+        // Mock the resources API to return a resource with a javascript: URL
+        await page.route('**/api/v1/groups/group-seattle-ma/resources', async route => {
+            if (route.request().method() === 'GET') {
+                await route.fulfill({
+                    status: 200,
+                    contentType: 'application/json',
+                    body: JSON.stringify({
+                        resources: [
+                            {
+                                id: 'test-js-url',
+                                title: 'Javascript URL',
+                                url: 'javascript:alert(1)',
+                                description: 'Test resource with javascript URL',
+                                access_tier: 'open'
+                            }
+                        ]
+                    })
+                });
+            } else {
+                await route.continue();
+            }
+        });
+
+        await page.goto('/groups/group-seattle-ma');
+
+        // Wait for resources to load
+        await expect(page.getByText('Resources')).toBeVisible();
+        await expect(page.getByText('Javascript URL', { exact: true })).toBeVisible();
+
+        // The javascript: URL should be rendered as a span, not a link
+        const resourceSpan = page.locator('span.resource-item__url:has-text("javascript:alert(1)")');
+        await expect(resourceSpan).toBeVisible();
+
+        // Verify there's no anchor tag for this URL
+        const resourceLink = page.locator('a.resource-item__url:has-text("javascript:alert(1)")');
+        await expect(resourceLink).not.toBeVisible();
+    });
 });
