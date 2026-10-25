@@ -339,9 +339,9 @@ func TestSecurityHeaders_HSTS_OnlyWhenSecure(t *testing.T) {
 }
 
 func TestSecurityHeaders_FormAction(t *testing.T) {
-	// This test verifies that the production CSP (from cmd/server/main.go) is correctly
-	// applied and contains the form-action directive to prevent form injection attacks.
-	// We import the production CSP constant here to ensure changes to the actual CSP are caught.
+	// This test verifies that the SecurityHeadersWithConfig middleware correctly
+	// applies the configured CSP header. The actual production CSP values and
+	// form-action requirement are tested in cmd/server/main_test.go.
 	expectedCSP := "default-src 'self'; " +
 		"script-src 'self' https://api.mapbox.com; " +
 		"style-src 'self' https://api.mapbox.com 'unsafe-inline'; " +

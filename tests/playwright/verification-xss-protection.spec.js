@@ -72,11 +72,11 @@ test.describe('Verification form XSS protection', () => {
 
     test('no injected elements exist in the form when regions have arbitrary tags', async ({ page }) => {
         const tagPayload = '<img src=x onerror=alert("xss")>';
-        let consoleMessageFired = false;
+        let dialogFired = false;
 
         // Set up page dialog handler before navigation
         page.on('dialog', () => {
-            consoleMessageFired = true;
+            dialogFired = true;
         });
 
         await page.route('**/api/v1/communities', async (route) => {
@@ -104,7 +104,7 @@ test.describe('Verification form XSS protection', () => {
         await expect(page.locator('img[src="x"]')).toHaveCount(0);
 
         // Verify no alert was triggered
-        expect(consoleMessageFired).toBe(false);
+        expect(dialogFired).toBe(false);
 
         // Verify the option text contains the raw payload
         const optionText = await page.locator('#region_id option:nth-child(2)').textContent();
