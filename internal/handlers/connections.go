@@ -183,6 +183,10 @@ func (h *ConnectionHandler) RespondToProposal(w http.ResponseWriter, r *http.Req
 			writeError(w, http.StatusConflict, "already_responded", "Group has already responded")
 			return
 		}
+		if errors.Is(err, database.ErrDeadlock) {
+			writeError(w, http.StatusConflict, "deadlock_retry", "Please retry")
+			return
+		}
 		writeServerError(w, r, err, "Failed to respond to proposal", "connection", "respond")
 		return
 	}
@@ -607,6 +611,10 @@ func (h *ConnectionHandler) VoteOnChatProposal(w http.ResponseWriter, r *http.Re
 		}
 		if errors.Is(err, database.ErrChatProposalAlreadyVoted) {
 			writeError(w, http.StatusConflict, "already_voted", "Group has already voted")
+			return
+		}
+		if errors.Is(err, database.ErrDeadlock) {
+			writeError(w, http.StatusConflict, "deadlock_retry", "Please retry")
 			return
 		}
 		writeServerError(w, r, err, "Failed to vote on chat proposal", "connection", "vote_chat")

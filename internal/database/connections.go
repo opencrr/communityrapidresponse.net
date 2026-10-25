@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -141,23 +142,22 @@ func (r *ConnectionRepository) RespondToProposal(ctx context.Context, proposalID
 			return fmt.Errorf("get proposal: %w", err)
 		}
 
-		// Check expiration first, then check if status is pending
+		// Check expiration first
 		if proposal.ExpiresAt != nil && time.Now().UTC().After(*proposal.ExpiresAt) {
 			// Attempt to mark as expired
-			_, expErr := tx.ExecContext(ctx, "UPDATE connection_proposals SET status = 'expired' WHERE id = ? AND status = 'pending'", proposalID)
+			expResult, expErr := tx.ExecContext(ctx, "UPDATE connection_proposals SET status = 'expired' WHERE id = ? AND status = 'pending'", proposalID)
 			if expErr != nil {
 				return fmt.Errorf("mark expired: %w", expErr)
 			}
-			// Set flag to return sentinel after transaction succeeds
-			isExpired = true
+			if affected, expErr := expResult.RowsAffected(); expErr == nil && affected == 1 {
+				// Set flag to return sentinel after transaction succeeds
+				isExpired = true
+			}
 			return nil
 		}
 
-		if proposal.Status != "pending" {
-			return ErrProposalNotPending
-		}
-
-		// Lock and verify group entry
+		// Lock and verify group entry BEFORE checking proposal status
+		// This ensures losing goroutines get ErrAlreadyResponded, not ErrProposalNotPending
 		var groupEntryID string
 		var groupStatus string
 		err = tx.QueryRowContext(ctx,
@@ -173,6 +173,11 @@ func (r *ConnectionRepository) RespondToProposal(ctx context.Context, proposalID
 
 		if groupStatus != "pending" {
 			return ErrAlreadyResponded
+		}
+
+		// Now check proposal status
+		if proposal.Status != "pending" {
+			return ErrProposalNotPending
 		}
 
 		// Update group's response with status predicate
@@ -202,8 +207,14 @@ func (r *ConnectionRepository) RespondToProposal(ctx context.Context, proposalID
 			if err != nil {
 				return fmt.Errorf("decline proposal: %w", err)
 			}
-			if affected, _ := declineResult.RowsAffected(); affected == 1 {
+			affected, errAff := declineResult.RowsAffected()
+			if errAff != nil {
+				return fmt.Errorf("rows affected: %w", errAff)
+			}
+			if affected == 1 {
 				proposal.Status = "declined"
+			} else if affected != 0 {
+				return ErrProposalNotPending
 			}
 		} else {
 			// Check if all groups have accepted using locking read
@@ -237,8 +248,14 @@ func (r *ConnectionRepository) RespondToProposal(ctx context.Context, proposalID
 				if err != nil {
 					return fmt.Errorf("accept proposal: %w", err)
 				}
-				if affected, _ := acceptResult.RowsAffected(); affected == 1 {
+				affected, errAff := acceptResult.RowsAffected()
+				if errAff != nil {
+					return fmt.Errorf("rows affected: %w", errAff)
+				}
+				if affected == 1 {
 					proposal.Status = "accepted"
+				} else if affected != 0 {
+					return ErrProposalNotPending
 				}
 			}
 		}
@@ -1048,23 +1065,22 @@ func (r *ConnectionRepository) VoteOnChatProposal(ctx context.Context, proposalI
 			return fmt.Errorf("load chat proposal: %w", loadErr)
 		}
 
-		// Check expiration first, then check if status is pending
+		// Check expiration first
 		if proposal.ExpiresAt != nil && time.Now().UTC().After(*proposal.ExpiresAt) {
 			// Attempt to mark as expired
-			_, expErr := tx.ExecContext(ctx, "UPDATE connection_chat_proposals SET status = 'expired' WHERE id = ? AND status = 'pending'", proposalID)
+			expResult, expErr := tx.ExecContext(ctx, "UPDATE connection_chat_proposals SET status = 'expired' WHERE id = ? AND status = 'pending'", proposalID)
 			if expErr != nil {
 				return fmt.Errorf("mark expired: %w", expErr)
 			}
-			// Set flag to return sentinel after transaction succeeds
-			isExpired = true
+			if affected, expErr := expResult.RowsAffected(); expErr == nil && affected == 1 {
+				// Set flag to return sentinel after transaction succeeds
+				isExpired = true
+			}
 			return nil
 		}
 
-		if proposal.Status != "pending" {
-			return ErrChatProposalNotPending
-		}
-
-		// Lock and verify the vote row
+		// Lock and verify the vote row BEFORE checking proposal status
+		// This ensures losing goroutines get ErrChatProposalAlreadyVoted, not ErrChatProposalNotPending
 		var voteID string
 		var voteStatus string
 		loadErr = tx.QueryRowContext(ctx,
@@ -1080,6 +1096,11 @@ func (r *ConnectionRepository) VoteOnChatProposal(ctx context.Context, proposalI
 
 		if voteStatus != "pending" {
 			return ErrChatProposalAlreadyVoted
+		}
+
+		// Now check proposal status
+		if proposal.Status != "pending" {
+			return ErrChatProposalNotPending
 		}
 
 		// Update vote with status predicate
@@ -1111,8 +1132,14 @@ func (r *ConnectionRepository) VoteOnChatProposal(ctx context.Context, proposalI
 			if updateErr != nil {
 				return fmt.Errorf("decline proposal: %w", updateErr)
 			}
-			if affected, _ := declineResult.RowsAffected(); affected == 1 {
+			affected, errAff := declineResult.RowsAffected()
+			if errAff != nil {
+				return fmt.Errorf("rows affected: %w", errAff)
+			}
+			if affected == 1 {
 				proposal.Status = "declined"
+			} else if affected != 0 {
+				return ErrChatProposalNotPending
 			}
 		} else {
 			// Check if all groups have approved (unanimous) using locking read
@@ -1196,8 +1223,14 @@ func (r *ConnectionRepository) VoteOnChatProposal(ctx context.Context, proposalI
 				if updateErr != nil {
 					return fmt.Errorf("approve proposal: %w", updateErr)
 				}
-				if affected, _ := approveResult.RowsAffected(); affected == 1 {
+				affected, errAff := approveResult.RowsAffected()
+				if errAff != nil {
+					return fmt.Errorf("rows affected: %w", errAff)
+				}
+				if affected == 1 {
 					proposal.Status = "approved"
+				} else if affected != 0 {
+					return ErrChatProposalNotPending
 				}
 			}
 		}
