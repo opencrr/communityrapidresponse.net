@@ -15,6 +15,17 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/services"
 )
 
+// ptrStringsEqual compares two *string pointers for value equality (nil-safe)
+func ptrStringsEqual(a, b *string) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
 func testMFAService(t *testing.T) *services.MFAService {
 	cfg := &config.MFAConfig{
 		EncryptionKey: "01234567890123456789012345678901",
@@ -539,7 +550,9 @@ func TestMFAHandler_BruteForceProtection(t *testing.T) {
 		mfaService := testMFAService(t)
 		backupCodes, _ := mfaService.GenerateBackupCodes(10)
 		hashedCodes, _ := mfaService.HashBackupCodes(backupCodes)
-		_ = userRepo.EnableMFA(context.Background(), user.ID, hashedCodes)
+		if err := userRepo.UpdateBackupCodes(context.Background(), user.ID, hashedCodes); err != nil {
+			t.Fatal("Failed to update backup codes:", err)
+		}
 
 		pendingToken, _ := jwtAuth.GenerateTokenWithType(user, middleware.TokenTypePendingMFA)
 		body := map[string]string{"backup_code": backupCodes[0]}
@@ -589,6 +602,7 @@ func TestMFAHandler_BruteForceProtection(t *testing.T) {
 		}
 	})
 }
+
 func TestMFAHandler_InitSetup_AlreadyEnabled(t *testing.T) {
 	db := testDB(t)
 	userRepo := database.NewUserRepository(db)
@@ -598,16 +612,16 @@ func TestMFAHandler_InitSetup_AlreadyEnabled(t *testing.T) {
 
 	// Create user with MFA already enabled
 	user := createTestUserForMFA(t, db, userRepo, "already_enabled")
-	
+
 	key, _ := mfaService.GenerateSecret(user.Email)
 	encryptedSecret, _ := mfaService.EncryptSecret(key.Secret())
 	backupCodes, _ := mfaService.GenerateBackupCodes(10)
 	hashedCodes, _ := mfaService.HashBackupCodes(backupCodes)
-	
+
 	// Store original secret and backup codes
 	_ = userRepo.SetMFASecret(context.Background(), user.ID, encryptedSecret)
 	_ = userRepo.EnableMFA(context.Background(), user.ID, hashedCodes)
-	
+
 	originalUser, _ := userRepo.GetByID(context.Background(), user.ID)
 	originalSecret := originalUser.MFASecret
 	originalBackupCodes := originalUser.MFABackupCodes
@@ -628,10 +642,10 @@ func TestMFAHandler_InitSetup_AlreadyEnabled(t *testing.T) {
 
 		// Verify secret and backup codes are unchanged
 		updatedUser, _ := userRepo.GetByID(context.Background(), user.ID)
-		if updatedUser.MFASecret != originalSecret {
+		if !ptrStringsEqual(updatedUser.MFASecret, originalSecret) {
 			t.Error("MFA secret was modified after 409 response")
 		}
-		if updatedUser.MFABackupCodes != originalBackupCodes {
+		if !ptrStringsEqual(updatedUser.MFABackupCodes, originalBackupCodes) {
 			t.Error("Backup codes were modified after 409 response")
 		}
 	})
@@ -639,7 +653,7 @@ func TestMFAHandler_InitSetup_AlreadyEnabled(t *testing.T) {
 	t.Run("allows re-enrollment after admin disable", func(t *testing.T) {
 		// Admin disables MFA
 		_ = userRepo.DisableMFA(context.Background(), user.ID)
-		
+
 		// Verify user now has mfa_setup_required = true
 		disabledUser, _ := userRepo.GetByID(context.Background(), user.ID)
 		if !disabledUser.MFASetupRequired {
@@ -670,16 +684,16 @@ func TestMFAHandler_CompleteSetup_AlreadyEnabled(t *testing.T) {
 
 	// Create user with MFA already enabled
 	user := createTestUserForMFA(t, db, userRepo, "complete_already_enabled")
-	
+
 	key, _ := mfaService.GenerateSecret(user.Email)
 	encryptedSecret, _ := mfaService.EncryptSecret(key.Secret())
 	backupCodes, _ := mfaService.GenerateBackupCodes(10)
 	hashedCodes, _ := mfaService.HashBackupCodes(backupCodes)
-	
+
 	// Store original secret and backup codes
 	_ = userRepo.SetMFASecret(context.Background(), user.ID, encryptedSecret)
 	_ = userRepo.EnableMFA(context.Background(), user.ID, hashedCodes)
-	
+
 	originalUser, _ := userRepo.GetByID(context.Background(), user.ID)
 	originalSecret := originalUser.MFASecret
 	originalBackupCodes := originalUser.MFABackupCodes
@@ -703,11 +717,43 @@ func TestMFAHandler_CompleteSetup_AlreadyEnabled(t *testing.T) {
 
 		// Verify secret and backup codes are unchanged
 		updatedUser, _ := userRepo.GetByID(context.Background(), user.ID)
-		if updatedUser.MFASecret != originalSecret {
+		if !ptrStringsEqual(updatedUser.MFASecret, originalSecret) {
 			t.Error("MFA secret was modified after 409 response")
 		}
-		if updatedUser.MFABackupCodes != originalBackupCodes {
+		if !ptrStringsEqual(updatedUser.MFABackupCodes, originalBackupCodes) {
 			t.Error("Backup codes were modified after 409 response")
+		}
+	})
+
+	t.Run("allows re-enrollment after admin disable", func(t *testing.T) {
+		// Admin disables MFA
+		_ = userRepo.DisableMFA(context.Background(), user.ID)
+
+		// Verify user now has mfa_setup_required = true
+		disabledUser, _ := userRepo.GetByID(context.Background(), user.ID)
+		if !disabledUser.MFASetupRequired {
+			t.Error("Expected mfa_setup_required to be true after admin disable")
+		}
+
+		// Set up a new secret and code for re-enrollment
+		key, _ := mfaService.GenerateSecret(disabledUser.Email)
+		encryptedSecret, _ := mfaService.EncryptSecret(key.Secret())
+		_ = userRepo.SetMFASecret(context.Background(), disabledUser.ID, encryptedSecret)
+
+		setupToken, _ := jwtAuth.GenerateTokenWithType(disabledUser, middleware.TokenTypeMFASetup)
+
+		body := map[string]string{"code": key.String()}
+		bodyBytes, _ := json.Marshal(body)
+
+		req := httptest.NewRequest("POST", "/api/v1/mfa/setup/complete", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+setupToken)
+		rec := httptest.NewRecorder()
+
+		jwtAuth.AuthenticateWithTypes(http.HandlerFunc(handler.CompleteSetup), middleware.TokenTypeMFASetup).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("Expected status 200 for re-enrollment after admin disable, got %d: %s", rec.Code, rec.Body.String())
 		}
 	})
 }

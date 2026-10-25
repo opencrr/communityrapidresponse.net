@@ -167,9 +167,9 @@ func (h *MFAHandler) CompleteSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Reject if MFA is already enabled
-	if user.MFAEnabled {
-		writeError(w, http.StatusConflict, "mfa_already_enabled", "MFA is already enabled")
+	// Reject if MFA is already enabled or no longer requires setup
+	if user.MFAEnabled || !user.MFASetupRequired {
+		writeError(w, http.StatusConflict, "mfa_already_enabled", "MFA is already enabled or setup is no longer required")
 		return
 	}
 
