@@ -1,6 +1,9 @@
 package handlers
 
 import (
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -53,6 +56,34 @@ func (h *EncryptionHandler) SetNotificationService(svc NotificationServiceInterf
 	h.notificationService = svc
 }
 
+// validatePublicKey validates that a public key is a valid RSA-2048 key in PKIX/SPKI format with exponent 65537
+func validatePublicKey(publicKeyStr string) error {
+	decoded, err := base64.StdEncoding.DecodeString(publicKeyStr)
+	if err != nil {
+		return errors.New("invalid_public_key: malformed base64")
+	}
+
+	pubKey, err := x509.ParsePKIXPublicKey(decoded)
+	if err != nil {
+		return errors.New("invalid_public_key: not valid PKIX/SPKI format")
+	}
+
+	rsaKey, ok := pubKey.(*rsa.PublicKey)
+	if !ok {
+		return errors.New("invalid_public_key: not an RSA key")
+	}
+
+	if rsaKey.N.BitLen() != 2048 {
+		return errors.New("invalid_public_key: RSA key must be 2048 bits")
+	}
+
+	if rsaKey.E != 65537 {
+		return errors.New("invalid_public_key: RSA exponent must be 65537")
+	}
+
+	return nil
+}
+
 // UploadKeys handles POST /api/v1/encryption/keys — upload public key + wrapped backup
 func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetUserFromContext(r.Context())
@@ -74,6 +105,11 @@ func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 
 	if req.PublicKey == "" || req.WrappedPrivateKey == "" || req.KeySalt == "" || req.KeyIV == "" {
 		writeError(w, http.StatusBadRequest, "validation_error", "All encryption key fields are required")
+		return
+	}
+
+	if err := validatePublicKey(req.PublicKey); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_public_key", err.Error())
 		return
 	}
 
@@ -181,6 +217,11 @@ func (h *EncryptionHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 
 	if req.PublicKey == "" || req.WrappedPrivateKey == "" || req.KeySalt == "" || req.KeyIV == "" {
 		writeError(w, http.StatusBadRequest, "validation_error", "All encryption key fields are required")
+		return
+	}
+
+	if err := validatePublicKey(req.PublicKey); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_public_key", err.Error())
 		return
 	}
 

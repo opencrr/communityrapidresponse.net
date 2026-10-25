@@ -2,7 +2,11 @@ package database
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"database/sql"
+	"encoding/base64"
 	"testing"
 	"time"
 
@@ -12,6 +16,20 @@ import (
 )
 
 // --- Test helpers for encryption repo tests ---
+
+// encGenerateTestRSA2048PublicKey generates a valid RSA-2048 public key in PKIX/SPKI format, base64-encoded
+func encGenerateTestRSA2048PublicKey(t *testing.T) string {
+	t.Helper()
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("failed to generate RSA key: %v", err)
+	}
+	publicKeyDER, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
+	if err != nil {
+		t.Fatalf("failed to marshal public key: %v", err)
+	}
+	return base64.StdEncoding.EncodeToString(publicKeyDER)
+}
 
 // encCreateUser creates a test user and returns it. Caller must cleanup.
 func encCreateUser(t *testing.T, db *DB, suffix string) *models.User {
@@ -322,11 +340,11 @@ func TestEncryptionKeyRepository_GetPublicKeysForRegion(t *testing.T) {
 
 	// Create encryption keys for both
 	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: user1.ID, PublicKey: "pub1_region", WrappedPrivateKey: "priv1",
+		UserID: user1.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv1",
 		KeySalt: "salt1_12345678901234", KeyIV: "iv1_123456789012",
 	})
 	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: user2.ID, PublicKey: "pub2_region", WrappedPrivateKey: "priv2",
+		UserID: user2.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv2",
 		KeySalt: "salt2_12345678901234", KeyIV: "iv2_123456789012",
 	})
 
@@ -365,11 +383,11 @@ func TestEncryptionKeyRepository_GetPublicKeysForRegion_ExcludesSuperuser(t *tes
 	_, _ = db.ExecContext(ctx, "UPDATE users SET is_superuser = TRUE WHERE id = ?", super.ID)
 
 	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: regular.ID, PublicKey: "pub_regular", WrappedPrivateKey: "priv",
+		UserID: regular.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv",
 		KeySalt: "salt_123456789012345", KeyIV: "iv_1234567890123",
 	})
 	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: super.ID, PublicKey: "pub_super", WrappedPrivateKey: "priv",
+		UserID: super.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv",
 		KeySalt: "salt_123456789012346", KeyIV: "iv_1234567890124",
 	})
 
@@ -2481,5 +2499,54 @@ func TestEncryptionKeyRepository_GetPublicKeysForConnection_ExcludesSuperuser(t 
 	}
 	if keys[0].UserID != regularUserID {
 		t.Errorf("Expected regular user's key, got user %s", keys[0].UserID)
+	}
+}
+
+// TestEncryptionKeyRepository_GetPublicKeysForRegion_SkipsInvalidKeys verifies that unparseable keys
+// stored in the database are skipped by the GetPublicKeysForRegion listing.
+func TestEncryptionKeyRepository_GetPublicKeysForRegion_SkipsInvalidKeys(t *testing.T) {
+	db := testDB(t)
+	ekRepo := NewEncryptionKeyRepository(db)
+	regionRepo := NewRegionRepository(db)
+	ctx := context.Background()
+
+	validUser := encCreateUser(t, db, "ek_skip_valid")
+	invalidUser := encCreateUser(t, db, "ek_skip_invalid")
+	region := encCreateRegion(t, db, validUser.ID, "Enc Key Skip Invalid Region")
+
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", validUser.ID, invalidUser.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_regions WHERE region_id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", validUser.ID, invalidUser.ID)
+	}()
+
+	// Add both users to region and mark them as vouch-verified
+	_ = regionRepo.AddUserToRegion(ctx, validUser.ID, region.ID, true)
+	_ = regionRepo.AddUserToRegion(ctx, invalidUser.ID, region.ID, false)
+	_, _ = db.ExecContext(ctx, "UPDATE users SET vouch_verified = TRUE WHERE id IN (?, ?)", validUser.ID, invalidUser.ID)
+
+	// Create a valid key for the valid user
+	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
+		UserID: validUser.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv_valid",
+		KeySalt: "salt_valid_123456789", KeyIV: "iv_valid_12345",
+	})
+
+	// Create an invalid key for the invalid user (malformed base64)
+	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
+		UserID: invalidUser.ID, PublicKey: "not-valid-base64!!!", WrappedPrivateKey: "priv_invalid",
+		KeySalt: "salt_invalid_12345678", KeyIV: "iv_invalid_1234",
+	})
+
+	// GetPublicKeysForRegion should skip the invalid key and return only the valid one
+	keys, err := ekRepo.GetPublicKeysForRegion(ctx, region.ID)
+	if err != nil {
+		t.Fatalf("Failed to get keys for region: %v", err)
+	}
+	if len(keys) != 1 {
+		t.Errorf("Expected 1 valid key (invalid one skipped), got %d", len(keys))
+	}
+	if len(keys) > 0 && keys[0].UserID != validUser.ID {
+		t.Errorf("Expected valid user's key, got user %s", keys[0].UserID)
 	}
 }

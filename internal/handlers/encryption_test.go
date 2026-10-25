@@ -3,6 +3,10 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +19,34 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
+
+// generateTestRSA2048PublicKey generates a valid RSA-2048 public key in PKIX/SPKI format, base64-encoded
+func generateTestRSA2048PublicKey(t *testing.T) string {
+	t.Helper()
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("failed to generate RSA key: %v", err)
+	}
+	publicKeyDER, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
+	if err != nil {
+		t.Fatalf("failed to marshal public key: %v", err)
+	}
+	return base64.StdEncoding.EncodeToString(publicKeyDER)
+}
+
+// generateTestRSA1024PublicKey generates an RSA-1024 public key in PKIX/SPKI format, base64-encoded
+func generateTestRSA1024PublicKey(t *testing.T) string {
+	t.Helper()
+	privateKey, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatalf("failed to generate RSA key: %v", err)
+	}
+	publicKeyDER, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
+	if err != nil {
+		t.Fatalf("failed to marshal public key: %v", err)
+	}
+	return base64.StdEncoding.EncodeToString(publicKeyDER)
+}
 
 // encryptionTestSuite holds shared test dependencies for encryption handler tests.
 type encryptionTestSuite struct {
@@ -155,11 +187,12 @@ func parseResponseBody(t *testing.T, recorder *httptest.ResponseRecorder) map[st
 
 func TestEncryptionHandler_UploadKeys_Success(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)
+	validPublicKey := generateTestRSA2048PublicKey(t)
 
 	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
 		WithArgs(
 			"user-123",
-			"test-public-key",
+			validPublicKey,
 			"test-wrapped-private-key",
 			"test-salt",
 			"test-iv",
@@ -169,7 +202,7 @@ func TestEncryptionHandler_UploadKeys_Success(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
 	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
-		PublicKey:         "test-public-key",
+		PublicKey:         validPublicKey,
 		WrappedPrivateKey: "test-wrapped-private-key",
 		KeySalt:           "test-salt",
 		KeyIV:             "test-iv",
@@ -309,6 +342,85 @@ func TestEncryptionHandler_UploadKeys_MissingFields(t *testing.T) {
 				t.Errorf("expected error 'validation_error', got %v", body["error"])
 			}
 		})
+	}
+}
+
+func TestEncryptionHandler_UploadKeys_InvalidPublicKeyMalformedBase64(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
+		PublicKey:         "not-valid-base64!!!",
+		WrappedPrivateKey: "wrapped-key",
+		KeySalt:           "salt",
+		KeyIV:             "iv",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/keys", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.UploadKeys(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d", http.StatusBadRequest, recorder.Code)
+	}
+
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "invalid_public_key" {
+		t.Errorf("expected error 'invalid_public_key', got %v", body["error"])
+	}
+}
+
+func TestEncryptionHandler_UploadKeys_InvalidPublicKeyNonSPKI(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	// Valid base64 but not a valid PKIX/SPKI key
+	invalidKey := base64.StdEncoding.EncodeToString([]byte("not a valid key structure"))
+
+	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
+		PublicKey:         invalidKey,
+		WrappedPrivateKey: "wrapped-key",
+		KeySalt:           "salt",
+		KeyIV:             "iv",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/keys", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.UploadKeys(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d", http.StatusBadRequest, recorder.Code)
+	}
+
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "invalid_public_key" {
+		t.Errorf("expected error 'invalid_public_key', got %v", body["error"])
+	}
+}
+
+func TestEncryptionHandler_UploadKeys_InvalidPublicKeyRSA1024(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+	rsa1024Key := generateTestRSA1024PublicKey(t)
+
+	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
+		PublicKey:         rsa1024Key,
+		WrappedPrivateKey: "wrapped-key",
+		KeySalt:           "salt",
+		KeyIV:             "iv",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/keys", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.UploadKeys(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d", http.StatusBadRequest, recorder.Code)
+	}
+
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "invalid_public_key" {
+		t.Errorf("expected error 'invalid_public_key', got %v", body["error"])
 	}
 }
 
@@ -553,12 +665,13 @@ func TestEncryptionHandler_UpdateKeys_MissingAuth(t *testing.T) {
 
 func TestEncryptionHandler_RotateKeys_Success(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)
+	validPublicKey := generateTestRSA2048PublicKey(t)
 
 	// Expect the key creation (upsert)
 	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
 		WithArgs(
 			"user-123",
-			"rotated-public-key",
+			validPublicKey,
 			"rotated-wrapped-private-key",
 			"rotated-salt",
 			"rotated-iv",
@@ -573,7 +686,7 @@ func TestEncryptionHandler_RotateKeys_Success(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 5))
 
 	requestBody, _ := json.Marshal(models.RotateEncryptionKeyRequest{
-		PublicKey:         "rotated-public-key",
+		PublicKey:         validPublicKey,
 		WrappedPrivateKey: "rotated-wrapped-private-key",
 		KeySalt:           "rotated-salt",
 		KeyIV:             "rotated-iv",
@@ -688,12 +801,13 @@ func TestEncryptionHandler_RotateKeys_MissingAuth(t *testing.T) {
 
 func TestEncryptionHandler_RotateKeys_FlagRekeyError_StillSucceeds(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)
+	validPublicKey := generateTestRSA2048PublicKey(t)
 
 	// Key creation succeeds
 	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
 		WithArgs(
 			"user-123",
-			"rotated-pub",
+			validPublicKey,
 			"rotated-wrapped",
 			"rotated-salt",
 			"rotated-iv",
@@ -708,7 +822,7 @@ func TestEncryptionHandler_RotateKeys_FlagRekeyError_StillSucceeds(t *testing.T)
 		WillReturnError(context.DeadlineExceeded)
 
 	requestBody, _ := json.Marshal(models.RotateEncryptionKeyRequest{
-		PublicKey:         "rotated-pub",
+		PublicKey:         validPublicKey,
 		WrappedPrivateKey: "rotated-wrapped",
 		KeySalt:           "rotated-salt",
 		KeyIV:             "rotated-iv",
@@ -739,11 +853,12 @@ func TestEncryptionHandler_RotateKeys_FlagRekeyError_StillSucceeds(t *testing.T)
 
 func TestEncryptionHandler_RotateKeys_NilSecretRepo_StillSucceeds(t *testing.T) {
 	suite := setupEncryptionTestSuiteNoSecretRepo(t)
+	validPublicKey := generateTestRSA2048PublicKey(t)
 
 	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
 		WithArgs(
 			"user-123",
-			"rotated-pub",
+			validPublicKey,
 			"rotated-wrapped",
 			"rotated-salt",
 			"rotated-iv",
@@ -753,7 +868,7 @@ func TestEncryptionHandler_RotateKeys_NilSecretRepo_StillSucceeds(t *testing.T) 
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
 	requestBody, _ := json.Marshal(models.RotateEncryptionKeyRequest{
-		PublicKey:         "rotated-pub",
+		PublicKey:         validPublicKey,
 		WrappedPrivateKey: "rotated-wrapped",
 		KeySalt:           "rotated-salt",
 		KeyIV:             "rotated-iv",
@@ -775,6 +890,57 @@ func TestEncryptionHandler_RotateKeys_NilSecretRepo_StillSucceeds(t *testing.T) 
 
 	if err := suite.keyMock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unmet mock expectations: %v", err)
+	}
+}
+
+func TestEncryptionHandler_RotateKeys_InvalidPublicKeyMalformedBase64(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	requestBody, _ := json.Marshal(models.RotateEncryptionKeyRequest{
+		PublicKey:         "not-valid-base64!!!",
+		WrappedPrivateKey: "wrapped-key",
+		KeySalt:           "salt",
+		KeyIV:             "iv",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/keys/rotate", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.RotateKeys(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d", http.StatusBadRequest, recorder.Code)
+	}
+
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "invalid_public_key" {
+		t.Errorf("expected error 'invalid_public_key', got %v", body["error"])
+	}
+}
+
+func TestEncryptionHandler_RotateKeys_InvalidPublicKeyRSA1024(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+	rsa1024Key := generateTestRSA1024PublicKey(t)
+
+	requestBody, _ := json.Marshal(models.RotateEncryptionKeyRequest{
+		PublicKey:         rsa1024Key,
+		WrappedPrivateKey: "wrapped-key",
+		KeySalt:           "salt",
+		KeyIV:             "iv",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/keys/rotate", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.RotateKeys(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d", http.StatusBadRequest, recorder.Code)
+	}
+
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "invalid_public_key" {
+		t.Errorf("expected error 'invalid_public_key', got %v", body["error"])
 	}
 }
 
@@ -2172,11 +2338,12 @@ func TestEncryptionHandler_RotateKeys_InvalidJSON(t *testing.T) {
 
 func TestEncryptionHandler_RotateKeys_DBError(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)
+	validPublicKey := generateTestRSA2048PublicKey(t)
 
 	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
 		WithArgs(
 			"user-123",
-			"pub-key",
+			validPublicKey,
 			"wrapped-key",
 			"salt",
 			"iv",
@@ -2186,7 +2353,7 @@ func TestEncryptionHandler_RotateKeys_DBError(t *testing.T) {
 		WillReturnError(context.DeadlineExceeded)
 
 	requestBody, _ := json.Marshal(models.RotateEncryptionKeyRequest{
-		PublicKey:         "pub-key",
+		PublicKey:         validPublicKey,
 		WrappedPrivateKey: "wrapped-key",
 		KeySalt:           "salt",
 		KeyIV:             "iv",
