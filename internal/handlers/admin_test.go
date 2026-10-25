@@ -11,16 +11,18 @@ import (
 
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
+	"github.com/opencrr/communityrapidresponse.net/internal/mocks"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
 
 type adminTestSuite struct {
-	t          *testing.T
-	db         *database.DB
-	userRepo   *database.UserRepository
-	regionRepo *database.RegionRepository
-	auditRepo  *database.AuditRepository
-	handler    *AdminHandler
+	t              *testing.T
+	db             *database.DB
+	userRepo       *database.UserRepository
+	regionRepo     *database.RegionRepository
+	auditRepo      *database.AuditRepository
+	handler        *AdminHandler
+	regionHandler  *RegionHandler
 }
 
 func setupAdminTestSuite(t *testing.T) *adminTestSuite {
@@ -29,14 +31,17 @@ func setupAdminTestSuite(t *testing.T) *adminTestSuite {
 	regionRepo := database.NewRegionRepository(db)
 	auditRepo := database.NewAuditRepository(db)
 	handler := NewAdminHandler(userRepo, regionRepo, auditRepo)
+	mockMapbox := mocks.NewMockMapboxService()
+	regionHandler := NewRegionHandler(regionRepo, userRepo, mockMapbox, auditRepo)
 
 	return &adminTestSuite{
-		t:          t,
-		db:         db,
-		userRepo:   userRepo,
-		regionRepo: regionRepo,
-		auditRepo:  auditRepo,
-		handler:    handler,
+		t:              t,
+		db:             db,
+		userRepo:       userRepo,
+		regionRepo:     regionRepo,
+		auditRepo:      auditRepo,
+		handler:        handler,
+		regionHandler:  regionHandler,
 	}
 }
 
@@ -541,8 +546,53 @@ func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
 			t.Error("Expected IsUserAdmin to return false after vouch revocation")
 		}
 
-		// Clean up the region
-		_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE id = ?", regionID)
+		// Verify verification_tier was reset to TierUnverified
+		user, err := suite.userRepo.GetByID(context.Background(), adminUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to fetch user after revocation: %v", err)
+		}
+		if user.VerificationTier != models.TierUnverified {
+			t.Errorf("Expected verification_tier to be TierUnverified, got %v", user.VerificationTier)
+		}
+
+		// Create a child region for testing Create endpoint
+		childRegionID := suite.createTestRegionForAdmin(t, "Child Region", models.RegionTypeCity, &regionID)
+
+		// Test Update endpoint with stale claims - should return 403
+		updateReq := httptest.NewRequest("PUT", "/api/v1/regions/"+regionID, strings.NewReader(
+			`{"name": "Updated Name"}`,
+		))
+		updateReq.Header.Set("Content-Type", "application/json")
+		stalenessRoundClaimsTier := models.TierPostcard
+		staleClaims := &middleware.Claims{
+			UserID:            adminUser.ID,
+			Email:             adminUser.Email,
+			VerificationTier:  stalenessRoundClaimsTier,
+			IsSuperuser:       false,
+		}
+		updateCtx := middleware.ContextWithUser(updateReq.Context(), staleClaims)
+		updateReq = updateReq.WithContext(updateCtx)
+		updateRec := httptest.NewRecorder()
+		suite.regionHandler.Update(updateRec, updateReq)
+		if updateRec.Code != http.StatusForbidden {
+			t.Errorf("Expected Update to return 403 after vouch revocation, got %d", updateRec.Code)
+		}
+
+		// Test Create endpoint with stale claims - should return 403
+		createReq := httptest.NewRequest("POST", "/api/v1/regions", strings.NewReader(
+			`{"name": "Grandchild Region", "type": "neighborhood", "parent_id": "`+childRegionID+`", "geojson": "{\"type\":\"Polygon\",\"coordinates\":[[[-122.5,37.7],[-122.4,37.7],[-122.4,37.8],[-122.5,37.8],[-122.5,37.7]]]}"}`,
+		))
+		createReq.Header.Set("Content-Type", "application/json")
+		createCtx := middleware.ContextWithUser(createReq.Context(), staleClaims)
+		createReq = createReq.WithContext(createCtx)
+		createRec := httptest.NewRecorder()
+		suite.regionHandler.Create(createRec, createReq)
+		if createRec.Code != http.StatusForbidden {
+			t.Errorf("Expected Create to return 403 after vouch revocation, got %d", createRec.Code)
+		}
+
+		// Clean up the regions
+		_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE id = ? OR parent_region_id = ?", regionID, regionID)
 	})
 
 }
