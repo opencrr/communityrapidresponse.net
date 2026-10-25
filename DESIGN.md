@@ -40,7 +40,7 @@ Users have two independent verification flags that can be obtained in any order:
 - **Restrictions**:
   - Cannot vouch for others
   - Cannot create regions or Signal groups
-  - Cannot propose deletions or blacklisting
+  - Cannot propose deletions
   - Read-only access (no admin rights)
 
 ### Vouch-Verified Only
@@ -52,7 +52,7 @@ Users have two independent verification flags that can be obtained in any order:
 - **Restrictions**:
   - Cannot vouch for others
   - Cannot create regions or Signal groups
-  - Cannot propose deletions or blacklisting
+  - Cannot propose deletions
   - Read-only access (no admin rights)
 
 ### Fully Verified (Admin) - BOTH Postcard AND Vouch Verified
@@ -63,7 +63,6 @@ Users have two independent verification flags that can be obtained in any order:
   - Can vouch for new users
   - Can create geographic sub-regions **only within their verified city limits** (or county limits if in unincorporated area)
   - Can propose asset deletions (requires 3-admin consensus)
-  - Can propose user blacklisting (requires 3-admin consensus)
 - **Geographic Restrictions**:
   - Region creation limited to the municipal boundary (city/town) where postcard was verified
   - For unincorporated addresses, region creation limited to county boundary
@@ -80,7 +79,6 @@ Users have two independent verification flags that can be obtained in any order:
 | Create regions | ❌ | ❌ | ❌ | ✅ |
 | Create Signal groups | ❌ | ❌ | ❌ | ✅ |
 | Propose deletions | ❌ | ❌ | ❌ | ✅ |
-| Propose blacklisting | ❌ | ❌ | ❌ | ✅ |
 
 ### Superusers
 - **Creation**: Must be created directly in the database via CLI commands (no self-registration)
@@ -88,8 +86,12 @@ Users have two independent verification flags that can be obtained in any order:
   - All admin privileges globally (not limited to specific regions)
   - Can create regions anywhere (bypasses geographic containment checks)
   - Can delete any region
+  - Can delete any group
+  - Can delete any non-superuser user other than themselves (single-actor, no consensus required)
+  - Can globally block any non-superuser user other than themselves, and unblock any blocked user (single-actor, no consensus required)
   - Can grant/revoke vouch verification for any user
   - Can view and manage all users
+- **Accepted risk**: Superuser region, group, and user deletion and global block/unblock are single-actor powers by design. This intentionally differs from region-scoped admin consensus rules (3-admin approval required for asset deletion). Mitigations: (1) DB-only superuser creation (no self-registration), (2) DB re-check on every admin call to verify superuser status, (3) comprehensive audit logging of all admin actions.
 - **Management Commands**:
   - `just create-superuser` - Interactive superuser creation
   - `just promote-superuser EMAIL` - Promote existing user to superuser
@@ -775,7 +777,7 @@ CREATE TABLE email_notifications (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
-#### blacklist_proposals
+#### blacklist_proposals (legacy — removed in v2, replaced by superuser global block)
 ```sql
 CREATE TABLE blacklist_proposals (
     id CHAR(36) PRIMARY KEY,
@@ -1775,94 +1777,6 @@ Response: 200
 }
 ```
 
-#### User Blacklist
-
-**POST /api/v1/blacklist-proposals** (Admins only, requires ≥3 admins in region)
-```json
-Request:
-{
-    "target_user_id": "uuid",
-    "region_id": "uuid",
-    "reason": "string",
-    "evidence": "string?"
-}
-
-Response: 201
-{
-    "proposal_id": "uuid",
-    "status": "pending",
-    "votes_needed": 3,
-    "current_votes": 1
-}
-
-Response: 403 (if region has <3 admins)
-{
-    "error": "insufficient_admins",
-    "message": "Region must have at least 3 admins to propose blacklisting",
-    "admin_count": 2
-}
-```
-
-**POST /api/v1/blacklist-proposals/:id/vote** (Admins only)
-```json
-Request:
-{
-    "vote": true
-}
-
-Response: 200
-{
-    "proposal_id": "uuid",
-    "your_vote": true,
-    "current_votes": 2,
-    "votes_needed": 3,
-    "status": "pending"
-}
-```
-
-**GET /api/v1/blacklist-proposals**
-```json
-Query Parameters:
-- status: pending|approved|rejected
-- region_id: uuid
-
-Response: 200
-{
-    "proposals": [
-        {
-            "id": "uuid",
-            "target_user": {
-                "id": "uuid",
-                "username": "string"
-            },
-            "region_name": "string",
-            "reason": "string",
-            "proposed_by": "username",
-            "votes": 2,
-            "votes_needed": 3,
-            "status": "pending",
-            "created_at": "timestamp"
-        }
-    ]
-}
-```
-
-**GET /api/v1/regions/:id/blacklist**
-```json
-Response: 200
-{
-    "blacklisted_users": [
-        {
-            "user_id": "uuid",
-            "username": "string",
-            "blacklisted_at": "timestamp",
-            "blacklisted_until": "timestamp|null",
-            "reason": "string"
-        }
-    ]
-}
-```
-
 ### Schools
 
 **GET /api/v1/schools** (Authenticated)
@@ -2260,7 +2174,6 @@ Vouching allows unverified users to gain vouch-verification through community en
 - Have a registered account
 - Have requested vouch verification for a specific region
 - Be added to `user_regions` for that region (unverified status)
-- Not be blacklisted in the target region
 
 **Each voucher must:**
 - Be fully verified (BOTH postcard AND vouch verified)
@@ -2309,7 +2222,6 @@ Vouching allows unverified users to gain vouch-verification through community en
    - Verify voucher hasn't exceeded 10 vouches this month
    - Verify voucher hasn't already vouched for this user
    - Verify no circular vouch pattern (vouchee hasn't vouched for voucher)
-   - Verify vouchee is not blacklisted in region
    - **If any check fails:** Return appropriate error
 
 7. **First vouch recorded**
@@ -2399,7 +2311,7 @@ The `region_id` parameter allows the voucher to specify which shared ancestor re
 - ❌ Admin groups
 - ❌ Vouch for others
 - ❌ Create sub-regions
-- ❌ Propose deletions or blacklisting
+- ❌ Propose deletions
 - ❌ Create Signal groups
 
 #### Verification Paths to Admin
@@ -2439,9 +2351,8 @@ The `region_id` parameter allows the voucher to specify which shared ancestor re
    - System detects and prevents vouching rings
    - Example blocked: A vouches B, B vouches C, C vouches A
 
-7. **Blacklist enforcement**
-   - Cannot vouch for blacklisted users
-   - Vouches invalidated if voucher is later blacklisted
+7. **Global block enforcement** (superuser block replaces the removed v2 regional consensus blacklist)
+   - Blocked users cannot log in or vouch
 
 ### School Membership & Verification Flow
 
@@ -2482,7 +2393,6 @@ The system sends email notifications for important events. **Sensitive informati
 | Verification complete | Verified user | Congratulations, region name | Address, verification code |
 | Vouch received | Vouchee | Voucher username, vouches remaining | - |
 | Vouch complete (Tier 2) | Newly verified user | Region name, "you can now access groups" | - |
-| Blacklist proposal created | Region admins | Target username, region | Evidence details |
 | Deletion proposal created | Region admins | Asset name, region | - |
 
 ### Signal Group Invite Link Update Notifications
@@ -2519,7 +2429,7 @@ When an invite link update proposal is approved (3-admin consensus reached):
 
 3. **Unsubscribe option**
    - Users can opt out of non-essential notifications
-   - Critical security notifications (blacklist, account changes) cannot be disabled
+   - Critical security notifications (account changes) cannot be disabled
 
 ### Email Notification Queue
 
@@ -2602,54 +2512,6 @@ Signal group invite links require 3-admin consensus to update. This prevents a s
 - Proposer's proposal counts as 1 automatic approval vote
 - Votes cannot be changed after submission
 - Proposal expires after 30 days if not resolved
-
-### 3-Admin User Blacklist
-
-Users who have joined a region surreptitiously (fraudulent verification, compromised vouches, etc.) can be blacklisted by admin consensus.
-
-**Prerequisites:**
-- Region must have **minimum 3 admins** to enable blacklisting
-- Regions with <3 admins cannot blacklist users (prevents abuse in small communities)
-
-**Blacklist Flow:**
-
-1. Admin identifies user who gained access through fraudulent means
-2. Admin proposes blacklist with required reason and optional evidence
-3. System validates region has ≥3 admins; rejects if insufficient
-4. System creates `blacklist_proposal` record
-5. Other admins in region receive notification
-6. Admins vote (approve/reject)
-7. When 3 approvals reached:
-   - User added to `blacklisted_users` table for that region
-   - User's access to region's Signal groups revoked (invite links no longer shown)
-   - User's `user_regions` entry for that region removed
-   - Any vouches given by the blacklisted user in that region invalidated
-   - Audit log entry created
-   - Blacklisted user notified (no details given to prevent gaming)
-8. If majority rejects before 3 approvals:
-   - Proposal marked as 'rejected'
-
-**Blacklist Effects:**
-- User cannot access Signal group invite links for the region
-- User cannot request verification for that region
-- User cannot be vouched for in that region
-- Blacklist applies to the specific region and its sub-regions
-- User retains access to other unrelated regions
-
-**Blacklist Scope:**
-- Blacklist cascades to all sub-regions of the blacklisted region
-- Example: Blacklisted from "Downtown" neighborhood → also blacklisted from all city blocks within Downtown
-
-**Appeal Process:**
-- Blacklisted users may appeal to Application Managers
-- Managers can remove blacklist entries with documented justification
-- All appeals and decisions recorded in audit log
-
-**Anti-Abuse Safeguards:**
-- Minimum 3-admin requirement prevents small cliques from weaponizing blacklists
-- All blacklist actions fully audited
-- Proposer cannot vote on their own proposal (their proposal is their vote)
-- Rate limit: Maximum 5 blacklist proposals per admin per month
 
 ## Security Considerations
 
@@ -2740,7 +2602,7 @@ All data stored by the system must be encrypted at rest to protect against unaut
 3. **Vouch Fraud Prevention**
    - Geographic proximity validation (users must share a region)
    - Detection of circular vouching patterns
-   - Blacklist check before allowing vouch
+   - Globally blocked users cannot vouch (tokens invalidated, login refused)
 
 4. **Signal Group Spam Prevention**
    - Limit: 5 groups per region
@@ -2748,11 +2610,7 @@ All data stored by the system must be encrypted at rest to protect against unaut
    - Deletion proposals for inactive groups
 
 5. **Surreptitious Access Prevention**
-   - User blacklisting via 3-admin consensus
-   - Minimum 3 admins required to enable blacklisting (prevents abuse)
-   - Blacklist cascades to sub-regions
-   - Maximum 5 blacklist proposals per admin per month
-   - All blacklist actions audited
+   - Superuser global block/unblock (single-actor, audit-logged); the regional 3-admin consensus blacklist was removed in v2
 
 ### Authentication & Authorization
 
@@ -2885,17 +2743,12 @@ All data stored by the system must be encrypted at rest to protect against unaut
 - [ ] Deletion proposal system
 - [ ] Voting mechanism (3-admin consensus)
 - [ ] Manager escalation for <3 admin regions
-- [ ] User blacklist proposal system (3-admin minimum requirement)
-- [ ] Blacklist voting and enforcement
-- [ ] Blacklist cascade to sub-regions
 - [ ] Proposal notification system
 - [ ] Governance dashboard
 
 **Deliverables**:
 - Admins can propose/vote on deletions
-- Admins can propose/vote on user blacklisting (regions with ≥3 admins)
 - Asset removal via consensus
-- User access revocation via blacklist consensus
 
 ### Phase 5: Polish & Hardening (Weeks 11-12)
 **Goal**: Production-ready security and UX

@@ -87,8 +87,11 @@ This is a short summary of the controls in place. See [DESIGN.md](DESIGN.md) and
   in to view sensitive details.
 - **Encryption at rest**: Production deployments enable MariaDB data-at-rest
   encryption (or filesystem-level encryption). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
-- **Consensus governance**: Deletions, user blocklisting, and Signal/Meshtastic
-  invite/secret updates require 3-admin approval to limit unilateral abuse.
+- **Consensus governance**: Asset deletions and Signal/Meshtastic invite/secret
+  updates require 3-admin approval to limit unilateral abuse. Regional consensus
+  blocklisting was removed in v2. Superuser delete and global block/unblock are
+  single-actor powers by design (accepted risk); mitigations are DB-only
+  superuser creation, a DB re-check on every admin call, and audit logging.
 - **Audit logging**: All administrative actions are written to an audit log with
   a 90-day retention.
 

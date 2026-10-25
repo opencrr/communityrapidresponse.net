@@ -123,10 +123,9 @@ proposals:
 |---------------------------|-----------------------------------|-------------------------------|
 | Asset deletion            | `deletion_proposals`              | `deletion_votes`              |
 | Signal/Meshtastic secret update | `secret_update_proposals` (formerly `invite_link_update_proposals`) | `secret_update_votes` |
-| User blocklisting         | `blocklist_proposals`             | `blocklist_votes`             |
 | Sub-region join request   | `sub_region_membership_requests`  | `sub_region_membership_votes` |
 
-Blocklisting requires a region to have ≥3 admins. Proposals expire after 7 days.
+Proposals expire after 7 days. (The regional blocklist consensus was removed in v2; superusers globally block users directly.)
 
 ### Schools and School Districts
 
