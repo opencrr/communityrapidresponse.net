@@ -895,6 +895,9 @@ func TestMFAHandler_CompleteSetup_AlreadyEnabled(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Failed to create test user: %v", err)
 		}
+		t.Cleanup(func() {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", testUser.ID)
+		})
 
 		// Create() unconditionally sets MFASetupRequired=true, so manually update it
 		_, err = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE WHERE id = ?", testUser.ID)
@@ -941,6 +944,9 @@ func TestMFAHandler_CompleteSetup_AlreadyEnabled(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Failed to create test user: %v", err)
 		}
+		t.Cleanup(func() {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", testUser.ID)
+		})
 
 		// Create() unconditionally sets MFASetupRequired=true, so manually update it
 		_, err = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE WHERE id = ?", testUser.ID)
