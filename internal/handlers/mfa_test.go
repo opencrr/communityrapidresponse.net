@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/config"
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 	"github.com/opencrr/communityrapidresponse.net/internal/services"
+	"github.com/pquerna/otp/totp"
 )
 
 // ptrStringsEqual compares two *string pointers for value equality (nil-safe)
@@ -613,22 +615,46 @@ func TestMFAHandler_InitSetup_AlreadyEnabled(t *testing.T) {
 	// Create user with MFA already enabled
 	user := createTestUserForMFA(t, db, userRepo, "already_enabled")
 
-	key, _ := mfaService.GenerateSecret(user.Email)
-	encryptedSecret, _ := mfaService.EncryptSecret(key.Secret())
-	backupCodes, _ := mfaService.GenerateBackupCodes(10)
-	hashedCodes, _ := mfaService.HashBackupCodes(backupCodes)
+	key, err := mfaService.GenerateSecret(user.Email)
+	if err != nil {
+		t.Fatalf("Failed to generate secret: %v", err)
+	}
+	encryptedSecret, err := mfaService.EncryptSecret(key.Secret())
+	if err != nil {
+		t.Fatalf("Failed to encrypt secret: %v", err)
+	}
+	backupCodes, err := mfaService.GenerateBackupCodes(10)
+	if err != nil {
+		t.Fatalf("Failed to generate backup codes: %v", err)
+	}
+	hashedCodes, err := mfaService.HashBackupCodes(backupCodes)
+	if err != nil {
+		t.Fatalf("Failed to hash backup codes: %v", err)
+	}
 
 	// Store original secret and backup codes
-	_ = userRepo.SetMFASecret(context.Background(), user.ID, encryptedSecret)
-	_ = userRepo.EnableMFA(context.Background(), user.ID, hashedCodes)
+	err = userRepo.SetMFASecret(context.Background(), user.ID, encryptedSecret)
+	if err != nil {
+		t.Fatalf("Failed to set MFA secret: %v", err)
+	}
+	err = userRepo.EnableMFA(context.Background(), user.ID, hashedCodes)
+	if err != nil {
+		t.Fatalf("Failed to enable MFA: %v", err)
+	}
 
-	originalUser, _ := userRepo.GetByID(context.Background(), user.ID)
+	originalUser, err := userRepo.GetByID(context.Background(), user.ID)
+	if err != nil {
+		t.Fatalf("Failed to get user: %v", err)
+	}
 	originalSecret := originalUser.MFASecret
 	originalBackupCodes := originalUser.MFABackupCodes
 
 	t.Run("rejects InitSetup with 409 when MFA already enabled", func(t *testing.T) {
 		// Try to re-initiate setup with a new mfa_setup token
-		setupToken, _ := jwtAuth.GenerateTokenWithType(user, middleware.TokenTypeMFASetup)
+		setupToken, err := jwtAuth.GenerateTokenWithType(user, middleware.TokenTypeMFASetup)
+		if err != nil {
+			t.Fatalf("Failed to generate token: %v", err)
+		}
 
 		req := httptest.NewRequest("POST", "/api/v1/mfa/setup", nil)
 		req.Header.Set("Authorization", "Bearer "+setupToken)
@@ -641,7 +667,10 @@ func TestMFAHandler_InitSetup_AlreadyEnabled(t *testing.T) {
 		}
 
 		// Verify secret and backup codes are unchanged
-		updatedUser, _ := userRepo.GetByID(context.Background(), user.ID)
+		updatedUser, err := userRepo.GetByID(context.Background(), user.ID)
+		if err != nil {
+			t.Fatalf("Failed to get user: %v", err)
+		}
 		if !ptrStringsEqual(updatedUser.MFASecret, originalSecret) {
 			t.Error("MFA secret was modified after 409 response")
 		}
@@ -652,16 +681,25 @@ func TestMFAHandler_InitSetup_AlreadyEnabled(t *testing.T) {
 
 	t.Run("allows re-enrollment after admin disable", func(t *testing.T) {
 		// Admin disables MFA
-		_ = userRepo.DisableMFA(context.Background(), user.ID)
+		err := userRepo.DisableMFA(context.Background(), user.ID)
+		if err != nil {
+			t.Fatalf("Failed to disable MFA: %v", err)
+		}
 
 		// Verify user now has mfa_setup_required = true
-		disabledUser, _ := userRepo.GetByID(context.Background(), user.ID)
+		disabledUser, err := userRepo.GetByID(context.Background(), user.ID)
+		if err != nil {
+			t.Fatalf("Failed to get user: %v", err)
+		}
 		if !disabledUser.MFASetupRequired {
 			t.Error("Expected mfa_setup_required to be true after admin disable")
 		}
 
 		// Re-init setup should work
-		setupToken, _ := jwtAuth.GenerateTokenWithType(disabledUser, middleware.TokenTypeMFASetup)
+		setupToken, err := jwtAuth.GenerateTokenWithType(disabledUser, middleware.TokenTypeMFASetup)
+		if err != nil {
+			t.Fatalf("Failed to generate token: %v", err)
+		}
 
 		req := httptest.NewRequest("POST", "/api/v1/mfa/setup", nil)
 		req.Header.Set("Authorization", "Bearer "+setupToken)
@@ -685,24 +723,51 @@ func TestMFAHandler_CompleteSetup_AlreadyEnabled(t *testing.T) {
 	// Create user with MFA already enabled
 	user := createTestUserForMFA(t, db, userRepo, "complete_already_enabled")
 
-	key, _ := mfaService.GenerateSecret(user.Email)
-	encryptedSecret, _ := mfaService.EncryptSecret(key.Secret())
-	backupCodes, _ := mfaService.GenerateBackupCodes(10)
-	hashedCodes, _ := mfaService.HashBackupCodes(backupCodes)
+	key, err := mfaService.GenerateSecret(user.Email)
+	if err != nil {
+		t.Fatalf("Failed to generate secret: %v", err)
+	}
+	encryptedSecret, err := mfaService.EncryptSecret(key.Secret())
+	if err != nil {
+		t.Fatalf("Failed to encrypt secret: %v", err)
+	}
+	backupCodes, err := mfaService.GenerateBackupCodes(10)
+	if err != nil {
+		t.Fatalf("Failed to generate backup codes: %v", err)
+	}
+	hashedCodes, err := mfaService.HashBackupCodes(backupCodes)
+	if err != nil {
+		t.Fatalf("Failed to hash backup codes: %v", err)
+	}
 
 	// Store original secret and backup codes
-	_ = userRepo.SetMFASecret(context.Background(), user.ID, encryptedSecret)
-	_ = userRepo.EnableMFA(context.Background(), user.ID, hashedCodes)
+	err = userRepo.SetMFASecret(context.Background(), user.ID, encryptedSecret)
+	if err != nil {
+		t.Fatalf("Failed to set MFA secret: %v", err)
+	}
+	err = userRepo.EnableMFA(context.Background(), user.ID, hashedCodes)
+	if err != nil {
+		t.Fatalf("Failed to enable MFA: %v", err)
+	}
 
-	originalUser, _ := userRepo.GetByID(context.Background(), user.ID)
+	originalUser, err := userRepo.GetByID(context.Background(), user.ID)
+	if err != nil {
+		t.Fatalf("Failed to get user: %v", err)
+	}
 	originalSecret := originalUser.MFASecret
 	originalBackupCodes := originalUser.MFABackupCodes
 
 	t.Run("rejects CompleteSetup with 409 when MFA already enabled", func(t *testing.T) {
-		setupToken, _ := jwtAuth.GenerateTokenWithType(user, middleware.TokenTypeMFASetup)
+		setupToken, err := jwtAuth.GenerateTokenWithType(user, middleware.TokenTypeMFASetup)
+		if err != nil {
+			t.Fatalf("Failed to generate token: %v", err)
+		}
 
 		body := map[string]string{"code": "123456"} // Invalid code, doesn't matter as we fail before validation
-		bodyBytes, _ := json.Marshal(body)
+		bodyBytes, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("Failed to marshal body: %v", err)
+		}
 
 		req := httptest.NewRequest("POST", "/api/v1/mfa/setup/complete", bytes.NewReader(bodyBytes))
 		req.Header.Set("Content-Type", "application/json")
@@ -716,7 +781,10 @@ func TestMFAHandler_CompleteSetup_AlreadyEnabled(t *testing.T) {
 		}
 
 		// Verify secret and backup codes are unchanged
-		updatedUser, _ := userRepo.GetByID(context.Background(), user.ID)
+		updatedUser, err := userRepo.GetByID(context.Background(), user.ID)
+		if err != nil {
+			t.Fatalf("Failed to get user: %v", err)
+		}
 		if !ptrStringsEqual(updatedUser.MFASecret, originalSecret) {
 			t.Error("MFA secret was modified after 409 response")
 		}
@@ -727,23 +795,50 @@ func TestMFAHandler_CompleteSetup_AlreadyEnabled(t *testing.T) {
 
 	t.Run("allows re-enrollment after admin disable", func(t *testing.T) {
 		// Admin disables MFA
-		_ = userRepo.DisableMFA(context.Background(), user.ID)
+		err := userRepo.DisableMFA(context.Background(), user.ID)
+		if err != nil {
+			t.Fatalf("Failed to disable MFA: %v", err)
+		}
 
 		// Verify user now has mfa_setup_required = true
-		disabledUser, _ := userRepo.GetByID(context.Background(), user.ID)
+		disabledUser, err := userRepo.GetByID(context.Background(), user.ID)
+		if err != nil {
+			t.Fatalf("Failed to get user: %v", err)
+		}
 		if !disabledUser.MFASetupRequired {
 			t.Error("Expected mfa_setup_required to be true after admin disable")
 		}
 
 		// Set up a new secret and code for re-enrollment
-		key, _ := mfaService.GenerateSecret(disabledUser.Email)
-		encryptedSecret, _ := mfaService.EncryptSecret(key.Secret())
-		_ = userRepo.SetMFASecret(context.Background(), disabledUser.ID, encryptedSecret)
+		key, err := mfaService.GenerateSecret(disabledUser.Email)
+		if err != nil {
+			t.Fatalf("Failed to generate secret: %v", err)
+		}
+		encryptedSecret, err := mfaService.EncryptSecret(key.Secret())
+		if err != nil {
+			t.Fatalf("Failed to encrypt secret: %v", err)
+		}
+		err = userRepo.SetMFASecret(context.Background(), disabledUser.ID, encryptedSecret)
+		if err != nil {
+			t.Fatalf("Failed to set MFA secret: %v", err)
+		}
 
-		setupToken, _ := jwtAuth.GenerateTokenWithType(disabledUser, middleware.TokenTypeMFASetup)
+		setupToken, err := jwtAuth.GenerateTokenWithType(disabledUser, middleware.TokenTypeMFASetup)
+		if err != nil {
+			t.Fatalf("Failed to generate token: %v", err)
+		}
 
-		body := map[string]string{"code": key.String()}
-		bodyBytes, _ := json.Marshal(body)
+		// Generate a valid TOTP code from the secret
+		totpCode, err := totp.GenerateCode(key.Secret(), time.Now())
+		if err != nil {
+			t.Fatalf("Failed to generate TOTP code: %v", err)
+		}
+
+		body := map[string]string{"code": totpCode}
+		bodyBytes, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("Failed to marshal body: %v", err)
+		}
 
 		req := httptest.NewRequest("POST", "/api/v1/mfa/setup/complete", bytes.NewReader(bodyBytes))
 		req.Header.Set("Content-Type", "application/json")
@@ -754,6 +849,94 @@ func TestMFAHandler_CompleteSetup_AlreadyEnabled(t *testing.T) {
 
 		if rec.Code != http.StatusOK {
 			t.Errorf("Expected status 200 for re-enrollment after admin disable, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		// Verify the token in the response is a full token
+		var respBody map[string]interface{}
+		err = json.Unmarshal(rec.Body.Bytes(), &respBody)
+		if err != nil {
+			t.Fatalf("Failed to unmarshal response: %v", err)
+		}
+		if respBody["token"] == nil {
+			t.Error("Expected full token in response")
+		}
+
+		// Verify MFA is still enabled on the user
+		verifyUser, err := userRepo.GetByID(context.Background(), disabledUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to get user: %v", err)
+		}
+		if !verifyUser.MFAEnabled {
+			t.Error("Expected MFA to be enabled after successful re-enrollment")
+		}
+	})
+
+	t.Run("rejects InitSetup with 409 when MFA not enabled but setup not required", func(t *testing.T) {
+		// Create a user where MFA is not enabled and not required
+		testUser := &models.User{
+			Username:         "test_no_setup_required",
+			Email:            "test_no_setup_required@test.com",
+			PasswordHash:     "$2a$12$test",
+			VerificationTier: models.TierUnverified,
+			MFASetupRequired: false,
+			MFAEnabled:       false,
+		}
+		err := userRepo.Create(context.Background(), testUser)
+		if err != nil {
+			t.Fatalf("Failed to create test user: %v", err)
+		}
+
+		setupToken, err := jwtAuth.GenerateTokenWithType(testUser, middleware.TokenTypeMFASetup)
+		if err != nil {
+			t.Fatalf("Failed to generate token: %v", err)
+		}
+
+		req := httptest.NewRequest("POST", "/api/v1/mfa/setup", nil)
+		req.Header.Set("Authorization", "Bearer "+setupToken)
+		rec := httptest.NewRecorder()
+
+		jwtAuth.AuthenticateWithTypes(http.HandlerFunc(handler.InitSetup), middleware.TokenTypeMFASetup).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Errorf("Expected status 409 when setup not required, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("rejects CompleteSetup with 409 when MFA not enabled but setup not required", func(t *testing.T) {
+		// Create a user where MFA is not enabled and not required
+		testUser := &models.User{
+			Username:         "test_no_setup_required_complete",
+			Email:            "test_no_setup_required_complete@test.com",
+			PasswordHash:     "$2a$12$test",
+			VerificationTier: models.TierUnverified,
+			MFASetupRequired: false,
+			MFAEnabled:       false,
+		}
+		err := userRepo.Create(context.Background(), testUser)
+		if err != nil {
+			t.Fatalf("Failed to create test user: %v", err)
+		}
+
+		setupToken, err := jwtAuth.GenerateTokenWithType(testUser, middleware.TokenTypeMFASetup)
+		if err != nil {
+			t.Fatalf("Failed to generate token: %v", err)
+		}
+
+		body := map[string]string{"code": "123456"}
+		bodyBytes, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("Failed to marshal body: %v", err)
+		}
+
+		req := httptest.NewRequest("POST", "/api/v1/mfa/setup/complete", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+setupToken)
+		rec := httptest.NewRecorder()
+
+		jwtAuth.AuthenticateWithTypes(http.HandlerFunc(handler.CompleteSetup), middleware.TokenTypeMFASetup).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Errorf("Expected status 409 when setup not required, got %d: %s", rec.Code, rec.Body.String())
 		}
 	})
 }
