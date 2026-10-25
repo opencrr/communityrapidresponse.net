@@ -149,11 +149,17 @@ func (r *ConnectionRepository) RespondToProposal(ctx context.Context, proposalID
 			if expErr != nil {
 				return fmt.Errorf("mark expired: %w", expErr)
 			}
-			if affected, expErr := expResult.RowsAffected(); expErr == nil && affected == 1 {
+			affected, expErr := expResult.RowsAffected()
+			if expErr != nil {
+				return fmt.Errorf("rows affected: %w", expErr)
+			}
+			if affected == 1 {
 				// Set flag to return sentinel after transaction succeeds
 				isExpired = true
+				return nil
 			}
-			return nil
+			// Proposal already finalized or expired, return error
+			return ErrProposalNotPending
 		}
 
 		// Lock and verify group entry BEFORE checking proposal status
@@ -211,11 +217,10 @@ func (r *ConnectionRepository) RespondToProposal(ctx context.Context, proposalID
 			if errAff != nil {
 				return fmt.Errorf("rows affected: %w", errAff)
 			}
-			if affected == 1 {
-				proposal.Status = "declined"
-			} else if affected != 0 {
+			if affected != 1 {
 				return ErrProposalNotPending
 			}
+			proposal.Status = "declined"
 		} else {
 			// Check if all groups have accepted using locking read
 			var pendingCount int
@@ -252,11 +257,10 @@ func (r *ConnectionRepository) RespondToProposal(ctx context.Context, proposalID
 				if errAff != nil {
 					return fmt.Errorf("rows affected: %w", errAff)
 				}
-				if affected == 1 {
-					proposal.Status = "accepted"
-				} else if affected != 0 {
+				if affected != 1 {
 					return ErrProposalNotPending
 				}
+				proposal.Status = "accepted"
 			}
 		}
 
@@ -1072,11 +1076,17 @@ func (r *ConnectionRepository) VoteOnChatProposal(ctx context.Context, proposalI
 			if expErr != nil {
 				return fmt.Errorf("mark expired: %w", expErr)
 			}
-			if affected, expErr := expResult.RowsAffected(); expErr == nil && affected == 1 {
+			affected, expErr := expResult.RowsAffected()
+			if expErr != nil {
+				return fmt.Errorf("rows affected: %w", expErr)
+			}
+			if affected == 1 {
 				// Set flag to return sentinel after transaction succeeds
 				isExpired = true
+				return nil
 			}
-			return nil
+			// Proposal already finalized or expired, return error
+			return ErrChatProposalNotPending
 		}
 
 		// Lock and verify the vote row BEFORE checking proposal status
@@ -1136,11 +1146,10 @@ func (r *ConnectionRepository) VoteOnChatProposal(ctx context.Context, proposalI
 			if errAff != nil {
 				return fmt.Errorf("rows affected: %w", errAff)
 			}
-			if affected == 1 {
-				proposal.Status = "declined"
-			} else if affected != 0 {
+			if affected != 1 {
 				return ErrChatProposalNotPending
 			}
+			proposal.Status = "declined"
 		} else {
 			// Check if all groups have approved (unanimous) using locking read
 			var pendingCount int
@@ -1227,11 +1236,10 @@ func (r *ConnectionRepository) VoteOnChatProposal(ctx context.Context, proposalI
 				if errAff != nil {
 					return fmt.Errorf("rows affected: %w", errAff)
 				}
-				if affected == 1 {
-					proposal.Status = "approved"
-				} else if affected != 0 {
+				if affected != 1 {
 					return ErrChatProposalNotPending
 				}
+				proposal.Status = "approved"
 			}
 		}
 

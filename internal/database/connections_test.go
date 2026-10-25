@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -1432,9 +1433,16 @@ func TestConnectionRepository_VoteOnChatProposal_ConcurrentFinalVotes(t *testing
 	})
 
 	// Propose chat (A auto-approves)
+	encryptedPayload := "test-payload"
+	encryptionIV := "test-iv"
 	chatProposal, _ := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
-		GroupName:   "Concurrent Chat",
-		AccessLevel: "admin_only",
+		GroupName:        "Concurrent Chat",
+		AccessLevel:      "admin_only",
+		EncryptedPayload: &encryptedPayload,
+		EncryptionIV:     &encryptionIV,
+		WrappedKeys: []models.WrappedKeyEntry{
+			{UserID: userID, WrappedDEK: "wrapped-dek-for-user"},
+		},
 	})
 
 	// 5 concurrent votes from B (only pending voter)
@@ -1460,12 +1468,11 @@ func TestConnectionRepository_VoteOnChatProposal_ConcurrentFinalVotes(t *testing
 	successCount := 0
 	alreadyVotedCount := 0
 	for err := range results {
-		switch err {
-		case nil:
+		if err == nil {
 			successCount++
-		case ErrChatProposalAlreadyVoted:
+		} else if errors.Is(err, ErrChatProposalAlreadyVoted) {
 			alreadyVotedCount++
-		default:
+		} else {
 			t.Fatalf("Unexpected error: %v", err)
 		}
 	}
@@ -1475,6 +1482,106 @@ func TestConnectionRepository_VoteOnChatProposal_ConcurrentFinalVotes(t *testing
 	}
 	if alreadyVotedCount != numConcurrent-1 {
 		t.Errorf("Expected %d already-voted errors, got %d", numConcurrent-1, alreadyVotedCount)
+	}
+
+	// Verify exactly 1 signal group was created
+	signalGroups, err := repo.ListConnectionSignalGroups(ctx, connectionID)
+	if err != nil {
+		t.Fatalf("ListConnectionSignalGroups failed: %v", err)
+	}
+	if len(signalGroups) != 1 {
+		t.Fatalf("Expected 1 signal group, got %d", len(signalGroups))
+	}
+
+	// Verify exactly 1 encrypted_secrets row was created
+	var encSecretCount int
+	dbErr := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM encrypted_secrets WHERE signal_group_id = ?", signalGroups[0].ID).Scan(&encSecretCount)
+	if dbErr != nil {
+		t.Fatalf("Failed to query encrypted_secrets: %v", dbErr)
+	}
+	if encSecretCount != 1 {
+		t.Errorf("Expected 1 encrypted_secrets row, got %d", encSecretCount)
+	}
+}
+
+// TestConnectionRepository_VoteOnChatProposal_ConcurrentLastGroups verifies that
+// when two different last voter groups approve a chat proposal concurrently,
+// exactly 1 signal group and 1 encrypted_secrets row are created.
+func TestConnectionRepository_VoteOnChatProposal_ConcurrentLastGroups(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+
+	userID := createConnectionTestUser(t, db, "concurrent_chat_last_groups1")
+	regionID := createConnectionTestRegion(t, db, "Concurrent Chat Last Groups Region")
+	groupAID := createConnectionTestGroup(t, db, "Concurrent Chat Last A", userID, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Concurrent Chat Last B", userID, regionID)
+	groupCID := createConnectionTestGroup(t, db, "Concurrent Chat Last C", userID, regionID)
+
+	// Form connection with 3 groups
+	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID, groupCID},
+	})
+	// B accepts
+	_, _ = repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	// C accepts to form connection
+	formResult, _ := repo.RespondToProposal(ctx, proposal.ID, groupCID, true)
+	connectionID := *formResult.ConnectionID
+
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID, groupCID}, []string{userID}, []string{regionID}, []string{connectionID})
+	})
+
+	// Propose chat with A auto-approving, B and C pending
+	encryptedPayload := "test-payload"
+	encryptionIV := "test-iv"
+	chatProposal, _ := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
+		GroupName:        "Concurrent Chat Last Groups",
+		AccessLevel:      "admin_only",
+		EncryptedPayload: &encryptedPayload,
+		EncryptionIV:     &encryptionIV,
+		WrappedKeys: []models.WrappedKeyEntry{
+			{UserID: userID, WrappedDEK: "wrapped-dek-for-user"},
+		},
+	})
+
+	// B and C vote concurrently (both are last potential voters)
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	start := make(chan struct{})
+
+	for _, groupID := range []string{groupBID, groupCID} {
+		wg.Add(1)
+		go func(gid string) {
+			defer wg.Done()
+			<-start
+			_, err := repo.VoteOnChatProposal(ctx, chatProposal.ID, gid, true)
+			results <- err
+		}(groupID)
+	}
+
+	close(start)
+	wg.Wait()
+	close(results)
+
+	// Expect 1 success and 1 already-voted (one of them is last)
+	successCount := 0
+	alreadyVotedCount := 0
+	for err := range results {
+		if err == nil {
+			successCount++
+		} else if errors.Is(err, ErrChatProposalAlreadyVoted) {
+			alreadyVotedCount++
+		} else {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+	}
+
+	if successCount != 1 {
+		t.Errorf("Expected 1 success, got %d", successCount)
+	}
+	if alreadyVotedCount != 1 {
+		t.Errorf("Expected 1 already-voted error, got %d", alreadyVotedCount)
 	}
 
 	// Verify exactly 1 signal group was created
@@ -1520,22 +1627,31 @@ func TestConnectionRepository_VoteOnChatProposal_ChatLimitEnforced(t *testing.T)
 		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{userID}, []string{regionID}, []string{connectionID})
 	})
 
-	// Create 5 chat proposals all in pending state (all pending B's vote)
-	chatProposalIDs := make([]string, 5)
-	for i := 0; i < 5; i++ {
+	// Create 6 chat proposals all in pending state (all pending B's vote)
+	// We create 6 to test that the 6th exceeds the limit of 5
+	const numProposals = 6
+	chatProposalIDs := make([]string, numProposals)
+	for i := 0; i < numProposals; i++ {
+		encryptedPayload := "test-payload"
+		encryptionIV := "test-iv"
 		chatProposal, _ := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
-			GroupName:   "Chat " + string(rune('A'+i)),
-			AccessLevel: "admin_only",
+			GroupName:        "Chat " + string(rune('A'+i)),
+			AccessLevel:      "admin_only",
+			EncryptedPayload: &encryptedPayload,
+			EncryptionIV:     &encryptionIV,
+			WrappedKeys: []models.WrappedKeyEntry{
+				{UserID: userID, WrappedDEK: "wrapped-dek-for-user"},
+			},
 		})
 		chatProposalIDs[i] = chatProposal.ID
 	}
 
-	// Now try to approve all 5 concurrently from B
+	// Now try to approve all 6 concurrently from B
 	var wg sync.WaitGroup
-	results := make(chan error, 5)
+	results := make(chan error, numProposals)
 	start := make(chan struct{})
 
-	for i := 0; i < 5; i++ {
+	for i := 0; i < numProposals; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
@@ -1553,19 +1669,21 @@ func TestConnectionRepository_VoteOnChatProposal_ChatLimitEnforced(t *testing.T)
 	successCount := 0
 	limitReachedCount := 0
 	for err := range results {
-		switch err {
-		case nil:
+		if err == nil {
 			successCount++
-		case ErrConnectionSignalGroupLimitReached:
+		} else if errors.Is(err, ErrConnectionSignalGroupLimitReached) {
 			limitReachedCount++
-		default:
-			t.Logf("Got error: %v", err)
+		} else {
+			t.Fatalf("Unexpected error: %v", err)
 		}
 	}
 
-	// Expect exactly 5 successes (the limit), and remaining hit the limit
+	// Expect exactly 5 successes (the limit), and 1 to hit the limit
 	if successCount != 5 {
 		t.Errorf("Expected exactly 5 successes, got %d", successCount)
+	}
+	if limitReachedCount != 1 {
+		t.Errorf("Expected exactly 1 limit-reached error, got %d", limitReachedCount)
 	}
 
 	// Verify exactly 5 signal groups were created
