@@ -55,6 +55,20 @@ func (s *adminTestSuite) createTestUser(username string, isSuperuser bool, isBlo
 	return user
 }
 
+func (s *adminTestSuite) createTestRegionForAdmin(t *testing.T, name string, regionType models.RegionType, parentID *string) string {
+	region := &models.GeographicRegion{
+		Name:           name,
+		RegionType:     regionType,
+		ParentRegionID: parentID,
+	}
+	geoJSON := `{"type":"Polygon","coordinates":[[[-122.5,37.7],[-122.4,37.7],[-122.4,37.8],[-122.5,37.8],[-122.5,37.7]]]}`
+	err := s.regionRepo.Create(context.Background(), region, geoJSON)
+	if err != nil {
+		t.Fatalf("Failed to create test region: %v", err)
+	}
+	return region.ID
+}
+
 func (s *adminTestSuite) cleanup(userIDs ...string) {
 	ctx := context.Background()
 	for _, id := range userIDs {
@@ -435,6 +449,8 @@ func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
 
 	superuser := suite.createTestUser("revoke_super", true, false)
 	targetUser := suite.createTestUser("revoke_target", false, false)
+	// Set postcard verified
+	_ = suite.userRepo.SetPostcardVerified(context.Background(), targetUser.ID, true)
 	// Set vouch verified
 	_ = suite.userRepo.SetVouchVerified(context.Background(), targetUser.ID, true)
 
@@ -468,6 +484,55 @@ func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
 		if user["vouch_verified"] != false {
 			t.Error("Expected vouch_verified to be false")
 		}
+	})
+
+	t.Run("after revocation IsUserAdmin returns false", func(t *testing.T) {
+		// Create a region
+		regionID := suite.createTestRegionForAdmin(t, "Test Region", models.RegionTypeState, nil)
+
+		// Add user as admin
+		err := suite.regionRepo.AddUserToRegion(context.Background(), targetUser.ID, regionID, true)
+		if err != nil {
+			t.Fatalf("Failed to add user as admin: %v", err)
+		}
+
+		// Verify user is admin before revocation
+		isAdmin, err := suite.regionRepo.IsUserAdmin(context.Background(), targetUser.ID, regionID)
+		if err != nil {
+			t.Fatalf("Failed to check admin status: %v", err)
+		}
+		if !isAdmin {
+			t.Error("Expected user to be admin before revocation")
+		}
+
+		// Revoke vouch verification
+		req := httptest.NewRequest("POST", "/api/v1/admin/users/"+targetUser.ID+"/revoke-vouch", nil)
+		claims := &middleware.Claims{
+			UserID:      superuser.ID,
+			Email:       superuser.Email,
+			IsSuperuser: true,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.RevokeVouchVerification(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("Expected status 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		// Check IsUserAdmin returns false after revocation
+		isAdminAfter, err := suite.regionRepo.IsUserAdmin(context.Background(), targetUser.ID, regionID)
+		if err != nil {
+			t.Fatalf("Failed to check admin status after revocation: %v", err)
+		}
+		if isAdminAfter {
+			t.Error("Expected IsUserAdmin to return false after vouch revocation")
+		}
+
+		// Clean up the region
+		_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE id = ?", regionID)
 	})
 }
 

@@ -216,12 +216,23 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Debug logging for region creation authorization
-	slog.DebugContext(r.Context(), "region create authorization", "user_id", claims.UserID, "is_superuser", isSuperuser, "postcard_verified", claims.PostcardVerified, "vouch_verified", claims.VouchVerified, "tier", claims.VerificationTier)
+	// Check verification status from DB (not claims, which may be stale)
+	user, err := h.userRepo.GetByID(r.Context(), claims.UserID)
+	if err != nil {
+		if err == database.ErrUserNotFound {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "User not found")
+			return
+		}
+		writeServerError(w, r, err, "Failed to get user verification status", "region", "create_region")
+		return
+	}
 
-	// Require at least Tier 1 (postcard verified)
-	if claims.VerificationTier < models.TierPostcard {
-		writeError(w, http.StatusForbidden, "forbidden", "Postcard verification required to create communities")
+	// Debug logging for region creation authorization
+	slog.DebugContext(r.Context(), "region create authorization", "user_id", claims.UserID, "is_superuser", isSuperuser, "postcard_verified", user.PostcardVerified, "vouch_verified", user.VouchVerified)
+
+	// Require BOTH postcard AND vouch verification to create regions
+	if !isSuperuser && (!user.PostcardVerified || !user.VouchVerified) {
+		writeError(w, http.StatusForbidden, "forbidden", "Both postcard and vouch verification required to create communities")
 		return
 	}
 
