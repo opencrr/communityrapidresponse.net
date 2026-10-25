@@ -8,6 +8,7 @@ import { isAuthenticated, getUser, isSuperuser } from '../utils/store.js';
 import { getPrivateKey, decryptSecret, encryptForMembers } from '../crypto/index.js';
 import { getOwnerGroupPublicKeys } from '../api/encryption.js';
 import { navigate } from '../app.js';
+import { escapeHtml, safeUrl } from '../utils/html.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
 
@@ -156,7 +157,7 @@ async function renderGroupDetail(container, group) {
                         <div class="group-detail__section" style="margin-top: var(--space-6);">
                             <h2 class="group-detail__section-title">Admin</h2>
                             <div style="display: flex; flex-wrap: wrap; gap: var(--space-3);">
-                                <a href="/groups/${group.id}/manage" class="btn btn--secondary" data-link>Manage Group</a>
+                                <a href="/groups/${escapeHtml(group.id)}/manage" class="btn btn--secondary" data-link>Manage Group</a>
                             </div>
                             <div id="invite-links-section" class="mt-6"></div>
                         </div>
@@ -291,7 +292,7 @@ async function loadSignalGroups(groupId, isAdmin) {
                             <div class="card__body">
                                 <div class="group-card__name">${escapeHtml(sg.name)}</div>
                                 ${sg.description ? `<p style="margin-top: var(--space-2); font-size: var(--font-size-sm); color: var(--color-gray-600);">${escapeHtml(sg.description)}</p>` : ''}
-                                ${sg.access_tier ? `<span class="tier-badge tier-badge--${sg.access_tier}">${formatAccessTier(sg.access_tier)}</span>` : ''}
+                                ${sg.access_tier ? `<span class="tier-badge tier-badge--${escapeHtml(sg.access_tier)}">${formatAccessTier(sg.access_tier)}</span>` : ''}
                                 <div class="group-invite" style="margin-top: var(--space-3);">
                                     ${sg._decryptedLink ? `
                                         <span class="group-invite__link">${escapeHtml(sg._decryptedLink)}</span>
@@ -484,7 +485,7 @@ async function loadMeshtasticChannels(groupId) {
                         <div class="card__body">
                             <div class="group-card__name">${escapeHtml(ch.name)}</div>
                             ${ch.description ? `<p style="margin-top: var(--space-2); font-size: var(--font-size-sm); color: var(--color-gray-600);">${escapeHtml(ch.description)}</p>` : ''}
-                            ${ch.access_tier ? `<span class="tier-badge tier-badge--${ch.access_tier}">${formatAccessTier(ch.access_tier)}</span>` : ''}
+                            ${ch.access_tier ? `<span class="tier-badge tier-badge--${escapeHtml(ch.access_tier)}">${formatAccessTier(ch.access_tier)}</span>` : ''}
                         </div>
                     </div>
                 `).join('')}
@@ -515,18 +516,22 @@ async function loadResources(groupId) {
         section.innerHTML = `
             <h2 class="group-detail__section-title">Resources</h2>
             <div class="resource-list">
-                ${resources.map(resource => `
+                ${resources.map(resource => {
+                    const validUrl = resource.url ? safeUrl(resource.url) : '';
+                    const urlHtml = validUrl
+                        ? `<a href="${escapeHtml(validUrl)}" target="_blank" rel="noopener noreferrer" class="resource-item__url">${escapeHtml(resource.url)}</a>`
+                        : (resource.url ? `<span class="resource-item__url">${escapeHtml(resource.url)}</span>` : '');
+                    return `
                     <div class="resource-item">
                         <div>
                             <div class="resource-item__title">${escapeHtml(resource.title)}</div>
-                            ${resource.url ? (safeUrl(resource.url)
-                                ? `<a href="${escapeHtml(safeUrl(resource.url))}" target="_blank" rel="noopener noreferrer" class="resource-item__url">${escapeHtml(resource.url)}</a>`
-                                : `<span class="resource-item__url">${escapeHtml(resource.url)}</span>`) : ''}
+                            ${urlHtml}
                             ${resource.description ? `<div class="resource-item__description">${escapeHtml(resource.description)}</div>` : ''}
                         </div>
-                        ${resource.access_tier ? `<span class="tier-badge tier-badge--${resource.access_tier}">${formatAccessTier(resource.access_tier)}</span>` : ''}
+                        ${resource.access_tier ? `<span class="tier-badge tier-badge--${escapeHtml(resource.access_tier)}">${formatAccessTier(resource.access_tier)}</span>` : ''}
                     </div>
-                `).join('')}
+                `;
+                }).join('')}
             </div>
         `;
     } catch (error) {
@@ -682,33 +687,6 @@ function formatDate(dateStr) {
     } catch {
         return 'N/A';
     }
-}
-
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
-
-/**
- * Return the URL only if it is an http(s) URL, else ''. Defense-in-depth against
- * javascript:/data: scheme XSS when a stored URL is rendered into an href.
- * @param {string} rawUrl
- * @returns {string}
- */
-function safeUrl(rawUrl) {
-    if (!rawUrl) return '';
-    try {
-        const parsed = new URL(rawUrl, window.location.origin);
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return rawUrl;
-    } catch (e) { /* malformed URL */ }
-    return '';
 }
 
 export function cleanup() {}

@@ -338,6 +338,46 @@ func TestSecurityHeaders_HSTS_OnlyWhenSecure(t *testing.T) {
 	})
 }
 
+func TestSecurityHeaders_FormAction(t *testing.T) {
+	// This test verifies that the SecurityHeadersWithConfig middleware correctly
+	// applies the configured CSP header. The actual production CSP values and
+	// form-action requirement are tested in cmd/server/main_test.go.
+	expectedCSP := "default-src 'self'; " +
+		"script-src 'self' https://api.mapbox.com; " +
+		"style-src 'self' https://api.mapbox.com 'unsafe-inline'; " +
+		"img-src 'self' data: blob: https://api.mapbox.com; " +
+		"connect-src 'self' https://api.mapbox.com https://events.mapbox.com; " +
+		"form-action 'self'; " +
+		"worker-src blob:; " +
+		"child-src blob:; " +
+		"object-src 'none'; " +
+		"base-uri 'self'; " +
+		"frame-ancestors 'none'"
+
+	cfg := &SecurityConfig{
+		SecureCookies: false,
+		CSPDirectives: expectedCSP,
+	}
+
+	handler := SecurityHeadersWithConfig(cfg)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest("GET", "/test", nil)
+	rec := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec, req)
+
+	actualCSP := rec.Header().Get("Content-Security-Policy")
+	if actualCSP != expectedCSP {
+		t.Errorf("Expected CSP '%s', got '%s'", expectedCSP, actualCSP)
+	}
+
+	if !strings.Contains(actualCSP, "form-action 'self'") {
+		t.Errorf("Expected CSP to contain \"form-action 'self'\", got '%s'", actualCSP)
+	}
+}
+
 func TestResponseWriter(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wrapped := &responseWriter{ResponseWriter: w, status: http.StatusOK}

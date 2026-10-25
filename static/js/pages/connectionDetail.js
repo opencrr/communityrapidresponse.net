@@ -22,6 +22,7 @@ import { getPrivateKey, decryptSecret, encryptForMembers } from '../crypto/index
 import { navigate } from '../app.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
+import { escapeHtml, safeUrl } from '../utils/html.js';
 
 /**
  * Render the connection detail page
@@ -91,7 +92,7 @@ async function renderConnectionDetail(container, connection) {
                         <h2 class="connection-detail__section-title">Member Groups</h2>
                         <div class="discovery__results">
                             ${memberGroups.map(group => `
-                                <a href="/groups/${group.id}" class="connection-card" data-link>
+                                <a href="/groups/${escapeHtml(group.id)}" class="connection-card" data-link>
                                     <div style="font-weight: 500;">${escapeHtml(group.name)}</div>
                                     ${group.region_label ? `<div style="font-size: var(--font-size-sm); color: var(--color-gray-500); margin-top: var(--space-1);">${escapeHtml(group.region_label)}</div>` : ''}
                                 </a>
@@ -184,7 +185,7 @@ async function loadSignalChats(connectionId) {
                             <div style="font-weight: 500;">${escapeHtml(sg.group_name)}</div>
                             ${sg.description ? `<p style="font-size: var(--font-size-sm); color: var(--color-gray-600); margin-top: var(--space-1);">${escapeHtml(sg.description)}</p>` : ''}
                         </div>
-                        ${sg.access_tier ? `<span class="visibility-badge visibility-badge--${sg.access_tier}">${formatAccessLevel(sg.access_tier)}</span>` : ''}
+                        ${sg.access_tier ? `<span class="visibility-badge visibility-badge--${escapeHtml(sg.access_tier)}">${formatAccessLevel(sg.access_tier)}</span>` : ''}
                     </div>
                     <div class="group-invite" style="margin-top: var(--space-3);">
                         ${sg._decryptedLink ? `
@@ -229,18 +230,22 @@ async function loadResources(connectionId) {
             return;
         }
 
-        const listHtml = resources.map(resource => `
+        const listHtml = resources.map(resource => {
+            const validUrl = resource.url ? safeUrl(resource.url) : '';
+            const urlHtml = validUrl
+                ? `<a href="${escapeHtml(validUrl)}" target="_blank" rel="noopener noreferrer" class="resource-item__url">${escapeHtml(resource.url)}</a>`
+                : (resource.url ? `<span class="resource-item__url">${escapeHtml(resource.url)}</span>` : '');
+            return `
             <div class="resource-item">
                 <div>
                     <div class="resource-item__title">${escapeHtml(resource.title)}</div>
-                    ${resource.url ? (safeUrl(resource.url)
-                        ? `<a href="${escapeHtml(safeUrl(resource.url))}" target="_blank" rel="noopener noreferrer" class="resource-item__url">${escapeHtml(resource.url)}</a>`
-                        : `<span class="resource-item__url">${escapeHtml(resource.url)}</span>`) : ''}
+                    ${urlHtml}
                     ${resource.description ? `<div class="resource-item__description">${escapeHtml(resource.description)}</div>` : ''}
                 </div>
-                ${resource.visibility ? `<span class="visibility-badge visibility-badge--${resource.visibility}">${formatVisibility(resource.visibility)}</span>` : ''}
+                ${resource.visibility ? `<span class="visibility-badge visibility-badge--${escapeHtml(resource.visibility)}">${formatVisibility(resource.visibility)}</span>` : ''}
             </div>
-        `).join('');
+        `;
+        }).join('');
 
         section.innerHTML = `<h2 class="connection-detail__section-title">Shared Resources</h2><div class="resource-list">${listHtml}</div>`;
     } catch (error) {
@@ -628,29 +633,6 @@ function formatDate(dateStr) {
     } catch {
         return '';
     }
-}
-
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
-
-// Return the URL only if it is an http(s) URL, else '' — defense-in-depth
-// against javascript:/data: scheme XSS when a stored URL is rendered into href.
-function safeUrl(rawUrl) {
-    if (!rawUrl) return '';
-    try {
-        const parsed = new URL(rawUrl, window.location.origin);
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return rawUrl;
-    } catch (e) { /* malformed URL */ }
-    return '';
 }
 
 export function cleanup() {}
