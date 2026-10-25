@@ -386,6 +386,7 @@ func main() {
 		{groupSeattleMA, userAlice, true, true},
 		{groupSeattleMA, userDave, false, false},
 		{groupSeattleMA, userEve, false, false},
+		{groupSeattleMA, userCarol, false, false},
 		// Seattle Tenants Union
 		{groupSeattleTenants, userCarol, true, true},
 		{groupSeattleTenants, userDave, false, false},
@@ -791,20 +792,6 @@ func main() {
 	// =========================================================================
 	slog.Info("fixtures seeded successfully!")
 	printSummary()
-}
-
-// generateTestRSA2048Key generates a random RSA-2048 public key in base64-encoded SPKI format.
-// This is used for test fixtures.
-func generateTestRSA2048Key() string {
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		log.Fatalf("failed to generate RSA key: %v", err)
-	}
-	publicKeyDER, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
-	if err != nil {
-		log.Fatalf("failed to marshal public key: %v", err)
-	}
-	return base64.StdEncoding.EncodeToString(publicKeyDER)
 }
 
 // testKeyEncryption wraps a private key with AES-256-GCM using PBKDF2 key derivation,
