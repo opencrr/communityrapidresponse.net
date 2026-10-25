@@ -1381,18 +1381,19 @@ func TestConnectionRepository_RespondToProposal_ConcurrentLastGroups(t *testing.
 	wg.Wait()
 	close(results)
 
-	// Expect 1 success and 1 either success or already-responded (one of them is last)
-	successCount := 0
+	// Two different groups each respond once: both must succeed.
 	for err := range results {
-		if err == nil {
-			successCount++
-		} else if err != ErrAlreadyResponded && err != ErrProposalNotPending {
-			t.Fatalf("Unexpected error: %v", err)
+		if err != nil {
+			t.Errorf("Expected both responses to succeed, got: %v", err)
 		}
 	}
 
-	if successCount < 1 {
-		t.Errorf("Expected at least 1 success, got %d", successCount)
+	var status string
+	if err := db.QueryRowContext(ctx, "SELECT status FROM connection_proposals WHERE id = ?", proposal.ID).Scan(&status); err != nil {
+		t.Fatalf("Failed to query proposal status: %v", err)
+	}
+	if status != "accepted" {
+		t.Errorf("Expected proposal status accepted, got %q", status)
 	}
 
 	// Verify exactly 1 connection was created
@@ -1564,24 +1565,19 @@ func TestConnectionRepository_VoteOnChatProposal_ConcurrentLastGroups(t *testing
 	wg.Wait()
 	close(results)
 
-	// Expect 1 success and 1 already-voted (one of them is last)
-	successCount := 0
-	alreadyVotedCount := 0
+	// Two different groups each cast one valid vote: both must succeed.
 	for err := range results {
-		if err == nil {
-			successCount++
-		} else if errors.Is(err, ErrChatProposalAlreadyVoted) {
-			alreadyVotedCount++
-		} else {
-			t.Fatalf("Unexpected error: %v", err)
+		if err != nil {
+			t.Errorf("Expected both votes to succeed, got: %v", err)
 		}
 	}
 
-	if successCount != 1 {
-		t.Errorf("Expected 1 success, got %d", successCount)
+	var status string
+	if err := db.QueryRowContext(ctx, "SELECT status FROM connection_chat_proposals WHERE id = ?", chatProposal.ID).Scan(&status); err != nil {
+		t.Fatalf("Failed to query proposal status: %v", err)
 	}
-	if alreadyVotedCount != 1 {
-		t.Errorf("Expected 1 already-voted error, got %d", alreadyVotedCount)
+	if status != "approved" {
+		t.Errorf("Expected proposal status approved, got %q", status)
 	}
 
 	// Verify exactly 1 signal group was created
