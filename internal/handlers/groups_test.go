@@ -3240,6 +3240,103 @@ func TestGroupHandler_BlockedUserCannotRejoin(t *testing.T) {
 	}
 }
 
+// TestGroupHandler_BlockAdminSuperuserOnly verifies that only superusers can
+// block group admins; regular admins get a 403 when attempting to block a peer admin.
+func TestGroupHandler_BlockAdminSuperuserOnly(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	suite.handler.SetRateLimiter(services.NewInMemoryRateLimiter())
+	ctx := context.Background()
+
+	admin1 := suite.createTestUser("block_admin_a", models.TierVouched, false)
+	admin1.VouchVerified = true
+	admin2 := suite.createTestUser("block_admin_b", models.TierVouched, false)
+	admin2.VouchVerified = true
+	superuser := suite.createTestUser("block_admin_su", models.TierVouched, true)
+	superuser.VouchVerified = true
+	regularMember := suite.createTestUser("block_admin_regular", models.TierVouched, false)
+	regularMember.VouchVerified = true
+	region := suite.createTestRegion("BlockAdminRegion", models.RegionTypeCity, nil)
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin1.ID, region.ID, false)
+
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name: "Block Admin Test", Visibility: "unlisted", RegionIDs: []string{region.ID},
+	}, admin1.ID)
+	if err != nil {
+		t.Fatalf("Create group failed: %v", err)
+	}
+	defer suite.cleanup([]string{admin1.ID, admin2.ID, superuser.ID, regularMember.ID}, []string{region.ID}, []string{group.ID})
+
+	// Add admin2, superuser, and regularMember as members.
+	if err := suite.groupRepo.AddMember(ctx, group.ID, admin2.ID, true, false); err != nil {
+		t.Fatalf("AddMember admin2 failed: %v", err)
+	}
+	if err := suite.groupRepo.AddMember(ctx, group.ID, superuser.ID, true, false); err != nil {
+		t.Fatalf("AddMember superuser failed: %v", err)
+	}
+	if err := suite.groupRepo.AddMember(ctx, group.ID, regularMember.ID, false, false); err != nil {
+		t.Fatalf("AddMember regularMember failed: %v", err)
+	}
+
+	// Test 1: admin1 tries to block admin2 (another admin) → 403 cannot_block_admin
+	banBody, _ := json.Marshal(map[string]string{"user_id": admin2.ID, "reason": "test"})
+	banReq := httptest.NewRequest("POST", "/api/v1/groups/"+group.ID+"/blocked-users?id="+group.ID, bytes.NewReader(banBody))
+	banReq = banReq.WithContext(middleware.ContextWithUser(banReq.Context(), suite.claimsForUser(admin1)))
+	banRec := httptest.NewRecorder()
+	suite.handler.BlockMember(banRec, banReq)
+	if banRec.Code != http.StatusForbidden {
+		t.Fatalf("admin blocks admin expected 403, got %d: %s", banRec.Code, banRec.Body.String())
+	}
+	var errResp struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(banRec.Body.Bytes(), &errResp); err == nil {
+		if errResp.Code != "cannot_block_admin" {
+			t.Errorf("expected cannot_block_admin error code, got %s", errResp.Code)
+		}
+	}
+
+	// Verify admin2 is still a member and admin.
+	isMember, _ := suite.groupRepo.IsUserMember(ctx, group.ID, admin2.ID)
+	if !isMember {
+		t.Error("admin2 should still be a member after failed block attempt")
+	}
+	isAdmin, _ := suite.groupRepo.IsUserAdmin(ctx, group.ID, admin2.ID)
+	if !isAdmin {
+		t.Error("admin2 should still be an admin after failed block attempt")
+	}
+
+	// Test 2: superuser blocks admin2 → 200 OK
+	banReq2 := httptest.NewRequest("POST", "/api/v1/groups/"+group.ID+"/blocked-users?id="+group.ID, bytes.NewReader(banBody))
+	banReq2 = banReq2.WithContext(middleware.ContextWithUser(banReq2.Context(), suite.claimsForUser(superuser)))
+	banRec2 := httptest.NewRecorder()
+	suite.handler.BlockMember(banRec2, banReq2)
+	if banRec2.Code != http.StatusOK {
+		t.Fatalf("superuser blocks admin expected 200, got %d: %s", banRec2.Code, banRec2.Body.String())
+	}
+
+	// Verify admin2 is no longer a member.
+	isMember, _ = suite.groupRepo.IsUserMember(ctx, group.ID, admin2.ID)
+	if isMember {
+		t.Error("admin2 should have been removed after superuser block")
+	}
+
+	// Test 3: admin1 blocks regularMember (non-admin) → 200 OK
+	memberBody, _ := json.Marshal(map[string]string{"user_id": regularMember.ID, "reason": "test"})
+	blockReq := httptest.NewRequest("POST", "/api/v1/groups/"+group.ID+"/blocked-users?id="+group.ID, bytes.NewReader(memberBody))
+	blockReq = blockReq.WithContext(middleware.ContextWithUser(blockReq.Context(), suite.claimsForUser(admin1)))
+	blockRec := httptest.NewRecorder()
+	suite.handler.BlockMember(blockRec, blockReq)
+	if blockRec.Code != http.StatusOK {
+		t.Fatalf("admin blocks regular member expected 200, got %d: %s", blockRec.Code, blockRec.Body.String())
+	}
+
+	// Verify regularMember is no longer a member.
+	isMember, _ = suite.groupRepo.IsUserMember(ctx, group.ID, regularMember.ID)
+	if isMember {
+		t.Error("regularMember should have been removed after block")
+	}
+}
+
 // TestGroupHandler_RespondToInvitation_RejectedAcceptStaysPending verifies that a
 // failed accept (blocked invitee or departed inviter) does NOT mark the invitation
 // accepted — it remains pending so it isn't silently consumed.

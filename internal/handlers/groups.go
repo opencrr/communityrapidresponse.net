@@ -642,6 +642,23 @@ func (h *GroupHandler) BlockMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Check if target is an admin; only superusers can block admins.
+	isTargetAdmin, err := h.groupRepo.IsUserAdmin(r.Context(), groupID, req.UserID)
+	if err != nil {
+		writeServerError(w, r, err, "Failed to check target admin status", "group", "block_member")
+		return
+	}
+	if isTargetAdmin {
+		isSuperuser, ok := h.verifySuperuser(w, r, claims.UserID)
+		if !ok {
+			return
+		}
+		if !isSuperuser {
+			writeError(w, http.StatusForbidden, "cannot_block_admin", "Admins cannot block other admins")
+			return
+		}
+	}
+
 	var reason *string
 	if req.Reason != "" {
 		reason = &req.Reason
