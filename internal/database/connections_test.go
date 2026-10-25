@@ -1276,9 +1276,12 @@ func TestConnectionRepository_RespondToProposal_ConcurrentFinalResponses(t *test
 	groupAID := createConnectionTestGroup(t, db, "Concurrent Final A", userID, regionID)
 	groupBID := createConnectionTestGroup(t, db, "Concurrent Final B", userID, regionID)
 
-	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+	proposal, setupErr := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
 		GroupIDs: []string{groupBID},
 	})
+	if setupErr != nil {
+		t.Fatalf("ProposeConnection setup failed: %v", setupErr)
+	}
 
 	t.Cleanup(func() {
 		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{userID}, []string{regionID}, nil)
@@ -1354,9 +1357,12 @@ func TestConnectionRepository_RespondToProposal_ConcurrentLastGroups(t *testing.
 	groupCID := createConnectionTestGroup(t, db, "Concurrent Last C", userID, regionID)
 
 	// Create proposal with 3 groups, only B and C are pending
-	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+	proposal, setupErr := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
 		GroupIDs: []string{groupBID, groupCID},
 	})
+	if setupErr != nil {
+		t.Fatalf("ProposeConnection setup failed: %v", setupErr)
+	}
 
 	t.Cleanup(func() {
 		cleanupConnectionTest(t, db, []string{groupAID, groupBID, groupCID}, []string{userID}, []string{regionID}, nil)
@@ -1423,10 +1429,16 @@ func TestConnectionRepository_VoteOnChatProposal_ConcurrentFinalVotes(t *testing
 	groupBID := createConnectionTestGroup(t, db, "Concurrent Chat Final B", userID, regionID)
 
 	// Form connection
-	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+	proposal, setupErr := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
 		GroupIDs: []string{groupBID},
 	})
-	formResult, _ := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	if setupErr != nil {
+		t.Fatalf("ProposeConnection setup failed: %v", setupErr)
+	}
+	formResult, setupErr := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	if setupErr != nil || formResult.ConnectionID == nil {
+		t.Fatalf("RespondToProposal setup failed: %v", setupErr)
+	}
 	connectionID := *formResult.ConnectionID
 
 	t.Cleanup(func() {
@@ -1436,7 +1448,7 @@ func TestConnectionRepository_VoteOnChatProposal_ConcurrentFinalVotes(t *testing
 	// Propose chat (A auto-approves)
 	encryptedPayload := "test-payload"
 	encryptionIV := "test-iv"
-	chatProposal, _ := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
+	chatProposal, setupErr := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
 		GroupName:        "Concurrent Chat",
 		AccessLevel:      "admin_only",
 		EncryptedPayload: &encryptedPayload,
@@ -1445,6 +1457,9 @@ func TestConnectionRepository_VoteOnChatProposal_ConcurrentFinalVotes(t *testing
 			{UserID: userID, WrappedDEK: "wrapped-dek-for-user"},
 		},
 	})
+	if setupErr != nil {
+		t.Fatalf("ProposeSignalChat setup failed: %v", setupErr)
+	}
 
 	// 5 concurrent votes from B (only pending voter)
 	const numConcurrent = 5
@@ -1520,13 +1535,19 @@ func TestConnectionRepository_VoteOnChatProposal_ConcurrentLastGroups(t *testing
 	groupCID := createConnectionTestGroup(t, db, "Concurrent Chat Last C", userID, regionID)
 
 	// Form connection with 3 groups
-	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+	proposal, setupErr := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
 		GroupIDs: []string{groupBID, groupCID},
 	})
+	if setupErr != nil {
+		t.Fatalf("ProposeConnection setup failed: %v", setupErr)
+	}
 	// B accepts
 	_, _ = repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
 	// C accepts to form connection
-	formResult, _ := repo.RespondToProposal(ctx, proposal.ID, groupCID, true)
+	formResult, setupErr := repo.RespondToProposal(ctx, proposal.ID, groupCID, true)
+	if setupErr != nil || formResult.ConnectionID == nil {
+		t.Fatalf("RespondToProposal setup failed: %v", setupErr)
+	}
 	connectionID := *formResult.ConnectionID
 
 	t.Cleanup(func() {
@@ -1536,7 +1557,7 @@ func TestConnectionRepository_VoteOnChatProposal_ConcurrentLastGroups(t *testing
 	// Propose chat with A auto-approving, B and C pending
 	encryptedPayload := "test-payload"
 	encryptionIV := "test-iv"
-	chatProposal, _ := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
+	chatProposal, setupErr := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
 		GroupName:        "Concurrent Chat Last Groups",
 		AccessLevel:      "admin_only",
 		EncryptedPayload: &encryptedPayload,
@@ -1545,6 +1566,9 @@ func TestConnectionRepository_VoteOnChatProposal_ConcurrentLastGroups(t *testing
 			{UserID: userID, WrappedDEK: "wrapped-dek-for-user"},
 		},
 	})
+	if setupErr != nil {
+		t.Fatalf("ProposeSignalChat setup failed: %v", setupErr)
+	}
 
 	// B and C vote concurrently (both are last potential voters)
 	var wg sync.WaitGroup
@@ -1613,10 +1637,16 @@ func TestConnectionRepository_VoteOnChatProposal_ChatLimitEnforced(t *testing.T)
 	groupBID := createConnectionTestGroup(t, db, "Chat Limit B", userID, regionID)
 
 	// Form connection
-	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+	proposal, setupErr := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
 		GroupIDs: []string{groupBID},
 	})
-	formResult, _ := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	if setupErr != nil {
+		t.Fatalf("ProposeConnection setup failed: %v", setupErr)
+	}
+	formResult, setupErr := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	if setupErr != nil || formResult.ConnectionID == nil {
+		t.Fatalf("RespondToProposal setup failed: %v", setupErr)
+	}
 	connectionID := *formResult.ConnectionID
 
 	t.Cleanup(func() {
@@ -1630,7 +1660,7 @@ func TestConnectionRepository_VoteOnChatProposal_ChatLimitEnforced(t *testing.T)
 	for i := 0; i < numProposals; i++ {
 		encryptedPayload := "test-payload"
 		encryptionIV := "test-iv"
-		chatProposal, _ := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
+		chatProposal, setupErr := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
 			GroupName:        "Chat " + string(rune('A'+i)),
 			AccessLevel:      "admin_only",
 			EncryptedPayload: &encryptedPayload,
@@ -1639,6 +1669,9 @@ func TestConnectionRepository_VoteOnChatProposal_ChatLimitEnforced(t *testing.T)
 				{UserID: userID, WrappedDEK: "wrapped-dek-for-user"},
 			},
 		})
+		if setupErr != nil {
+			t.Fatalf("ProposeSignalChat setup failed: %v", setupErr)
+		}
 		chatProposalIDs[i] = chatProposal.ID
 	}
 
@@ -1704,9 +1737,12 @@ func TestConnectionRepository_RespondToProposal_ExpiredStatusPersists(t *testing
 	groupAID := createConnectionTestGroup(t, db, "Expired A", userID, regionID)
 	groupBID := createConnectionTestGroup(t, db, "Expired B", userID, regionID)
 
-	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+	proposal, setupErr := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
 		GroupIDs: []string{groupBID},
 	})
+	if setupErr != nil {
+		t.Fatalf("ProposeConnection setup failed: %v", setupErr)
+	}
 
 	t.Cleanup(func() {
 		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{userID}, []string{regionID}, nil)
@@ -1714,11 +1750,13 @@ func TestConnectionRepository_RespondToProposal_ExpiredStatusPersists(t *testing
 
 	// Manually set expires_at to the past
 	pastTime := "2020-01-01 00:00:00"
-	_, _ = db.ExecContext(ctx, "UPDATE connection_proposals SET expires_at = ? WHERE id = ?", pastTime, proposal.ID)
+	if _, setupErr := db.ExecContext(ctx, "UPDATE connection_proposals SET expires_at = ? WHERE id = ?", pastTime, proposal.ID); setupErr != nil {
+		t.Fatalf("set expires_at failed: %v", setupErr)
+	}
 
 	// Try to respond — should fail with ErrProposalNotPending
 	_, err := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
-	if err != ErrProposalNotPending {
+	if !errors.Is(err, ErrProposalNotPending) {
 		t.Errorf("Expected ErrProposalNotPending, got %v", err)
 	}
 
@@ -1746,10 +1784,16 @@ func TestConnectionRepository_VoteOnChatProposal_ExpiredStatusPersists(t *testin
 	groupBID := createConnectionTestGroup(t, db, "Chat Expired B", userID, regionID)
 
 	// Form connection
-	proposal, _ := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+	proposal, setupErr := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
 		GroupIDs: []string{groupBID},
 	})
-	formResult, _ := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	if setupErr != nil {
+		t.Fatalf("ProposeConnection setup failed: %v", setupErr)
+	}
+	formResult, setupErr := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	if setupErr != nil || formResult.ConnectionID == nil {
+		t.Fatalf("RespondToProposal setup failed: %v", setupErr)
+	}
 	connectionID := *formResult.ConnectionID
 
 	t.Cleanup(func() {
@@ -1757,18 +1801,23 @@ func TestConnectionRepository_VoteOnChatProposal_ExpiredStatusPersists(t *testin
 	})
 
 	// Propose chat
-	chatProposal, _ := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
+	chatProposal, setupErr := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
 		GroupName:   "Expired Chat",
 		AccessLevel: "admin_only",
 	})
+	if setupErr != nil {
+		t.Fatalf("ProposeSignalChat setup failed: %v", setupErr)
+	}
 
 	// Manually set expires_at to the past
 	pastTime := "2020-01-01 00:00:00"
-	_, _ = db.ExecContext(ctx, "UPDATE connection_chat_proposals SET expires_at = ? WHERE id = ?", pastTime, chatProposal.ID)
+	if _, setupErr := db.ExecContext(ctx, "UPDATE connection_chat_proposals SET expires_at = ? WHERE id = ?", pastTime, chatProposal.ID); setupErr != nil {
+		t.Fatalf("set expires_at failed: %v", setupErr)
+	}
 
 	// Try to vote — should fail with ErrChatProposalNotPending
 	_, err := repo.VoteOnChatProposal(ctx, chatProposal.ID, groupBID, true)
-	if err != ErrChatProposalNotPending {
+	if !errors.Is(err, ErrChatProposalNotPending) {
 		t.Errorf("Expected ErrChatProposalNotPending, got %v", err)
 	}
 
