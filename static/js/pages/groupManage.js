@@ -20,7 +20,7 @@ import {
     listGroupMembers,
     blockMember,
 } from '../api/groups.js';
-import { isSuperuser } from '../utils/store.js';
+import { isSuperuser, getUser } from '../utils/store.js';
 import { navigate } from '../app.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
@@ -261,6 +261,8 @@ async function loadMembersTab(groupId) {
         const response = await listGroupMembers(groupId);
         const members = response.members || [];
         const userIsSuperuser = isSuperuser();
+        const currentUser = getUser();
+        const currentUserId = currentUser?.id;
 
         section.innerHTML = `
             <div>
@@ -278,26 +280,34 @@ async function loadMembersTab(groupId) {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    ${members.map(member => `
+                                    ${members.map(member => {
+                                        const isAdmin = member.is_admin;
+                                        const isCurrentUser = member.user_id === currentUserId;
+                                        const canBlockAdmin = userIsSuperuser;
+                                        const showBlockButton = !isCurrentUser && (canBlockAdmin || !isAdmin);
+                                        return `
                                         <tr style="border-bottom: 1px solid var(--color-gray-100);">
                                             <td style="padding: var(--space-2) var(--space-3);">
                                                 ${escapeHtml(member.username)}
                                                 ${member.is_founding_member ? '<span class="badge badge--default" style="margin-left: var(--space-1);">Founder</span>' : ''}
                                             </td>
                                             <td style="padding: var(--space-2) var(--space-3);">
-                                                ${member.role === 'admin'
+                                                ${isAdmin
                                                     ? '<span class="badge badge--info">Admin</span>'
-                                                    : member.role === 'trusted'
+                                                    : member.trust_level === 'trusted'
                                                         ? '<span class="badge badge--warning">Trusted</span>'
                                                         : 'Member'}
                                             </td>
                                             <td style="padding: var(--space-2) var(--space-3);">
-                                                ${member.role === 'admin' && !userIsSuperuser
-                                                    ? '<button class="btn btn--sm btn--secondary" disabled style="opacity: 0.5; cursor: not-allowed;" title="Only superusers can block admins">Block</button>'
-                                                    : `<button class="btn btn--sm btn--danger block-member-btn" data-member-id="${member.id}" data-member-name="${escapeHtml(member.username)}">Block</button>`}
+                                                ${showBlockButton
+                                                    ? `<button class="btn btn--sm btn--danger block-member-btn" data-member-id="${escapeHtml(member.user_id)}" data-member-name="${escapeHtml(member.username)}">Block</button>`
+                                                    : isAdmin && !canBlockAdmin
+                                                        ? '<button class="btn btn--sm btn--secondary" disabled style="opacity: 0.5; cursor: not-allowed;" title="Only superusers can block admins">Block</button>'
+                                                        : '<button class="btn btn--sm btn--secondary" disabled style="opacity: 0.5; cursor: not-allowed;" title="Cannot block yourself">Block</button>'}
                                             </td>
                                         </tr>
-                                    `).join('')}
+                                    `;
+                                    }).join('')}
                                 </tbody>
                             </table>
                         </div>
