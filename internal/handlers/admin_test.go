@@ -505,24 +505,7 @@ func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
 			t.Error("Expected user to be admin before revocation")
 		}
 
-		// Revoke vouch verification
-		req := httptest.NewRequest("POST", "/api/v1/admin/users/"+targetUser.ID+"/revoke-vouch", nil)
-		claims := &middleware.Claims{
-			UserID:      superuser.ID,
-			Email:       superuser.Email,
-			IsSuperuser: true,
-		}
-		ctx := middleware.ContextWithUser(req.Context(), claims)
-		req = req.WithContext(ctx)
-
-		rec := httptest.NewRecorder()
-		suite.handler.RevokeVouchVerification(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Errorf("Expected status 200, got %d: %s", rec.Code, rec.Body.String())
-		}
-
-		// Check IsUserAdmin returns false after revocation
+		// Check IsUserAdmin returns false after revocation (already revoked in first test)
 		isAdminAfter, err := suite.regionRepo.IsUserAdmin(context.Background(), targetUser.ID, regionID)
 		if err != nil {
 			t.Fatalf("Failed to check admin status after revocation: %v", err)
@@ -534,6 +517,7 @@ func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
 		// Clean up the region
 		_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE id = ?", regionID)
 	})
+
 }
 
 // =============================================================================

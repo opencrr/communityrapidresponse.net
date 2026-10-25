@@ -105,6 +105,14 @@ func (s *RegionTestSuite) createTestUser(username string, tier models.Verificati
 		s.t.Fatalf("Failed to create test user: %v", err)
 	}
 
+	// Set verification flags based on tier
+	if tier == models.TierPostcard {
+		_ = s.userRepo.SetPostcardVerified(ctx, user.ID, true)
+		_ = s.userRepo.SetVouchVerified(ctx, user.ID, true)
+	} else if tier == models.TierVouched {
+		_ = s.userRepo.SetVouchVerified(ctx, user.ID, true)
+	}
+
 	token, err := s.jwtAuth.GenerateToken(user)
 	if err != nil {
 		s.t.Fatalf("Failed to generate token: %v", err)
@@ -203,6 +211,50 @@ func TestRegionHandler_Update_NotAdmin(t *testing.T) {
 	defer suite.cleanup([]string{user.ID}, []string{region.ID})
 
 	t.Run("non-admin cannot update region", func(t *testing.T) {
+		req := httptest.NewRequest("PUT", "/regions/"+region.ID, bytes.NewReader([]byte(`{"name":"Hacked Name"}`)))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           user.ID,
+			Email:            user.Email,
+			Username:         user.Username,
+			VerificationTier: user.VerificationTier,
+			IsSuperuser:      false,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		q := req.URL.Query()
+		q.Set("id", region.ID)
+		req.URL.RawQuery = q.Encode()
+
+		rec := httptest.NewRecorder()
+		suite.handler.Update(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("Expected status 403, got %d", rec.Code)
+		}
+	})
+}
+
+func TestRegionHandler_Update_RevokedAdminForbidden(t *testing.T) {
+	suite := setupRegionTestSuite(t)
+
+	// Create user with both verifications
+	user, _ := suite.createTestUser("revokedadmin", models.TierPostcard, false)
+
+	// Create region and make user admin
+	region := suite.createTestRegion("Test Region", models.RegionTypeCity, nil)
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, user.ID, region.ID, true)
+
+	defer suite.cleanup([]string{user.ID}, []string{region.ID})
+
+	t.Run("admin with revoked vouch cannot update region", func(t *testing.T) {
+		// Revoke vouch verification (simulating what RevokeVouchVerification does)
+		_ = suite.userRepo.SetVouchVerified(ctx, user.ID, false)
+		_ = suite.regionRepo.ClearAdminFromAllUserRegions(ctx, user.ID)
+
 		req := httptest.NewRequest("PUT", "/regions/"+region.ID, bytes.NewReader([]byte(`{"name":"Hacked Name"}`)))
 		req.Header.Set("Content-Type", "application/json")
 

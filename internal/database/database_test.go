@@ -528,6 +528,9 @@ func TestRegionRepository_AddAndRemoveUserFromRegion(t *testing.T) {
 		PasswordHash: "hash",
 	}
 	_ = userRepo.Create(ctx, user)
+	// Set both verification flags for admin status
+	_ = userRepo.SetPostcardVerified(ctx, user.ID, true)
+	_ = userRepo.SetVouchVerified(ctx, user.ID, true)
 
 	// Create a test region
 	region := &models.GeographicRegion{
@@ -584,6 +587,11 @@ func TestRegionRepository_GetAdminCount(t *testing.T) {
 	_ = userRepo.Create(ctx, admin1)
 	_ = userRepo.Create(ctx, admin2)
 	_ = userRepo.Create(ctx, member)
+	// Set both verification flags for admin1 and admin2
+	_ = userRepo.SetPostcardVerified(ctx, admin1.ID, true)
+	_ = userRepo.SetVouchVerified(ctx, admin1.ID, true)
+	_ = userRepo.SetPostcardVerified(ctx, admin2.ID, true)
+	_ = userRepo.SetVouchVerified(ctx, admin2.ID, true)
 
 	// Create region
 	region := &models.GeographicRegion{
@@ -611,6 +619,43 @@ func TestRegionRepository_GetAdminCount(t *testing.T) {
 	_, _ = db.ExecContext(ctx, "DELETE FROM user_regions WHERE region_id = ?", region.ID)
 	_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
 	_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?, ?)", admin1.ID, admin2.ID, member.ID)
+}
+
+func TestRegionRepository_IsUserAdmin_VerificationCheck(t *testing.T) {
+	db := testDB(t)
+	userRepo := NewUserRepository(db)
+	regionRepo := NewRegionRepository(db)
+	ctx := context.Background()
+
+	// Create a user with is_admin=TRUE in the DB but no verification flags
+	user := &models.User{Username: "noverify", Email: "noverify@test.com", PasswordHash: "hash"}
+	_ = userRepo.Create(ctx, user)
+
+	// Create region
+	region := &models.GeographicRegion{
+		Name:       "Verify Check Region",
+		RegionType: models.RegionTypeCity,
+		CreatedBy:  strPtr(user.ID),
+	}
+	geoJSON := `{"type":"Polygon","coordinates":[[[-122.5,37.7],[-122.4,37.7],[-122.4,37.8],[-122.5,37.8],[-122.5,37.7]]]}`
+	_ = regionRepo.Create(ctx, region, geoJSON)
+
+	// Manually insert user_region with is_admin=TRUE but no verification flags
+	_, _ = db.ExecContext(ctx, "INSERT INTO user_regions (user_id, region_id, is_admin, joined_at) VALUES (?, ?, TRUE, NOW())", user.ID, region.ID)
+
+	// IsUserAdmin should return false because user lacks verification flags
+	isAdmin, err := regionRepo.IsUserAdmin(ctx, user.ID, region.ID)
+	if err != nil {
+		t.Fatalf("Failed to check admin status: %v", err)
+	}
+	if isAdmin {
+		t.Error("Expected user to not be admin despite is_admin=TRUE flag, due to missing verification")
+	}
+
+	// Cleanup
+	_, _ = db.ExecContext(ctx, "DELETE FROM user_regions WHERE region_id = ?", region.ID)
+	_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+	_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
 }
 
 // Helper struct for expiration test

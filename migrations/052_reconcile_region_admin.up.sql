@@ -10,15 +10,27 @@ WHERE EXISTS (
     AND (u.postcard_verified = FALSE OR u.vouch_verified = FALSE)
 );
 
--- Reset verification_tier for postcard-only users to TierUnverified (0)
--- since vouch-first model means postcard-only users have no read access
+-- Set verification_tier consistently with verification flags:
+-- Neither postcard nor vouch: TierUnverified (0)
+UPDATE users
+SET verification_tier = 0
+WHERE postcard_verified = FALSE
+AND vouch_verified = FALSE;
+
+-- Postcard only (no read access under vouch-first model): TierUnverified (0)
 UPDATE users
 SET verification_tier = 0
 WHERE postcard_verified = TRUE
 AND vouch_verified = FALSE;
 
--- Reset verification_tier for unverified users (ensure consistency)
+-- Vouch only: TierVouched (1)
 UPDATE users
-SET verification_tier = 0
+SET verification_tier = 1
 WHERE postcard_verified = FALSE
-AND vouch_verified = FALSE;
+AND vouch_verified = TRUE;
+
+-- Both postcard and vouch: TierPostcard (2)
+UPDATE users
+SET verification_tier = 2
+WHERE postcard_verified = TRUE
+AND vouch_verified = TRUE;

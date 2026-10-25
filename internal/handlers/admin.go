@@ -268,12 +268,14 @@ func (h *AdminHandler) RevokeVouchVerification(w http.ResponseWriter, r *http.Re
 
 	// Clear admin rights from all regions (user must have BOTH postcard AND vouch to be admin)
 	if err := h.regionRepo.ClearAdminFromAllUserRegions(r.Context(), userID); err != nil {
-		slog.WarnContext(r.Context(), "failed to clear admin rights after revoke vouch", "user_id", userID, "error", err)
+		writeServerError(w, r, err, "Failed to clear admin rights after revoke vouch", "admin", "revoke_vouch")
+		return
 	}
 
 	// Reset verification tier to TierUnverified (vouch-first means postcard-only has no read access)
 	if err := h.userRepo.UpdateVerificationTier(r.Context(), userID, models.TierUnverified); err != nil {
-		slog.WarnContext(r.Context(), "failed to reset verification tier after revoke vouch", "user_id", userID, "error", err)
+		writeServerError(w, r, err, "Failed to reset verification tier after revoke vouch", "admin", "revoke_vouch")
+		return
 	}
 
 	// Invalidate tokens so user's stale claims are rejected
