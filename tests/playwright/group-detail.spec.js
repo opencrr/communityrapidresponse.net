@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { apiLogin } from './helpers.js';
+import { apiLogin, login } from './helpers.js';
 
 test.describe('Group Detail', () => {
     test('member sees signal groups, resources, and members', async ({ page }) => {
@@ -186,51 +186,43 @@ test.describe('Group Detail', () => {
         await expect(resourceLink).not.toBeVisible();
     });
 
-    test('admin can create restricted chat with admin having malformed key, showing warning for skipped admin', async ({ page }) => {
-        // alice (admin) creates a member-tier chat
-        // bob (admin) has a malformed encryption key and will be skipped
-        // alice and carol (both members with valid keys) can decrypt the invite link
-        await apiLogin(page, 'alice@test.com');
+    test('admin can create restricted chat when a member has a malformed key; other members can decrypt', async ({ page, browser }) => {
+        // eve (member) has a malformed stored public key and is skipped.
+        // alice (admin, creator) and carol (member) have valid keys and can decrypt.
+        const inviteLink = 'https://signal.group/test-invite-abc123';
+        const chatName = 'Chat with Malformed Member Key';
+
+        // Full UI login so alice's private key is restored into IndexedDB
+        await login(page, 'alice@test.com');
         await page.goto('/groups/group-seattle-ma');
 
-        // Open create signal group modal
         await page.getByRole('button', { name: '+ Create Signal Group' }).click();
-        await expect(page.getByText('Create Signal Group')).toBeVisible();
+        const dialog = page.getByRole('dialog');
+        await expect(dialog.getByRole('heading', { name: 'Create Signal Group' })).toBeVisible();
 
-        // Fill in the form for a member-tier chat (not admin_only, so carol can see it)
-        await page.getByLabel('Chat Name').fill('Chat with Malformed Admin Key');
-        // Select "Member" tier radio button
-        await page.locator('input[type="radio"][value="member"]').check();
-        await page.getByLabel('Signal Invite Link').fill('https://signal.group/test-invite-abc123');
+        await dialog.getByLabel('Chat Name').fill(chatName);
+        await dialog.locator('input[type="radio"][value="member"]').check();
+        await dialog.getByLabel('Signal Invite Link').fill(inviteLink);
+        await dialog.getByRole('button', { name: 'Create', exact: true }).click();
 
-        // Create the group
-        await page.getByRole('button', { name: 'Create' }).click();
-
-        // Wait for success toast and warning about skipped member
-        // Bob (the other admin) has a malformed key, so he should be skipped
         await expect(page.getByText('Signal group created.')).toBeVisible();
         await expect(page.getByText(/1 member could not be included in this chat due to invalid encryption keys/)).toBeVisible();
 
-        // Verify group appears in the list
-        await expect(page.getByText('Chat with Malformed Admin Key')).toBeVisible();
-
-        // Verify alice can see the decrypted invite link
+        // Creator can decrypt the invite link
         await page.reload();
-        await expect(page.locator('span.group-invite__link:has-text("https://signal.group/test-invite-abc123")')).toBeVisible();
+        await expect(page.getByText(chatName)).toBeVisible();
+        await expect(page.locator('span.group-invite__link', { hasText: inviteLink })).toBeVisible();
 
-        // Now verify that carol (another valid-key member) can also see the decrypted invite link
-        // Use full UI login to ensure carol's private key is restored to IndexedDB
-        await page.goto('/logout');
-        await page.goto('/login');
-        await page.fill('input[type="email"]', 'carol@test.com');
-        await page.fill('input[type="password"]', 'password');
-        await page.click('button[type="submit"]');
-        await page.waitForURL('**/groups', { timeout: 10000 });
-
-        // Navigate to the group and verify the chat is visible with decrypted invite
-        await page.goto('/groups/group-seattle-ma');
-        await expect(page.getByText('Chat with Malformed Admin Key')).toBeVisible();
-        // Verify the decrypted invite link is visible for carol
-        await expect(page.locator('span.group-invite__link:has-text("https://signal.group/test-invite-abc123")')).toBeVisible();
+        // A different valid-key member, in a fresh browser context, can decrypt it too
+        const carolContext = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+        try {
+            const carolPage = await carolContext.newPage();
+            await login(carolPage, 'carol@test.com');
+            await carolPage.goto('/groups/group-seattle-ma');
+            await expect(carolPage.getByText(chatName)).toBeVisible();
+            await expect(carolPage.locator('span.group-invite__link', { hasText: inviteLink })).toBeVisible();
+        } finally {
+            await carolContext.close();
+        }
     });
 });

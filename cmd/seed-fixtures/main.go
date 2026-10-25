@@ -775,14 +775,15 @@ func main() {
 		}
 	}
 
-	// Seed malformed key for bob (will fail to import during key operations)
+	// Seed malformed key for eve (a plain member, used by no other spec); it fails to import
+	// client-side, so chat creation must skip her rather than abort
 	_, err = db.ExecContext(ctx, `
 		INSERT IGNORE INTO user_encryption_keys
 			(user_id, public_key, wrapped_private_key, key_salt, key_iv, created_at, rotated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, userBob, "invalid_not_base64_@@##$$", "test-wrapped-key", "AAECAwQFBgcICQoLDA0ODw==", "AQIDBAUGBwgJCgw=", now, now)
+	`, userEve, "invalid_not_base64_@@##$$", "test-wrapped-key", "AAECAwQFBgcICQoLDA0ODw==", "AQIDBAUGBwgJCgw=", now, now)
 	if err != nil {
-		log.Fatalf("failed to insert encryption key for user %s: %v", userBob, err)
+		log.Fatalf("failed to insert encryption key for user %s: %v", userEve, err)
 	}
 
 	slog.Info("encryption keys seeded", "count", 3)
