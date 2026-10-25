@@ -8,7 +8,7 @@ import { listMyConnections, listPendingProposals, respondToProposal } from '../a
 import { getPendingRekeys, submitRekeys, getPendingGroupRotations, submitGroupRotation } from '../api/encryption.js';
 import { isPostcardVerified } from '../utils/store.js';
 import toast from '../components/toast.js';
-import { getPrivateKey, unwrapDEK, wrapDEK, importPublicKey, decryptSecret, encryptForMembers, encryptForMembersStrict } from '../crypto/index.js';
+import { getPrivateKey, unwrapDEK, wrapDEK, importPublicKey, decryptSecret, encryptForMembersStrict } from '../crypto/index.js';
 
 /**
  * Render the My Groups page

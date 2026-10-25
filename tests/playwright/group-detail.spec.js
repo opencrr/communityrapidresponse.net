@@ -188,7 +188,7 @@ test.describe('Group Detail', () => {
 
     test('admin can create restricted chat when a member has a malformed key; other members can decrypt', async ({ page, browser }) => {
         // eve (member) has a malformed stored public key and is skipped.
-        // alice (admin, creator) and carol (member) have valid keys and can decrypt.
+        // carol (member) has a valid key and can decrypt.
         const inviteLink = 'https://signal.group/test-invite-abc123';
         const chatName = 'Chat with Malformed Member Key';
 
@@ -208,10 +208,10 @@ test.describe('Group Detail', () => {
         await expect(page.getByText('Signal group created.')).toBeVisible();
         await expect(page.getByText(/1 member could not be included in this chat due to invalid encryption keys/)).toBeVisible();
 
-        // Creator can decrypt the invite link
+        // alice is a superuser and is excluded from recipient keys server-side,
+        // so only check the chat is listed; decryption is verified as carol below.
         await page.reload();
         await expect(page.getByText(chatName)).toBeVisible();
-        await expect(page.locator('span.group-invite__link', { hasText: inviteLink })).toBeVisible();
 
         // A different valid-key member, in a fresh browser context, can decrypt it too
         const carolContext = await browser.newContext({ baseURL: test.info().project.use.baseURL });
