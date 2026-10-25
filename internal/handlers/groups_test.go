@@ -4216,6 +4216,54 @@ func TestGroupHandler_Create_VouchOnlyCannotCreate(t *testing.T) {
 	}
 }
 
+func TestGroupHandler_Create_RejectsSchoolID(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	user := suite.createPostcardVerifiedUser("grpcreate_schoolid_reject")
+	region := suite.createTestRegion("GrpSchoolIDRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, user.ID, region.ID, false)
+
+	defer suite.cleanup([]string{user.ID}, []string{region.ID}, nil)
+
+	claims := suite.claimsForUser(user)
+	schoolID := "some-school-id"
+	body := models.CreateGroupRequest{
+		Name:       "Should Fail",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+		SchoolID:   &schoolID,
+	}
+	bodyBytes, _ := json.Marshal(body)
+
+	req := httptest.NewRequest("POST", "/groups", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	ctx = middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.Create(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("Expected 400 when school_id is provided, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var errResp map[string]interface{}
+	_ = json.NewDecoder(rec.Body).Decode(&errResp)
+	if errResp["error_code"] != "school_id_not_allowed" {
+		t.Errorf("Expected error_code 'school_id_not_allowed', got '%v'", errResp["error_code"])
+	}
+
+	// Verify no group was created
+	groups, _ := suite.groupRepo.ListByUser(context.Background(), user.ID)
+	for _, g := range groups {
+		if g.Name == "Should Fail" {
+			t.Error("Expected no group to be created when school_id is provided")
+		}
+	}
+}
+
 func TestGroupHandler_ListMembers_AddressVerifiedVisible(t *testing.T) {
 	suite := setupGroupTestSuite(t)
 

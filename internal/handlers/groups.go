@@ -201,6 +201,12 @@ func (h *GroupHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Reject if school_id is included
+	if req.SchoolID != nil {
+		writeError(w, http.StatusBadRequest, "school_id_not_allowed", "school_id is not allowed on group creation")
+		return
+	}
+
 	// Validate at least one region
 	if len(req.RegionIDs) == 0 {
 		writeError(w, http.StatusBadRequest, "validation_error", "At least one region_id is required")
