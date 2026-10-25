@@ -154,12 +154,12 @@ func (s *schoolTestSuite) cleanup(userIDs, groupIDs, schoolIDs, districtIDs []st
 // raceConditionGroupRepo wraps GroupRepository to simulate the race condition where a competing
 // group is created between the initial lookup and the create attempt.
 type raceConditionGroupRepo struct {
-	delegate      *database.GroupRepository
-	schoolID      string
-	creatorID     string
+	delegate       *database.GroupRepository
+	schoolID       string
+	creatorID      string
 	competingGroup *models.Group
-	getBySchoolID int
-	mu            sync.Mutex
+	getBySchoolID  int
+	mu             sync.Mutex
 }
 
 func (r *raceConditionGroupRepo) GetBySchoolID(ctx context.Context, schoolID string) (*models.Group, error) {
