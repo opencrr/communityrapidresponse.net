@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"fmt"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/crypto/pbkdf2"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/config"
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
@@ -741,31 +745,46 @@ func main() {
 	// =========================================================================
 	slog.Info("seeding encryption keys...")
 
-	// Generate test RSA keys
-	testKeys := []struct {
-		userID string
-		key    string
+	const testPassword = "password" // matches fixture user password
+
+	// Valid keys for users (encrypted with password)
+	alicePub, aliceWrapped, aliceSalt, aliceIV := testKeyEncryption(testPassword)
+	carolPub, carolWrapped, carolSalt, carolIV := testKeyEncryption(testPassword)
+
+	// Seed valid keys for alice and carol
+	validKeys := []struct {
+		userID         string
+		publicKey      string
+		wrappedPrivate string
+		salt           string
+		iv             string
 	}{
-		// Valid key for alice (admin of Seattle MA)
-		{userAlice, generateTestRSA2048Key()},
-		// Valid key for carol (admin of Seattle Tenants Union)
-		{userCarol, generateTestRSA2048Key()},
-		// Malformed key for bob (admin of Seattle MA, will fail to import)
-		// Used to test skipped admins in signal group creation
-		{userBob, "invalid_not_base64_@@##$$"},
+		{userAlice, alicePub, aliceWrapped, aliceSalt, aliceIV},
+		{userCarol, carolPub, carolWrapped, carolSalt, carolIV},
 	}
 
-	for _, tk := range testKeys {
+	for _, tk := range validKeys {
 		_, err := db.ExecContext(ctx, `
 			INSERT IGNORE INTO user_encryption_keys
 				(user_id, public_key, wrapped_private_key, key_salt, key_iv, created_at, rotated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, tk.userID, tk.key, "test-wrapped-key", "AAECAwQFBgcICQoLDA0ODw==", "AQIDBAUGBwgJCgw=", now, now)
+		`, tk.userID, tk.publicKey, tk.wrappedPrivate, tk.salt, tk.iv, now, now)
 		if err != nil {
 			log.Fatalf("failed to insert encryption key for user %s: %v", tk.userID, err)
 		}
 	}
-	slog.Info("encryption keys seeded", "count", len(testKeys))
+
+	// Seed malformed key for bob (will fail to import during key operations)
+	_, err = db.ExecContext(ctx, `
+		INSERT IGNORE INTO user_encryption_keys
+			(user_id, public_key, wrapped_private_key, key_salt, key_iv, created_at, rotated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, userBob, "invalid_not_base64_@@##$$", "test-wrapped-key", "AAECAwQFBgcICQoLDA0ODw==", "AQIDBAUGBwgJCgw=", now, now)
+	if err != nil {
+		log.Fatalf("failed to insert encryption key for user %s: %v", userBob, err)
+	}
+
+	slog.Info("encryption keys seeded", "count", 3)
 
 	// =========================================================================
 	// Done
@@ -786,6 +805,67 @@ func generateTestRSA2048Key() string {
 		log.Fatalf("failed to marshal public key: %v", err)
 	}
 	return base64.StdEncoding.EncodeToString(publicKeyDER)
+}
+
+// testKeyEncryption wraps a private key with AES-256-GCM using PBKDF2 key derivation,
+// matching the browser's encryption process. Returns public key, wrapped private key, salt, and IV.
+func testKeyEncryption(password string) (pubKeyB64, wrappedKeyB64, saltB64, ivB64 string) {
+	const pbkdf2Iterations = 600000
+
+	// Generate RSA keypair
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		log.Fatalf("failed to generate RSA key: %v", err)
+	}
+
+	// Export private key to PKCS8 format
+	privateKeyPKCS8, err := x509.MarshalPKCS8PrivateKey(privateKey)
+	if err != nil {
+		log.Fatalf("failed to marshal private key: %v", err)
+	}
+
+	// Generate random salt and IV
+	salt := make([]byte, 16)
+	iv := make([]byte, 12)
+	if _, err := rand.Read(salt); err != nil {
+		log.Fatalf("failed to generate salt: %v", err)
+	}
+	if _, err := rand.Read(iv); err != nil {
+		log.Fatalf("failed to generate IV: %v", err)
+	}
+
+	// Derive wrapping key using PBKDF2
+	wrappingKey := pbkdf2.Key(
+		[]byte(password),
+		salt,
+		pbkdf2Iterations,
+		32, // 256 bits for AES-256
+		sha256.New,
+	)
+
+	// Encrypt private key with AES-256-GCM
+	block, err := aes.NewCipher(wrappingKey)
+	if err != nil {
+		log.Fatalf("failed to create cipher: %v", err)
+	}
+
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		log.Fatalf("failed to create GCM: %v", err)
+	}
+
+	wrappedPrivateKey := gcm.Seal(nil, iv, privateKeyPKCS8, nil)
+
+	// Export public key
+	publicKeyDER, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
+	if err != nil {
+		log.Fatalf("failed to marshal public key: %v", err)
+	}
+
+	return base64.StdEncoding.EncodeToString(publicKeyDER),
+		base64.StdEncoding.EncodeToString(wrappedPrivateKey),
+		base64.StdEncoding.EncodeToString(salt),
+		base64.StdEncoding.EncodeToString(iv)
 }
 
 func strPtr(s string) *string {
