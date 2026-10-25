@@ -3,6 +3,8 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -40,6 +42,20 @@ func generateTestRSA1024PublicKey(t *testing.T) string {
 	privateKey, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
 		t.Fatalf("failed to generate RSA key: %v", err)
+	}
+	publicKeyDER, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
+	if err != nil {
+		t.Fatalf("failed to marshal public key: %v", err)
+	}
+	return base64.StdEncoding.EncodeToString(publicKeyDER)
+}
+
+// generateTestECPublicKey generates an EC (P-256) public key in PKIX/SPKI format, base64-encoded
+func generateTestECPublicKey(t *testing.T) string {
+	t.Helper()
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate EC key: %v", err)
 	}
 	publicKeyDER, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
 	if err != nil {
@@ -404,6 +420,32 @@ func TestEncryptionHandler_UploadKeys_InvalidPublicKeyRSA1024(t *testing.T) {
 
 	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
 		PublicKey:         rsa1024Key,
+		WrappedPrivateKey: "wrapped-key",
+		KeySalt:           "salt",
+		KeyIV:             "iv",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/keys", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.UploadKeys(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d", http.StatusBadRequest, recorder.Code)
+	}
+
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "invalid_public_key" {
+		t.Errorf("expected error 'invalid_public_key', got %v", body["error"])
+	}
+}
+
+func TestEncryptionHandler_UploadKeys_InvalidPublicKeyEC(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+	ecKey := generateTestECPublicKey(t)
+
+	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
+		PublicKey:         ecKey,
 		WrappedPrivateKey: "wrapped-key",
 		KeySalt:           "salt",
 		KeyIV:             "iv",
@@ -924,6 +966,32 @@ func TestEncryptionHandler_RotateKeys_InvalidPublicKeyRSA1024(t *testing.T) {
 
 	requestBody, _ := json.Marshal(models.RotateEncryptionKeyRequest{
 		PublicKey:         rsa1024Key,
+		WrappedPrivateKey: "wrapped-key",
+		KeySalt:           "salt",
+		KeyIV:             "iv",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/keys/rotate", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.RotateKeys(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d", http.StatusBadRequest, recorder.Code)
+	}
+
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "invalid_public_key" {
+		t.Errorf("expected error 'invalid_public_key', got %v", body["error"])
+	}
+}
+
+func TestEncryptionHandler_RotateKeys_InvalidPublicKeyEC(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+	ecKey := generateTestECPublicKey(t)
+
+	requestBody, _ := json.Marshal(models.RotateEncryptionKeyRequest{
+		PublicKey:         ecKey,
 		WrappedPrivateKey: "wrapped-key",
 		KeySalt:           "salt",
 		KeyIV:             "iv",
@@ -2264,11 +2332,12 @@ func TestEncryptionHandler_GetPublicKeys_SuperuserBypassesMembershipOwnerGroup(t
 
 func TestEncryptionHandler_UploadKeys_DBError(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)
+	validRSA2048Key := generateTestRSA2048PublicKey(t)
 
 	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
 		WithArgs(
 			"user-123",
-			"pub-key",
+			validRSA2048Key,
 			"wrapped-key",
 			"salt",
 			"iv",
@@ -2278,7 +2347,7 @@ func TestEncryptionHandler_UploadKeys_DBError(t *testing.T) {
 		WillReturnError(context.DeadlineExceeded)
 
 	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
-		PublicKey:         "pub-key",
+		PublicKey:         validRSA2048Key,
 		WrappedPrivateKey: "wrapped-key",
 		KeySalt:           "salt",
 		KeyIV:             "iv",

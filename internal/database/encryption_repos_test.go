@@ -425,16 +425,20 @@ func TestEncryptionKeyRepository_GetPublicKeysForGroup(t *testing.T) {
 	encAddGroupMember(t, db, group.ID, member2.ID, false)
 
 	// Create encryption keys for all members
+	creatorKey := encGenerateTestRSA2048PublicKey(t)
+	member1Key := encGenerateTestRSA2048PublicKey(t)
+	member2Key := encGenerateTestRSA2048PublicKey(t)
+
 	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: creator.ID, PublicKey: "pub_creator", WrappedPrivateKey: "priv_creator",
+		UserID: creator.ID, PublicKey: creatorKey, WrappedPrivateKey: "priv_creator",
 		KeySalt: "salt_creator_12345", KeyIV: "iv_creator_12345",
 	})
 	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: member1.ID, PublicKey: "pub_member1", WrappedPrivateKey: "priv_member1",
+		UserID: member1.ID, PublicKey: member1Key, WrappedPrivateKey: "priv_member1",
 		KeySalt: "salt_member1_12345", KeyIV: "iv_member1_12345",
 	})
 	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: member2.ID, PublicKey: "pub_member2", WrappedPrivateKey: "priv_member2",
+		UserID: member2.ID, PublicKey: member2Key, WrappedPrivateKey: "priv_member2",
 		KeySalt: "salt_member2_12345", KeyIV: "iv_member2_12345",
 	})
 
@@ -450,13 +454,13 @@ func TestEncryptionKeyRepository_GetPublicKeysForGroup(t *testing.T) {
 		for _, k := range keys {
 			keysByID[k.UserID] = k.PublicKey
 		}
-		if keysByID[creator.ID] != "pub_creator" {
+		if keysByID[creator.ID] != creatorKey {
 			t.Error("creator key not found")
 		}
-		if keysByID[member1.ID] != "pub_member1" {
+		if keysByID[member1.ID] != member1Key {
 			t.Error("member1 key not found")
 		}
-		if keysByID[member2.ID] != "pub_member2" {
+		if keysByID[member2.ID] != member2Key {
 			t.Error("member2 key not found")
 		}
 	})
@@ -503,16 +507,20 @@ func TestEncryptionKeyRepository_GetPublicKeysForGroup_TrustedTier(t *testing.T)
 	encAddGroupMember(t, db, group.ID, regular.ID, false) // regular member
 
 	// Create encryption keys
+	creatorKey := encGenerateTestRSA2048PublicKey(t)
+	trustedKey := encGenerateTestRSA2048PublicKey(t)
+	regularKey := encGenerateTestRSA2048PublicKey(t)
+
 	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: creator.ID, PublicKey: "pub_creator", WrappedPrivateKey: "priv",
+		UserID: creator.ID, PublicKey: creatorKey, WrappedPrivateKey: "priv",
 		KeySalt: "salt_c", KeyIV: "iv_c",
 	})
 	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: trusted.ID, PublicKey: "pub_trusted", WrappedPrivateKey: "priv",
+		UserID: trusted.ID, PublicKey: trustedKey, WrappedPrivateKey: "priv",
 		KeySalt: "salt_t", KeyIV: "iv_t",
 	})
 	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: regular.ID, PublicKey: "pub_regular", WrappedPrivateKey: "priv",
+		UserID: regular.ID, PublicKey: regularKey, WrappedPrivateKey: "priv",
 		KeySalt: "salt_r", KeyIV: "iv_r",
 	})
 
@@ -528,10 +536,10 @@ func TestEncryptionKeyRepository_GetPublicKeysForGroup_TrustedTier(t *testing.T)
 		for _, k := range keys {
 			keysByID[k.UserID] = k.PublicKey
 		}
-		if keysByID[creator.ID] != "pub_creator" {
+		if keysByID[creator.ID] != creatorKey {
 			t.Error("creator (admin) key not found")
 		}
-		if keysByID[trusted.ID] != "pub_trusted" {
+		if keysByID[trusted.ID] != trustedKey {
 			t.Error("trusted member key not found")
 		}
 		if _, exists := keysByID[regular.ID]; exists {
@@ -2354,14 +2362,17 @@ func TestEncryptionKeyRepository_GetPublicKeysForConnection_AllMembers(t *testin
 		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{user1ID, user2ID}, []string{regionID}, []string{connID})
 	})
 
+	user1Key := encGenerateTestRSA2048PublicKey(t)
+	user2Key := encGenerateTestRSA2048PublicKey(t)
+
 	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: user1ID, PublicKey: "pub_pk_conn_all1", WrappedPrivateKey: "priv1",
+		UserID: user1ID, PublicKey: user1Key, WrappedPrivateKey: "priv1",
 		KeySalt: "salt_pk_conn_all_001", KeyIV: "iv_conn_all_0001",
 	}); err != nil {
 		t.Fatalf("Create key for user1 failed: %v", err)
 	}
 	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: user2ID, PublicKey: "pub_pk_conn_all2", WrappedPrivateKey: "priv2",
+		UserID: user2ID, PublicKey: user2Key, WrappedPrivateKey: "priv2",
 		KeySalt: "salt_pk_conn_all_002", KeyIV: "iv_conn_all_0002",
 	}); err != nil {
 		t.Fatalf("Create key for user2 failed: %v", err)
@@ -2419,14 +2430,17 @@ func TestEncryptionKeyRepository_GetPublicKeysForConnection_AdminOnly(t *testing
 		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{adminUserID, memberUserID}, []string{regionID}, []string{connID})
 	})
 
+	adminKey := encGenerateTestRSA2048PublicKey(t)
+	memberKey := encGenerateTestRSA2048PublicKey(t)
+
 	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: adminUserID, PublicKey: "pub_pk_conn_adm", WrappedPrivateKey: "priv_adm",
+		UserID: adminUserID, PublicKey: adminKey, WrappedPrivateKey: "priv_adm",
 		KeySalt: "salt_pk_conn_adm_001", KeyIV: "iv_conn_adm_0001",
 	}); err != nil {
 		t.Fatalf("Create key for admin failed: %v", err)
 	}
 	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: memberUserID, PublicKey: "pub_pk_conn_mem", WrappedPrivateKey: "priv_mem",
+		UserID: memberUserID, PublicKey: memberKey, WrappedPrivateKey: "priv_mem",
 		KeySalt: "salt_pk_conn_adm_002", KeyIV: "iv_conn_adm_0002",
 	}); err != nil {
 		t.Fatalf("Create key for member failed: %v", err)
@@ -2477,14 +2491,17 @@ func TestEncryptionKeyRepository_GetPublicKeysForConnection_ExcludesSuperuser(t 
 		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{regularUserID, superUserID}, []string{regionID}, []string{connID})
 	})
 
+	regularKey := encGenerateTestRSA2048PublicKey(t)
+	superKey := encGenerateTestRSA2048PublicKey(t)
+
 	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: regularUserID, PublicKey: "pub_pk_conn_su_reg", WrappedPrivateKey: "priv_reg",
+		UserID: regularUserID, PublicKey: regularKey, WrappedPrivateKey: "priv_reg",
 		KeySalt: "salt_pk_conn_su_001", KeyIV: "iv_conn_su_00001",
 	}); err != nil {
 		t.Fatalf("Create key for regular user failed: %v", err)
 	}
 	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
-		UserID: superUserID, PublicKey: "pub_pk_conn_su_sup", WrappedPrivateKey: "priv_sup",
+		UserID: superUserID, PublicKey: superKey, WrappedPrivateKey: "priv_sup",
 		KeySalt: "salt_pk_conn_su_002", KeyIV: "iv_conn_su_00002",
 	}); err != nil {
 		t.Fatalf("Create key for superuser failed: %v", err)
