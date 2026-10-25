@@ -985,6 +985,53 @@ func (r *GroupRepository) JoinViaInviteLink(ctx context.Context, token, userID s
 	return &link, nil
 }
 
+// JoinGroupTransactional checks if the user is banned from the group, checks if
+// they are already a member, and inserts the membership in a single transaction.
+// Returns ErrUserBlockedFromGroup if banned, ErrGroupAlreadyMember if already a
+// member or if a duplicate-key race occurs, or another error. Used for direct
+// joins (e.g. from school membership) where we skip the invite link ceremony.
+func (r *GroupRepository) JoinGroupTransactional(ctx context.Context, groupID, userID string) error {
+	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		// Banned users may not join.
+		var blocked bool
+		if err := tx.QueryRowContext(ctx,
+			"SELECT EXISTS(SELECT 1 FROM group_blocked_users WHERE group_id = ? AND user_id = ?)",
+			groupID, userID,
+		).Scan(&blocked); err != nil {
+			return fmt.Errorf("check blocked: %w", err)
+		}
+		if blocked {
+			return ErrUserBlockedFromGroup
+		}
+
+		// Already a member?
+		var isMember bool
+		if err := tx.QueryRowContext(ctx,
+			"SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?)",
+			groupID, userID,
+		).Scan(&isMember); err != nil {
+			return fmt.Errorf("check membership: %w", err)
+		}
+		if isMember {
+			return ErrGroupAlreadyMember
+		}
+
+		// Insert membership.
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
+			 VALUES (?, ?, ?, FALSE, FALSE, ?)`,
+			uuid.New().String(), groupID, userID, time.Now().UTC(),
+		); err != nil {
+			if strings.Contains(err.Error(), "Duplicate entry") {
+				return ErrGroupAlreadyMember
+			}
+			return fmt.Errorf("insert membership: %w", err)
+		}
+
+		return nil
+	})
+}
+
 // ListInviteLinks returns all invite links for a group, ordered by creation time descending.
 func (r *GroupRepository) ListInviteLinks(ctx context.Context, groupID string) ([]models.GroupInviteLink, error) {
 	query := `

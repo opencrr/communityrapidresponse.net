@@ -201,18 +201,17 @@ func (h *SchoolHandler) Join(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if existingGroup != nil {
-		// Group exists: check membership first, then join
-		isMember, memberErr := h.groupRepo.IsUserMember(r.Context(), existingGroup.ID, claims.UserID)
-		if memberErr != nil {
-			writeServerError(w, r, memberErr, "Failed to check membership", "school", "join_school")
-			return
-		}
-		if isMember {
-			writeError(w, http.StatusConflict, "already_member", "You are already a member of this school's group")
-			return
-		}
-		if addErr := h.groupRepo.AddMember(r.Context(), existingGroup.ID, claims.UserID, false, false); addErr != nil {
-			writeServerError(w, r, addErr, "Failed to join school group", "school", "join_school")
+		// Group exists: join with transactional ban and membership checks.
+		err := h.groupRepo.JoinGroupTransactional(r.Context(), existingGroup.ID, claims.UserID)
+		if err != nil {
+			switch {
+			case errors.Is(err, database.ErrUserBlockedFromGroup):
+				writeError(w, http.StatusForbidden, "blocked", "You cannot join this group")
+			case errors.Is(err, database.ErrGroupAlreadyMember):
+				writeError(w, http.StatusConflict, "already_member", "You are already a member of this school's group")
+			default:
+				writeServerError(w, r, err, "Failed to join school group", "school", "join_school")
+			}
 			return
 		}
 
