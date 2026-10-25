@@ -40,7 +40,7 @@ Users have two independent verification flags that can be obtained in any order:
 - **Restrictions**:
   - Cannot vouch for others
   - Cannot create regions or Signal groups
-  - Cannot propose deletions or blacklisting
+  - Cannot propose deletions
   - Read-only access (no admin rights)
 
 ### Vouch-Verified Only
@@ -52,7 +52,7 @@ Users have two independent verification flags that can be obtained in any order:
 - **Restrictions**:
   - Cannot vouch for others
   - Cannot create regions or Signal groups
-  - Cannot propose deletions or blacklisting
+  - Cannot propose deletions
   - Read-only access (no admin rights)
 
 ### Fully Verified (Admin) - BOTH Postcard AND Vouch Verified
@@ -91,7 +91,7 @@ Users have two independent verification flags that can be obtained in any order:
   - Can globally block/unblock any user (single-actor, no consensus required)
   - Can grant/revoke vouch verification for any user
   - Can view and manage all users
-- **Accepted risk**: Superuser region, group, and user deletion are single-actor powers by design. This intentionally differs from region-scoped admin consensus rules (3-admin approval required for asset deletion). Mitigations: (1) DB-only superuser creation (no self-registration), (2) DB re-check on every admin call to verify superuser status, (3) comprehensive audit logging of all admin actions.
+- **Accepted risk**: Superuser region, group, and user deletion and global block/unblock are single-actor powers by design. This intentionally differs from region-scoped admin consensus rules (3-admin approval required for asset deletion). Mitigations: (1) DB-only superuser creation (no self-registration), (2) DB re-check on every admin call to verify superuser status, (3) comprehensive audit logging of all admin actions.
 - **Management Commands**:
   - `just create-superuser` - Interactive superuser creation
   - `just promote-superuser EMAIL` - Promote existing user to superuser
@@ -777,7 +777,7 @@ CREATE TABLE email_notifications (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
-#### blacklist_proposals
+#### blacklist_proposals (legacy — removed in v2, replaced by superuser global block)
 ```sql
 CREATE TABLE blacklist_proposals (
     id CHAR(36) PRIMARY KEY,
@@ -2174,7 +2174,7 @@ Vouching allows unverified users to gain vouch-verification through community en
 - Have a registered account
 - Have requested vouch verification for a specific region
 - Be added to `user_regions` for that region (unverified status)
-- Not be blacklisted in the target region
+- Not be globally blocked
 
 **Each voucher must:**
 - Be fully verified (BOTH postcard AND vouch verified)
@@ -2223,7 +2223,7 @@ Vouching allows unverified users to gain vouch-verification through community en
    - Verify voucher hasn't exceeded 10 vouches this month
    - Verify voucher hasn't already vouched for this user
    - Verify no circular vouch pattern (vouchee hasn't vouched for voucher)
-   - Verify vouchee is not blacklisted in region
+   - Verify vouchee is not globally blocked
    - **If any check fails:** Return appropriate error
 
 7. **First vouch recorded**
@@ -2313,7 +2313,7 @@ The `region_id` parameter allows the voucher to specify which shared ancestor re
 - ❌ Admin groups
 - ❌ Vouch for others
 - ❌ Create sub-regions
-- ❌ Propose deletions or blacklisting
+- ❌ Propose deletions
 - ❌ Create Signal groups
 
 #### Verification Paths to Admin
@@ -2353,9 +2353,8 @@ The `region_id` parameter allows the voucher to specify which shared ancestor re
    - System detects and prevents vouching rings
    - Example blocked: A vouches B, B vouches C, C vouches A
 
-7. **Blacklist enforcement**
-   - Cannot vouch for blacklisted users
-   - Vouches invalidated if voucher is later blacklisted
+7. **Global block enforcement** (superuser block replaces the removed v2 regional consensus blacklist)
+   - Blocked users cannot log in or vouch
 
 ### School Membership & Verification Flow
 
@@ -2396,7 +2395,6 @@ The system sends email notifications for important events. **Sensitive informati
 | Verification complete | Verified user | Congratulations, region name | Address, verification code |
 | Vouch received | Vouchee | Voucher username, vouches remaining | - |
 | Vouch complete (Tier 2) | Newly verified user | Region name, "you can now access groups" | - |
-| Blacklist proposal created | Region admins | Target username, region | Evidence details |
 | Deletion proposal created | Region admins | Asset name, region | - |
 
 ### Signal Group Invite Link Update Notifications
@@ -2433,7 +2431,7 @@ When an invite link update proposal is approved (3-admin consensus reached):
 
 3. **Unsubscribe option**
    - Users can opt out of non-essential notifications
-   - Critical security notifications (blacklist, account changes) cannot be disabled
+   - Critical security notifications (account changes, global block) cannot be disabled
 
 ### Email Notification Queue
 
@@ -2606,7 +2604,7 @@ All data stored by the system must be encrypted at rest to protect against unaut
 3. **Vouch Fraud Prevention**
    - Geographic proximity validation (users must share a region)
    - Detection of circular vouching patterns
-   - Blacklist check before allowing vouch
+   - Global-block check before allowing vouch
 
 4. **Signal Group Spam Prevention**
    - Limit: 5 groups per region
@@ -2614,11 +2612,7 @@ All data stored by the system must be encrypted at rest to protect against unaut
    - Deletion proposals for inactive groups
 
 5. **Surreptitious Access Prevention**
-   - User blacklisting via 3-admin consensus
-   - Minimum 3 admins required to enable blacklisting (prevents abuse)
-   - Blacklist cascades to sub-regions
-   - Maximum 5 blacklist proposals per admin per month
-   - All blacklist actions audited
+   - Superuser global block/unblock (single-actor, audit-logged); the regional 3-admin consensus blacklist was removed in v2
 
 ### Authentication & Authorization
 
@@ -2751,17 +2745,12 @@ All data stored by the system must be encrypted at rest to protect against unaut
 - [ ] Deletion proposal system
 - [ ] Voting mechanism (3-admin consensus)
 - [ ] Manager escalation for <3 admin regions
-- [ ] User blacklist proposal system (3-admin minimum requirement)
-- [ ] Blacklist voting and enforcement
-- [ ] Blacklist cascade to sub-regions
 - [ ] Proposal notification system
 - [ ] Governance dashboard
 
 **Deliverables**:
 - Admins can propose/vote on deletions
-- Admins can propose/vote on user blacklisting (regions with ≥3 admins)
 - Asset removal via consensus
-- User access revocation via blacklist consensus
 
 ### Phase 5: Polish & Hardening (Weeks 11-12)
 **Goal**: Production-ready security and UX

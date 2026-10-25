@@ -36,7 +36,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Sub-Region Containment**: Uses MariaDB `ST_Contains` for geographic containment (for regions with geometry) and parent_id traversal (for regions without geometry)
 - **Admin Boundary Restriction**: Admins can only create sub-regions within regions they already have admin access to (validated via `ST_Contains`)
 - **Zero Address Storage**: Addresses are NEVER stored in our database - processed in memory only, sent directly to Postgrid, then discarded
-- **Consensus Governance**: 3-admin approval required for deletions, user blacklisting, and Signal group invite link updates
+- **Consensus Governance**: 3-admin approval required for asset deletions and Signal group invite link updates
 - **Schools & School Districts**: Parallel organizational entity to regions. Schools sourced from NCES data, verified via school-scoped vouches (no postcard). Bootstrap mode applies when <3 admins (3 vouches required). Schools and districts can each have Signal groups.
 - **Three-Way XOR for Signal Groups**: `signal_groups.region_id` is nullable; each group belongs to exactly one of region/school/district (CHECK constraint enforced)
 
@@ -140,10 +140,10 @@ Key endpoint groups:
 6. **Region Deletion**: Superuser only → cascade deletes user_regions, signal_groups, and child regions
 7. **Signal Group Invite Update**: Admin proposes new invite link (requires ≥3 admins in region) → other admins vote → on 3rd approval: link updated + email notifications queued for all verified users → email says "log in to view new link" (link NOT included in email for security) → rate limited to 1 notification per user per group per 24h
 8. **Superuser Operations**: Superuser (created in DB with is_superuser=true) can search for any user → grant or revoke vouch verification → delete users → delete groups → globally block/unblock users → this bypasses the normal vouch/consensus process for bootstrapping or special cases (all operations are single-actor and fully audit-logged)
-10. **Sub-Region Membership (Self-Selection)**: Verified user requests to join admin-created sub-region (city block, custom neighborhood) → validates user is in parent region → request created with 7-day expiration → 2+ region admins vote to approve → on approval: user added to region (with admin flag if fully verified)
-11. **Sub-Region Membership (Admin Invitation)**: Admin invites user to sub-region → validates user is in parent region → invitation created with 7-day expiration → user accepts/declines → on accept: user added to region
-12. **School Membership & Verification**: User searches NCES schools → joins school (pending membership) → gets vouched by verified school members (3 in bootstrap, 2 normally) → on verification: gains access to school Signal groups; becomes admin if enough vouches
-13. **School Signal Groups**: School admins create Signal groups for their school → verified members can view invite links → district admins can create district-level groups
+9. **Sub-Region Membership (Self-Selection)**: Verified user requests to join admin-created sub-region (city block, custom neighborhood) → validates user is in parent region → request created with 7-day expiration → 2+ region admins vote to approve → on approval: user added to region (with admin flag if fully verified)
+10. **Sub-Region Membership (Admin Invitation)**: Admin invites user to sub-region → validates user is in parent region → invitation created with 7-day expiration → user accepts/declines → on accept: user added to region
+11. **School Membership & Verification**: User searches NCES schools → joins school (pending membership) → gets vouched by verified school members (3 in bootstrap, 2 normally) → on verification: gains access to school Signal groups; becomes admin if enough vouches
+12. **School Signal Groups**: School admins create Signal groups for their school → verified members can view invite links → district admins can create district-level groups
 
 ## Privacy & Security Requirements
 
