@@ -5,7 +5,12 @@
 import { get, post, del } from './client.js';
 
 // Connections
-export async function proposeConnection(data) { return post('/connections', data); }
+export async function proposeConnection(data) {
+    const proposerGroupId = data.proposer_group_id;
+    if (!proposerGroupId) throw new Error('proposer_group_id is required');
+    const query = new URLSearchParams({ proposer_group_id: proposerGroupId }).toString();
+    return post(`/connections?${query}`, data);
+}
 export async function listMyConnections() { return get('/connections'); }
 export async function getConnection(id) { return get(`/connections/${id}`); }
 export async function inviteToConnection(id, data) { return post(`/connections/${id}/invite`, data); }

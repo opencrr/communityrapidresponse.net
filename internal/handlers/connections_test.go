@@ -251,6 +251,11 @@ func TestConnectionHandler_Propose_NonAdmin(t *testing.T) {
 	groupB := s.createTestGroup("Group NonAdmin B", admin.ID, []string{region.ID})
 	defer s.cleanup([]string{admin.ID, nonAdmin.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID}, nil)
 
+	// Add nonAdmin as a plain member (not admin) of groupA
+	if err := s.groupRepo.AddMember(context.Background(), groupA.ID, nonAdmin.ID, false, false); err != nil {
+		t.Fatalf("AddMember failed: %v", err)
+	}
+
 	body, _ := json.Marshal(models.ProposeConnectionRequest{
 		GroupIDs: []string{groupB.ID},
 	})
@@ -264,6 +269,22 @@ func TestConnectionHandler_Propose_NonAdmin(t *testing.T) {
 
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("Expected 403, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// Verify that an admin can still propose successfully
+	body, _ = json.Marshal(models.ProposeConnectionRequest{
+		GroupIDs: []string{groupB.ID},
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/connections?proposer_group_id="+groupA.ID, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	ctx = context.WithValue(req.Context(), middleware.UserContextKey, s.claimsForUser(admin))
+	req = req.WithContext(ctx)
+
+	rr = httptest.NewRecorder()
+	s.handler.ProposeConnection(rr, req)
+
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("Expected 201 for admin proposal, got %d: %s", rr.Code, rr.Body.String())
 	}
 }
 

@@ -335,7 +335,7 @@ async function performTopicSearch() {
                 if (!confirm('Request a connection with this group?')) return;
                 btn.disabled = true;
                 try {
-                    await proposeConnection({ name: '', group_ids: [targetGroupId] });
+                    await proposeConnection({ name: '', group_ids: [targetGroupId], proposer_group_id: fromGroupId });
                     toast.success('Connection request sent!');
                     btn.textContent = 'Request Sent';
                 } catch (error) {
