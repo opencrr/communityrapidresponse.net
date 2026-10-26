@@ -1162,19 +1162,23 @@ func TestRegionHandler_Create_AdminBoundaryValidation(t *testing.T) {
 	// Create a large admin region (state-sized)
 	// Polygon covering SF Bay Area: roughly -123 to -121 longitude, 37 to 39 latitude
 	adminRegionGeoJSON := `{"type":"Polygon","coordinates":[[[-123.0,37.0],[-121.0,37.0],[-121.0,39.0],[-123.0,39.0],[-123.0,37.0]]]}`
-	// Named to match the mock geocoder's state so the auto-resolved state is this admin-held region
-	adminRegion := suite.createTestRegionWithGeometry("California", models.RegionTypeState, nil, adminRegionGeoJSON)
+	adminRegion := suite.createTestRegionWithGeometry("Admin State", models.RegionTypeState, nil, adminRegionGeoJSON)
 
 	// Make user admin of this region
 	_ = suite.regionRepo.AddUserToRegion(ctx, adminUser.ID, adminRegion.ID, true)
 
-	defer suite.cleanup([]string{adminUser.ID}, []string{adminRegion.ID})
+	// County under the admin state; the user administers it directly so it is a valid explicit parent
+	adminCounty := suite.createTestRegionWithGeometry("Admin County", models.RegionTypeCounty, &adminRegion.ID, adminRegionGeoJSON)
+	_ = suite.regionRepo.AddUserToRegion(ctx, adminUser.ID, adminCounty.ID, true)
+
+	defer suite.cleanup([]string{adminUser.ID}, []string{adminCounty.ID, adminRegion.ID})
 
 	t.Run("can create region inside admin region", func(t *testing.T) {
 		// Create a region inside the admin region (centered in SF Bay Area)
 		reqBody := map[string]interface{}{
-			"name": "Inside City",
-			"type": models.RegionTypeCity,
+			"name":             "Inside City",
+			"type":             models.RegionTypeCity,
+			"parent_region_id": adminCounty.ID,
 			"geometry": map[string]interface{}{
 				"type":        "Polygon",
 				"coordinates": [][][]float64{{{-122.5, 37.7}, {-122.3, 37.7}, {-122.3, 37.9}, {-122.5, 37.9}, {-122.5, 37.7}}},
