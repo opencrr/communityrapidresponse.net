@@ -948,6 +948,7 @@ func (r *RegionRepository) IsContainedInAdminRegion(ctx context.Context, userID 
 // Returns (true, nil) if contained, (false, nil) if not contained, (false, error) on error.
 func (r *RegionRepository) IsGeometryContainedByParent(ctx context.Context, parentID string, newGeoJSON string) (bool, error) {
 	// Build ancestor chain with depth tracking to find nearest ancestor with geometry
+	// Use ST_AsGeoJSON to convert geometry to GeoJSON text format
 	query := `
 		WITH RECURSIVE ancestor_chain AS (
 			SELECT id, parent_region_id, geometry, 0 as depth
@@ -961,7 +962,7 @@ func (r *RegionRepository) IsGeometryContainedByParent(ctx context.Context, pare
 			INNER JOIN ancestor_chain ac ON gr.id = ac.parent_region_id
 			WHERE ac.depth < 100
 		)
-		SELECT geometry
+		SELECT ST_AsGeoJSON(geometry)
 		FROM ancestor_chain
 		WHERE geometry IS NOT NULL
 		ORDER BY depth ASC

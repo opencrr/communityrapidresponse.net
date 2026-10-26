@@ -314,9 +314,9 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	// Auto-create parent regions if needed (for county and city types)
 	parentRegionID := req.ParentRegionID
-	parentIsAutoCreated := false
+	parentIsNewlyCreated := false
 	if parentRegionID == nil || *parentRegionID == "" {
-		autoParentID, err := h.autoCreateParentRegions(r.Context(), req, claims.UserID)
+		autoParentID, isNew, err := h.autoCreateParentRegions(r.Context(), req, claims.UserID)
 		if err != nil {
 			slog.ErrorContext(r.Context(), "failed to auto-create parent regions", "error", err)
 			_ = appSentry.CaptureErrorWithContext(r.Context(), err, "component", "region", "operation", "auto_create_parents")
@@ -324,12 +324,12 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		parentRegionID = autoParentID
-		parentIsAutoCreated = true
+		parentIsNewlyCreated = isNew
 	}
 
-	// For non-superusers with explicit parent: reject parentless state requests
+	// For non-superusers creating state regions: reject if no parent
 	if !isSuperuser && req.Type == models.RegionTypeState && parentRegionID == nil {
-		writeError(w, http.StatusBadRequest, "validation_error", "state regions cannot have a parent region")
+		writeError(w, http.StatusBadRequest, "validation_error", "only superusers can create state regions")
 		return
 	}
 
@@ -340,9 +340,10 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// For non-superusers: validate parent authority and geometric containment
-	// Skip parent authority check for auto-created parents (they're validated via IsContainedInAdminRegion)
-	if !isSuperuser && !parentIsAutoCreated {
-		// Check if user is admin of the explicit parent
+	// Only skip checks for newly-created parents (which are created in this request).
+	// Existing auto-resolved parents must pass the checks.
+	if !isSuperuser && !parentIsNewlyCreated && parentRegionID != nil {
+		// Check if user is admin of the parent
 		isParentAdmin, err := h.regionRepo.IsUserAdmin(r.Context(), claims.UserID, *parentRegionID)
 		if err != nil {
 			writeServerError(w, r, err, "Failed to validate parent authority", "region", "parent_auth_check")
@@ -553,7 +554,7 @@ func (h *RegionHandler) IsUserAdmin(r *http.Request, userID, regionID string) (b
 // autoCreateParentRegions auto-creates parent regions for county and city types
 // Returns the parent region ID to use, or nil if no parent is needed
 // State and county names are auto-detected from the geometry location using reverse geocoding
-func (h *RegionHandler) autoCreateParentRegions(ctx context.Context, req models.CreateRegionRequest, userID string) (*string, error) {
+func (h *RegionHandler) autoCreateParentRegions(ctx context.Context, req models.CreateRegionRequest, userID string) (*string, bool, error) {
 	// Calculate centroid of the geometry for boundary lookups
 	centroid := calculateGeometryCentroid(req.Geometry)
 	lat := centroid[1]
@@ -562,7 +563,7 @@ func (h *RegionHandler) autoCreateParentRegions(ctx context.Context, req models.
 	switch req.Type {
 	case models.RegionTypeState:
 		// State has no parent
-		return nil, nil
+		return nil, false, nil
 
 	case models.RegionTypeCounty:
 		// County needs a State parent - detect state from location
@@ -571,17 +572,17 @@ func (h *RegionHandler) autoCreateParentRegions(ctx context.Context, req models.
 			// Auto-detect state from coordinates using reverse geocoding
 			detectedState, err := h.detectStateFromCoordinates(ctx, lat, lng)
 			if err != nil {
-				return nil, fmt.Errorf("could not determine state for coordinates (%f, %f): %w", lat, lng, err)
+				return nil, false, fmt.Errorf("could not determine state for coordinates (%f, %f): %w", lat, lng, err)
 			}
 			stateName = detectedState
 			slog.Info("auto-detected state", "state", stateName)
 		}
 
-		stateID, err := h.getOrCreateStateRegion(ctx, stateName, lat, lng, userID)
+		stateID, isNew, err := h.getOrCreateStateRegion(ctx, stateName, lat, lng, userID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return &stateID, nil
+		return &stateID, isNew, nil
 
 	case models.RegionTypeCity:
 		// City needs County and State parents - detect both from location
@@ -592,7 +593,7 @@ func (h *RegionHandler) autoCreateParentRegions(ctx context.Context, req models.
 			// Auto-detect county and state from coordinates
 			countyBoundary, err := h.mapboxService.GetCountyForCoordinates(ctx, lat, lng, "")
 			if err != nil {
-				return nil, fmt.Errorf("could not determine county for coordinates (%f, %f): %w", lat, lng, err)
+				return nil, false, fmt.Errorf("could not determine county for coordinates (%f, %f): %w", lat, lng, err)
 			}
 			if countyName == "" {
 				countyName = countyBoundary.Name
@@ -604,28 +605,28 @@ func (h *RegionHandler) autoCreateParentRegions(ctx context.Context, req models.
 		}
 
 		// First, get or create the state
-		stateID, err := h.getOrCreateStateRegion(ctx, stateName, lat, lng, userID)
+		stateID, _, err := h.getOrCreateStateRegion(ctx, stateName, lat, lng, userID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 
 		// Then, get or create the county
-		countyID, err := h.getOrCreateCountyRegion(ctx, countyName, stateName, lat, lng, stateID, userID)
+		countyID, isNew, err := h.getOrCreateCountyRegion(ctx, countyName, stateName, lat, lng, stateID, userID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return &countyID, nil
+		return &countyID, isNew, nil
 
 	case models.RegionTypeNeighborhood:
-		// Neighborhood requires an existing City parent
-		return nil, errors.New("neighborhood regions require parent_id of an existing city region")
+		// Neighborhood requires an existing City or Locality parent
+		return nil, false, errors.New("neighborhood regions must have a city or locality parent")
 
 	case models.RegionTypeCityBlock:
 		// CityBlock requires an existing Neighborhood parent
-		return nil, errors.New("city block regions require parent_id of an existing neighborhood region")
+		return nil, false, errors.New("city block regions require parent_id of an existing neighborhood region")
 	}
 
-	return nil, nil
+	return nil, false, nil
 }
 
 // detectStateFromCoordinates uses reverse geocoding to determine the state for given coordinates
@@ -642,19 +643,20 @@ func (h *RegionHandler) detectStateFromCoordinates(ctx context.Context, lat, lng
 }
 
 // getOrCreateStateRegion finds an existing state region or creates a new one
-func (h *RegionHandler) getOrCreateStateRegion(ctx context.Context, stateName string, lat, lng float64, userID string) (string, error) {
+// Returns (id, isNewlyCreated, error)
+func (h *RegionHandler) getOrCreateStateRegion(ctx context.Context, stateName string, lat, lng float64, userID string) (string, bool, error) {
 	// Check if state region already exists
 	existingState, err := h.regionRepo.GetByNameAndType(ctx, stateName, models.RegionTypeState)
 	if err == nil && existingState != nil {
 		slog.Info("found existing state region", "name", stateName, "region_id", existingState.ID)
-		return existingState.ID, nil
+		return existingState.ID, false, nil
 	}
 
 	// State doesn't exist - fetch boundary and create it
 	slog.Info("creating new state region", "name", stateName)
 	stateBoundary, err := h.mapboxService.GetStateBoundary(ctx, stateName, lat, lng)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	newState := &models.GeographicRegion{
@@ -664,27 +666,28 @@ func (h *RegionHandler) getOrCreateStateRegion(ctx context.Context, stateName st
 	}
 
 	if err := h.regionRepo.Create(ctx, newState, stateBoundary.GeoJSON); err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	slog.Info("created state region", "name", newState.Name, "region_id", newState.ID)
-	return newState.ID, nil
+	return newState.ID, true, nil
 }
 
 // getOrCreateCountyRegion finds an existing county region or creates a new one
-func (h *RegionHandler) getOrCreateCountyRegion(ctx context.Context, countyName, stateName string, lat, lng float64, stateRegionID string, userID string) (string, error) {
+// Returns (id, isNewlyCreated, error)
+func (h *RegionHandler) getOrCreateCountyRegion(ctx context.Context, countyName, stateName string, lat, lng float64, stateRegionID string, userID string) (string, bool, error) {
 	// Check if county region already exists
 	existingCounty, err := h.regionRepo.GetByNameAndType(ctx, countyName, models.RegionTypeCounty)
 	if err == nil && existingCounty != nil {
 		slog.Info("found existing county region", "name", countyName, "region_id", existingCounty.ID)
-		return existingCounty.ID, nil
+		return existingCounty.ID, false, nil
 	}
 
 	// County doesn't exist - fetch boundary and create it
 	slog.Info("creating new county region", "name", countyName)
 	countyBoundary, err := h.mapboxService.GetCountyBoundary(ctx, countyName, stateName, lat, lng)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	newCounty := &models.GeographicRegion{
@@ -695,11 +698,11 @@ func (h *RegionHandler) getOrCreateCountyRegion(ctx context.Context, countyName,
 	}
 
 	if err := h.regionRepo.Create(ctx, newCounty, countyBoundary.GeoJSON); err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	slog.Info("created county region", "name", newCounty.Name, "region_id", newCounty.ID)
-	return newCounty.ID, nil
+	return newCounty.ID, true, nil
 }
 
 // calculateGeometryCentroid calculates the centroid of a GeoJSON polygon or multipolygon
