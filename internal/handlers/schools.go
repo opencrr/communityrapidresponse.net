@@ -254,6 +254,11 @@ func (h *SchoolHandler) Join(w http.ResponseWriter, r *http.Request) {
 		// If this is a duplicate key error on school_id, re-read and join the existing group.
 		var mysqlErr *mysql.MySQLError
 		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+			// Re-check vouch/superuser requirement for the race recovery path
+			if !claims.VouchVerified && !claims.IsSuperuser {
+				writeError(w, http.StatusForbidden, "verification_required", "Vouch verification required to join school groups")
+				return
+			}
 			existingGroup, rereadErr := h.groupRepo.GetBySchoolID(r.Context(), schoolID)
 			if rereadErr != nil {
 				writeServerError(w, r, rereadErr, "Failed to re-check school group after create race", "school", "join_school")

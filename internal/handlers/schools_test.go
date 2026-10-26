@@ -490,8 +490,8 @@ func TestSchoolHandler_Join(t *testing.T) {
 	district := suite.createTestDistrict("9900003", "Join District", "TX")
 	school := suite.createTestSchool("990000000004", "Adams Elementary", "TX", &district.ID)
 	schoolNoGroup := suite.createTestSchool("990000000005", "Adams Middle", "TX", &district.ID)
-	user1 := suite.createTestUser("school_join_user1")
-	user2 := suite.createTestUser("school_join_user2")
+	user1 := suite.createPostcardVerifiedUser("school_join_user1")
+	user2 := suite.createVouchVerifiedUser("school_join_user2")
 
 	defer suite.cleanup(
 		[]string{user1.ID, user2.ID},
@@ -570,20 +570,23 @@ func TestSchoolHandler_Join(t *testing.T) {
 		schoolForDupe := suite.createTestSchool("990000000006", "Dupe School", "TX", &district.ID)
 		defer suite.cleanup(nil, nil, []string{schoolForDupe.ID}, nil)
 
+		dupeUser := suite.createPostcardVerifiedUser("school_dupe_user")
+		defer suite.cleanup([]string{dupeUser.ID}, nil, nil, nil)
+
 		createReq := &models.CreateGroupRequest{
 			Name:       "Dupe Check Group",
 			Visibility: "unlisted",
 			SchoolID:   &schoolForDupe.ID,
 		}
-		dupeGroup, err := suite.groupRepo.Create(context.Background(), createReq, user1.ID)
+		dupeGroup, err := suite.groupRepo.Create(context.Background(), createReq, dupeUser.ID)
 		if err != nil {
 			t.Fatalf("Failed to create group: %v", err)
 		}
 		defer suite.cleanup(nil, []string{dupeGroup.ID}, nil, nil)
 
-		// user1 is already creator/member, try joining again
+		// dupeUser is already creator/member, try joining again
 		req := httptest.NewRequest("POST", "/api/v1/schools/"+schoolForDupe.ID+"/join?id="+schoolForDupe.ID, nil)
-		ctx := middleware.ContextWithUser(req.Context(), suite.claimsForUser(user1))
+		ctx := middleware.ContextWithUser(req.Context(), suite.claimsForUser(dupeUser))
 		req = req.WithContext(ctx)
 
 		rec := httptest.NewRecorder()
@@ -629,7 +632,7 @@ func TestSchoolHandler_Join(t *testing.T) {
 		blockedSchool := suite.createTestSchool("990000000007", "Blocked Test School", "TX", &district.ID)
 		defer suite.cleanup(nil, nil, []string{blockedSchool.ID}, nil)
 
-		blockedUser := suite.createTestUser("school_blocked_user")
+		blockedUser := suite.createVouchVerifiedUser("school_blocked_user")
 		defer suite.cleanup([]string{blockedUser.ID}, nil, nil, nil)
 
 		createReq := &models.CreateGroupRequest{
@@ -682,7 +685,7 @@ func TestSchoolHandler_Join(t *testing.T) {
 		secondJoinSchool := suite.createTestSchool("990000000008", "Second Join School", "TX", &district.ID)
 		defer suite.cleanup(nil, nil, []string{secondJoinSchool.ID}, nil)
 
-		secondJoinUser := suite.createTestUser("school_second_join_user")
+		secondJoinUser := suite.createVouchVerifiedUser("school_second_join_user")
 		defer suite.cleanup([]string{secondJoinUser.ID}, nil, nil, nil)
 
 		createReq := &models.CreateGroupRequest{
@@ -725,8 +728,8 @@ func TestSchoolHandler_Join(t *testing.T) {
 		raceSchool := suite.createTestSchool("990000000009", "Race Condition School", "TX", &district.ID)
 		defer suite.cleanup(nil, nil, []string{raceSchool.ID}, nil)
 
-		raceUser1 := suite.createTestUser("school_race_user1")
-		raceUser2 := suite.createTestUser("school_race_user2")
+		raceUser1 := suite.createPostcardVerifiedUser("school_race_user1")
+		raceUser2 := suite.createVouchVerifiedUser("school_race_user2")
 		defer suite.cleanup([]string{raceUser1.ID, raceUser2.ID}, nil, nil, nil)
 
 		// Wrap groupRepo to simulate the race condition:
@@ -780,6 +783,47 @@ func TestSchoolHandler_Join(t *testing.T) {
 		}
 		if !isMember {
 			t.Error("Expected user1 to be a member after joining via race recovery")
+		}
+	})
+
+	t.Run("race condition path rejects postcard-only user", func(t *testing.T) {
+		racePostcardSchool := suite.createTestSchool("990000000015", "Race Postcard School", "TX", &district.ID)
+		defer suite.cleanup(nil, nil, []string{racePostcardSchool.ID}, nil)
+
+		postcardOnlyUser := suite.createPostcardVerifiedUser("school_race_postcard_only")
+		vouchCreator := suite.createVouchVerifiedUser("school_race_vouch_creator")
+		defer suite.cleanup([]string{postcardOnlyUser.ID, vouchCreator.ID}, nil, nil, nil)
+
+		// Wrap groupRepo to simulate the race condition where group is created between lookup and create
+		wrappedRepo := &raceConditionGroupRepo{
+			delegate:      suite.groupRepo,
+			schoolID:      racePostcardSchool.ID,
+			creatorID:     vouchCreator.ID,
+			getBySchoolID: 0,
+		}
+		originalHandler := suite.handler
+		suite.handler = NewSchoolHandler(suite.schoolRepo, suite.districtRepo, wrappedRepo, suite.userRepo, suite.auditRepo, nil)
+
+		// Postcard-only user tries to join; should be rejected by race recovery vouch check
+		req := httptest.NewRequest("POST", "/api/v1/schools/"+racePostcardSchool.ID+"/join?id="+racePostcardSchool.ID, nil)
+		ctx := middleware.ContextWithUser(req.Context(), suite.claimsForUser(postcardOnlyUser))
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Join(rec, req)
+
+		// Restore original handler
+		suite.handler = originalHandler
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("Expected status 403, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var body map[string]interface{}
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+
+		if body["error"] != "verification_required" {
+			t.Errorf("Expected error 'verification_required', got %v", body["error"])
 		}
 	})
 
