@@ -105,6 +105,15 @@ func (s *RegionTestSuite) createTestUser(username string, tier models.Verificati
 		s.t.Fatalf("Failed to create test user: %v", err)
 	}
 
+	// Set verification flags based on tier
+	switch tier {
+	case models.TierPostcard:
+		_ = s.userRepo.SetPostcardVerified(ctx, user.ID, true)
+		_ = s.userRepo.SetVouchVerified(ctx, user.ID, true)
+	case models.TierVouched:
+		_ = s.userRepo.SetVouchVerified(ctx, user.ID, true)
+	}
+
 	token, err := s.jwtAuth.GenerateToken(user)
 	if err != nil {
 		s.t.Fatalf("Failed to generate token: %v", err)
@@ -203,6 +212,50 @@ func TestRegionHandler_Update_NotAdmin(t *testing.T) {
 	defer suite.cleanup([]string{user.ID}, []string{region.ID})
 
 	t.Run("non-admin cannot update region", func(t *testing.T) {
+		req := httptest.NewRequest("PUT", "/regions/"+region.ID, bytes.NewReader([]byte(`{"name":"Hacked Name"}`)))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           user.ID,
+			Email:            user.Email,
+			Username:         user.Username,
+			VerificationTier: user.VerificationTier,
+			IsSuperuser:      false,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		q := req.URL.Query()
+		q.Set("id", region.ID)
+		req.URL.RawQuery = q.Encode()
+
+		rec := httptest.NewRecorder()
+		suite.handler.Update(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("Expected status 403, got %d", rec.Code)
+		}
+	})
+}
+
+func TestRegionHandler_Update_RevokedAdminForbidden(t *testing.T) {
+	suite := setupRegionTestSuite(t)
+
+	// Create user with both verifications
+	user, _ := suite.createTestUser("revokedadmin", models.TierPostcard, false)
+
+	// Create region and make user admin
+	region := suite.createTestRegion("Test Region", models.RegionTypeCity, nil)
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, user.ID, region.ID, true)
+
+	defer suite.cleanup([]string{user.ID}, []string{region.ID})
+
+	t.Run("admin with revoked vouch cannot update region", func(t *testing.T) {
+		// Revoke vouch verification (simulating what RevokeVouchVerification does)
+		_ = suite.userRepo.SetVouchVerified(ctx, user.ID, false)
+		_ = suite.regionRepo.ClearAdminFromAllUserRegions(ctx, user.ID)
+
 		req := httptest.NewRequest("PUT", "/regions/"+region.ID, bytes.NewReader([]byte(`{"name":"Hacked Name"}`)))
 		req.Header.Set("Content-Type", "application/json")
 
@@ -1740,6 +1793,97 @@ func TestRegionHandler_Create_NonPostcardVerifiedForbidden(t *testing.T) {
 	})
 }
 
+func TestRegionHandler_Create_PostcardOnlyForbidden(t *testing.T) {
+	suite := setupRegionTestSuite(t)
+
+	// Create user with postcard but no vouch verification
+	postcardOnlyUser, _ := suite.createTestUser("createpostcardonly", models.TierPostcard, false)
+	// Explicitly clear vouch verification to test postcard-only case
+	_ = suite.userRepo.SetVouchVerified(context.Background(), postcardOnlyUser.ID, false)
+	defer suite.cleanup([]string{postcardOnlyUser.ID}, []string{})
+
+	t.Run("postcard-only user (no vouch) gets 403", func(t *testing.T) {
+		reqBody := map[string]interface{}{
+			"name": "Forbidden Region",
+			"type": models.RegionTypeState,
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-122.5, 37.7}, {-122.4, 37.7}, {-122.4, 37.8}, {-122.5, 37.8}, {-122.5, 37.7}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           postcardOnlyUser.ID,
+			Email:            postcardOnlyUser.Email,
+			Username:         postcardOnlyUser.Username,
+			VerificationTier: postcardOnlyUser.VerificationTier,
+			IsSuperuser:      false,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("Expected status 403, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+func TestRegionHandler_Create_RevokedAdminForbidden(t *testing.T) {
+	suite := setupRegionTestSuite(t)
+
+	// Create user with both verifications and make them admin
+	user, _ := suite.createTestUser("createrevokedadmin", models.TierPostcard, false)
+	region := suite.createTestRegion("Parent Region", models.RegionTypeState, nil)
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, user.ID, region.ID, true)
+
+	defer suite.cleanup([]string{user.ID}, []string{region.ID})
+
+	t.Run("admin with revoked vouch cannot create region", func(t *testing.T) {
+		// Revoke vouch verification and admin status
+		_ = suite.userRepo.SetVouchVerified(ctx, user.ID, false)
+		_ = suite.regionRepo.ClearAdminFromAllUserRegions(ctx, user.ID)
+
+		reqBody := map[string]interface{}{
+			"name": "New Region",
+			"type": models.RegionTypeCity,
+			"parent_id": region.ID,
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-122.5, 37.7}, {-122.4, 37.7}, {-122.4, 37.8}, {-122.5, 37.8}, {-122.5, 37.7}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           user.ID,
+			Email:            user.Email,
+			Username:         user.Username,
+			VerificationTier: user.VerificationTier,
+			IsSuperuser:      false,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("Expected status 403, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
 func TestRegionHandler_Create_MissingName(t *testing.T) {
 	suite := setupRegionTestSuite(t)
 
@@ -2231,6 +2375,59 @@ func TestRegionHandler_List_MineFilter(t *testing.T) {
 
 		if !foundOtherRegion {
 			t.Error("Superuser should see all regions without mine=true filter")
+		}
+	})
+}
+
+// TestIsUserAdmin_VouchRevocationClears tests that IsUserAdmin returns false for users
+// who don't have both postcard AND vouch verification, even if is_admin = TRUE in the DB
+func TestIsUserAdmin_VouchRevocationClears(t *testing.T) {
+	suite := setupRegionTestSuite(t)
+
+	// Create a user with postcard verification
+	user, _ := suite.createTestUser("vouchrevoke", models.TierPostcard, false)
+	region := suite.createTestRegion("Test Region", models.RegionTypeState, nil)
+
+	// Explicitly clear vouch verification to test the negative case
+	err := suite.userRepo.SetVouchVerified(context.Background(), user.ID, false)
+	if err != nil {
+		t.Fatalf("Failed to clear vouch verified: %v", err)
+	}
+
+	// Manually add user to region as admin (simulating is_admin=TRUE but vouch_verified=FALSE)
+	err = suite.regionRepo.AddUserToRegion(context.Background(), user.ID, region.ID, true)
+	if err != nil {
+		t.Fatalf("Failed to add user to region: %v", err)
+	}
+
+	defer suite.cleanup([]string{user.ID}, []string{region.ID})
+
+	t.Run("IsUserAdmin returns false when user lacks vouch verification", func(t *testing.T) {
+		// Even though is_admin = TRUE in DB, user is not vouch verified
+		isAdmin, err := suite.regionRepo.IsUserAdmin(context.Background(), user.ID, region.ID)
+		if err != nil {
+			t.Fatalf("Failed to check IsUserAdmin: %v", err)
+		}
+
+		if isAdmin {
+			t.Error("Expected IsUserAdmin to return false for user without vouch verification")
+		}
+	})
+
+	t.Run("IsUserAdmin returns true when user has both verifications", func(t *testing.T) {
+		// Grant vouch verification to the user
+		err := suite.userRepo.SetVouchVerified(context.Background(), user.ID, true)
+		if err != nil {
+			t.Fatalf("Failed to set vouch verified: %v", err)
+		}
+
+		isAdmin, err := suite.regionRepo.IsUserAdmin(context.Background(), user.ID, region.ID)
+		if err != nil {
+			t.Fatalf("Failed to check IsUserAdmin: %v", err)
+		}
+
+		if !isAdmin {
+			t.Error("Expected IsUserAdmin to return true after granting vouch verification")
 		}
 	})
 }

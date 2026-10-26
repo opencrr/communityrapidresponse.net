@@ -1,0 +1,4 @@
+-- Migration 052 down: reconcile_region_admin
+-- This is a data-modifying migration that cannot be safely reversed.
+-- The down migration is a no-op to maintain idempotency.
+-- To restore previous admin state, manually revert is_admin flags and verification_tier values.

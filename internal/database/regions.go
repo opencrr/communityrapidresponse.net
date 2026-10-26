@@ -499,14 +499,21 @@ func (r *RegionRepository) ListForUser(ctx context.Context, userID string) ([]mo
 // ListAdminRegions retrieves regions where the user is an admin
 // Admin rights propagate up the hierarchy: if you're an admin for a child region,
 // you're also an admin for all parent regions
+// User must be currently both postcard_verified AND vouch_verified
 func (r *RegionRepository) ListAdminRegions(ctx context.Context, userID string) ([]models.RegionSummary, error) {
 	query := `
 		WITH RECURSIVE user_admin_regions AS (
-			-- Base case: regions the user is directly an admin of
+			-- Base case: regions the user is directly an admin of (only if fully verified)
 			SELECT gr.id, gr.parent_region_id
 			FROM geographic_regions gr
 			INNER JOIN user_regions ur ON gr.id = ur.region_id
-			WHERE ur.user_id = ? AND ur.is_admin = TRUE
+			INNER JOIN users u ON ur.user_id = u.id
+			WHERE u.id = ?
+				AND ur.is_admin = TRUE
+				AND u.postcard_verified = TRUE
+				AND u.vouch_verified = TRUE
+				AND u.is_blocked = FALSE
+				AND u.deleted_at IS NULL
 
 			UNION
 
@@ -700,6 +707,7 @@ func (r *RegionRepository) IsRegionWithinBoundary(ctx context.Context, regionGeo
 
 // GetAdminCount returns the number of admins for a region
 // Admin rights propagate up the hierarchy, so admins from child regions are counted
+// Only counts users who are currently both postcard_verified AND vouch_verified
 func (r *RegionRepository) GetAdminCount(ctx context.Context, regionID string) (int, error) {
 	query := `
 		WITH RECURSIVE region_tree AS (
@@ -713,10 +721,15 @@ func (r *RegionRepository) GetAdminCount(ctx context.Context, regionID string) (
 			FROM geographic_regions gr
 			INNER JOIN region_tree rt ON gr.parent_region_id = rt.id
 		)
-		SELECT COUNT(DISTINCT ur.user_id)
-		FROM user_regions ur
+		SELECT COUNT(DISTINCT u.id)
+		FROM users u
+		JOIN user_regions ur ON u.id = ur.user_id
 		WHERE ur.region_id IN (SELECT id FROM region_tree)
 			AND ur.is_admin = TRUE
+			AND u.postcard_verified = TRUE
+			AND u.vouch_verified = TRUE
+			AND u.is_blocked = FALSE
+			AND u.deleted_at IS NULL
 	`
 	var count int
 	err := r.db.QueryRowContext(ctx, query, regionID).Scan(&count)
@@ -726,14 +739,21 @@ func (r *RegionRepository) GetAdminCount(ctx context.Context, regionID string) (
 // IsUserAdmin checks if a user is an admin for a region
 // Admin rights propagate up the hierarchy: if you're an admin for a child region,
 // you're also considered an admin for all parent regions
+// User must be currently both postcard_verified AND vouch_verified
 func (r *RegionRepository) IsUserAdmin(ctx context.Context, userID, regionID string) (bool, error) {
 	query := `
 		WITH RECURSIVE user_admin_regions AS (
-			-- Base case: regions the user is directly an admin of
+			-- Base case: regions the user is directly an admin of (only if fully verified)
 			SELECT gr.id, gr.parent_region_id
 			FROM geographic_regions gr
 			INNER JOIN user_regions ur ON gr.id = ur.region_id
-			WHERE ur.user_id = ? AND ur.is_admin = TRUE
+			INNER JOIN users u ON ur.user_id = u.id
+			WHERE u.id = ?
+				AND ur.is_admin = TRUE
+				AND u.postcard_verified = TRUE
+				AND u.vouch_verified = TRUE
+				AND u.is_blocked = FALSE
+				AND u.deleted_at IS NULL
 
 			UNION
 
@@ -829,6 +849,13 @@ func (r *RegionRepository) RemoveUserFromRegion(ctx context.Context, userID, reg
 	return err
 }
 
+// ClearAdminFromAllUserRegions clears admin rights from all regions for a user
+func (r *RegionRepository) ClearAdminFromAllUserRegions(ctx context.Context, userID string) error {
+	query := `UPDATE user_regions SET is_admin = FALSE WHERE user_id = ?`
+	_, err := r.db.ExecContext(ctx, query, userID)
+	return err
+}
+
 // IsGeometryWithinUS checks if a GeoJSON geometry is within US bounds
 // This includes the continental US, Alaska, Hawaii, Puerto Rico, US Virgin Islands,
 // Guam, American Samoa, and Northern Mariana Islands
@@ -888,14 +915,19 @@ func (r *RegionRepository) IsGeometryWithinUS(ctx context.Context, geoJSON strin
 
 // IsContainedInAdminRegion checks if a GeoJSON geometry is fully contained within
 // at least one region where the user has admin access
-// Only checks regions with geometry
+// Only checks regions with geometry; user must be currently both postcard_verified AND vouch_verified
 func (r *RegionRepository) IsContainedInAdminRegion(ctx context.Context, userID string, geoJSON string) (bool, error) {
 	query := `
 		SELECT EXISTS (
-			SELECT 1 FROM user_regions ur
+			SELECT 1 FROM users u
+			JOIN user_regions ur ON u.id = ur.user_id
 			JOIN geographic_regions gr ON ur.region_id = gr.id
-			WHERE ur.user_id = ?
+			WHERE u.id = ?
 				AND ur.is_admin = TRUE
+				AND u.postcard_verified = TRUE
+				AND u.vouch_verified = TRUE
+				AND u.is_blocked = FALSE
+				AND u.deleted_at IS NULL
 				AND gr.geometry IS NOT NULL
 				AND ST_Contains(gr.geometry, ST_GeomFromGeoJSON(?))
 		)
@@ -911,12 +943,19 @@ func (r *RegionRepository) IsContainedInAdminRegion(ctx context.Context, userID 
 }
 
 // GetUserAdminRegions returns all regions where the user has admin access
+// Only returns regions for users who are currently both postcard_verified AND vouch_verified
 func (r *RegionRepository) GetUserAdminRegions(ctx context.Context, userID string) ([]models.GeographicRegion, error) {
 	query := `
 		SELECT gr.id, gr.name, gr.region_type, gr.parent_region_id, gr.created_by, gr.created_at
 		FROM geographic_regions gr
 		JOIN user_regions ur ON gr.id = ur.region_id
-		WHERE ur.user_id = ? AND ur.is_admin = TRUE
+		JOIN users u ON ur.user_id = u.id
+		WHERE u.id = ?
+			AND ur.is_admin = TRUE
+			AND u.postcard_verified = TRUE
+			AND u.vouch_verified = TRUE
+			AND u.is_blocked = FALSE
+			AND u.deleted_at IS NULL
 		ORDER BY gr.name
 	`
 

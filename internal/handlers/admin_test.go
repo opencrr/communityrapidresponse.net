@@ -11,16 +11,18 @@ import (
 
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
+	"github.com/opencrr/communityrapidresponse.net/internal/mocks"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
 
 type adminTestSuite struct {
-	t          *testing.T
-	db         *database.DB
-	userRepo   *database.UserRepository
-	regionRepo *database.RegionRepository
-	auditRepo  *database.AuditRepository
-	handler    *AdminHandler
+	t             *testing.T
+	db            *database.DB
+	userRepo      *database.UserRepository
+	regionRepo    *database.RegionRepository
+	auditRepo     *database.AuditRepository
+	handler       *AdminHandler
+	regionHandler *RegionHandler
 }
 
 func setupAdminTestSuite(t *testing.T) *adminTestSuite {
@@ -29,14 +31,17 @@ func setupAdminTestSuite(t *testing.T) *adminTestSuite {
 	regionRepo := database.NewRegionRepository(db)
 	auditRepo := database.NewAuditRepository(db)
 	handler := NewAdminHandler(userRepo, regionRepo, auditRepo)
+	mockMapbox := mocks.NewMockMapboxService()
+	regionHandler := NewRegionHandler(regionRepo, userRepo, mockMapbox, auditRepo)
 
 	return &adminTestSuite{
-		t:          t,
-		db:         db,
-		userRepo:   userRepo,
-		regionRepo: regionRepo,
-		auditRepo:  auditRepo,
-		handler:    handler,
+		t:             t,
+		db:            db,
+		userRepo:      userRepo,
+		regionRepo:    regionRepo,
+		auditRepo:     auditRepo,
+		handler:       handler,
+		regionHandler: regionHandler,
 	}
 }
 
@@ -53,6 +58,20 @@ func (s *adminTestSuite) createTestUser(username string, isSuperuser bool, isBlo
 		s.t.Fatalf("Failed to create test user: %v", err)
 	}
 	return user
+}
+
+func (s *adminTestSuite) createTestRegionForAdmin(t *testing.T, name string, regionType models.RegionType, parentID *string) string {
+	region := &models.GeographicRegion{
+		Name:           name,
+		RegionType:     regionType,
+		ParentRegionID: parentID,
+	}
+	geoJSON := `{"type":"Polygon","coordinates":[[[-122.5,37.7],[-122.4,37.7],[-122.4,37.8],[-122.5,37.8],[-122.5,37.7]]]}`
+	err := s.regionRepo.Create(context.Background(), region, geoJSON)
+	if err != nil {
+		t.Fatalf("Failed to create test region: %v", err)
+	}
+	return region.ID
 }
 
 func (s *adminTestSuite) cleanup(userIDs ...string) {
@@ -435,6 +454,8 @@ func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
 
 	superuser := suite.createTestUser("revoke_super", true, false)
 	targetUser := suite.createTestUser("revoke_target", false, false)
+	// Set postcard verified
+	_ = suite.userRepo.SetPostcardVerified(context.Background(), targetUser.ID, true)
 	// Set vouch verified
 	_ = suite.userRepo.SetVouchVerified(context.Background(), targetUser.ID, true)
 
@@ -469,6 +490,116 @@ func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
 			t.Error("Expected vouch_verified to be false")
 		}
 	})
+
+	t.Run("after revocation IsUserAdmin returns false", func(t *testing.T) {
+		// Create a fresh target user for this test
+		adminUser := suite.createTestUser("revoke_admin", false, false)
+		_ = suite.userRepo.SetPostcardVerified(context.Background(), adminUser.ID, true)
+		_ = suite.userRepo.SetVouchVerified(context.Background(), adminUser.ID, true)
+		defer suite.cleanup(adminUser.ID)
+
+		// Create a region
+		regionID := suite.createTestRegionForAdmin(t, "Test Region", models.RegionTypeState, nil)
+
+		// Add user as admin
+		err := suite.regionRepo.AddUserToRegion(context.Background(), adminUser.ID, regionID, true)
+		if err != nil {
+			t.Fatalf("Failed to add user as admin: %v", err)
+		}
+
+		// Verify user is admin before revocation
+		isAdmin, err := suite.regionRepo.IsUserAdmin(context.Background(), adminUser.ID, regionID)
+		if err != nil {
+			t.Fatalf("Failed to check admin status: %v", err)
+		}
+		if !isAdmin {
+			t.Error("Expected user to be admin before revocation")
+		}
+
+		// Revoke vouch verification
+		req := httptest.NewRequest("POST", "/api/v1/admin/users/"+adminUser.ID+"/revoke-vouch", nil)
+		q := req.URL.Query()
+		q.Set("id", adminUser.ID)
+		req.URL.RawQuery = q.Encode()
+
+		claims := &middleware.Claims{
+			UserID:      superuser.ID,
+			Email:       superuser.Email,
+			IsSuperuser: true,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.RevokeVouchVerification(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("Expected revoke to return 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		// Verify user is no longer admin after revocation
+		isAdminAfter, err := suite.regionRepo.IsUserAdmin(context.Background(), adminUser.ID, regionID)
+		if err != nil {
+			t.Fatalf("Failed to check admin status after revocation: %v", err)
+		}
+		if isAdminAfter {
+			t.Error("Expected IsUserAdmin to return false after vouch revocation")
+		}
+
+		// Verify verification_tier was reset to TierUnverified
+		user, err := suite.userRepo.GetByID(context.Background(), adminUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to fetch user after revocation: %v", err)
+		}
+		if user.VerificationTier != models.TierUnverified {
+			t.Errorf("Expected verification_tier to be TierUnverified, got %v", user.VerificationTier)
+		}
+
+		// Create a child region for testing Create endpoint
+		childRegionID := suite.createTestRegionForAdmin(t, "Child Region", models.RegionTypeCity, &regionID)
+
+		// Test Update endpoint with stale claims - should return 403
+		updateReq := httptest.NewRequest("PUT", "/api/v1/regions?id="+regionID, strings.NewReader(
+			`{"name": "Updated Name"}`,
+		))
+		updateReq.Header.Set("Content-Type", "application/json")
+		staleClaims := &middleware.Claims{
+			UserID:           adminUser.ID,
+			Email:            adminUser.Email,
+			VerificationTier: models.TierPostcard,
+			IsSuperuser:      false,
+		}
+		updateCtx := middleware.ContextWithUser(updateReq.Context(), staleClaims)
+		updateReq = updateReq.WithContext(updateCtx)
+		updateRec := httptest.NewRecorder()
+		suite.regionHandler.Update(updateRec, updateReq)
+		if updateRec.Code != http.StatusForbidden {
+			t.Errorf("Expected Update to return 403 after vouch revocation, got %d", updateRec.Code)
+		}
+		if !strings.Contains(updateRec.Body.String(), "You must be an admin of this community") {
+			t.Errorf("Expected Update 403 from admin check, got body: %s", updateRec.Body.String())
+		}
+
+		// Test Create endpoint with stale claims - should return 403
+		createReq := httptest.NewRequest("POST", "/api/v1/regions", strings.NewReader(
+			`{"name": "Grandchild Region", "type": "neighborhood", "parent_id": "`+childRegionID+`", "geojson": "{\"type\":\"Polygon\",\"coordinates\":[[[-122.5,37.7],[-122.4,37.7],[-122.4,37.8],[-122.5,37.8],[-122.5,37.7]]]}"}`,
+		))
+		createReq.Header.Set("Content-Type", "application/json")
+		createCtx := middleware.ContextWithUser(createReq.Context(), staleClaims)
+		createReq = createReq.WithContext(createCtx)
+		createRec := httptest.NewRecorder()
+		suite.regionHandler.Create(createRec, createReq)
+		if createRec.Code != http.StatusForbidden {
+			t.Errorf("Expected Create to return 403 after vouch revocation, got %d", createRec.Code)
+		}
+		if !strings.Contains(createRec.Body.String(), "Both postcard and vouch verification required") {
+			t.Errorf("Expected Create 403 from verification gate, got body: %s", createRec.Body.String())
+		}
+
+		// Clean up the regions
+		_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE id = ? OR parent_region_id = ?", regionID, regionID)
+	})
+
 }
 
 // =============================================================================

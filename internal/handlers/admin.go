@@ -260,15 +260,12 @@ func (h *AdminHandler) RevokeVouchVerification(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	// Revoke vouch verification
-	if err := h.userRepo.SetVouchVerified(r.Context(), userID, false); err != nil {
+	// Atomically revoke vouch, clear admin rights in all regions (admin requires BOTH postcard
+	// AND vouch), reset tier to TierUnverified (vouch-first: postcard-only has no read access),
+	// and invalidate tokens so stale claims are rejected.
+	if err := h.userRepo.RevokeVouchAndAdmin(r.Context(), userID); err != nil {
 		writeServerError(w, r, err, "Failed to revoke vouch verification", "admin", "revoke_vouch")
 		return
-	}
-
-	// Invalidate tokens so user's stale claims are rejected
-	if err := h.userRepo.InvalidateTokens(r.Context(), userID); err != nil {
-		slog.WarnContext(r.Context(), "failed to invalidate tokens after revoke vouch", "user_id", userID, "error", err)
 	}
 	if h.statusCache != nil {
 		h.statusCache.Invalidate(userID)
