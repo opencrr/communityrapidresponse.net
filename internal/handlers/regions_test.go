@@ -1162,7 +1162,8 @@ func TestRegionHandler_Create_AdminBoundaryValidation(t *testing.T) {
 	// Create a large admin region (state-sized)
 	// Polygon covering SF Bay Area: roughly -123 to -121 longitude, 37 to 39 latitude
 	adminRegionGeoJSON := `{"type":"Polygon","coordinates":[[[-123.0,37.0],[-121.0,37.0],[-121.0,39.0],[-123.0,39.0],[-123.0,37.0]]]}`
-	adminRegion := suite.createTestRegionWithGeometry("Admin State", models.RegionTypeState, nil, adminRegionGeoJSON)
+	// Named to match the mock geocoder's state so the auto-resolved state is this admin-held region
+	adminRegion := suite.createTestRegionWithGeometry("California", models.RegionTypeState, nil, adminRegionGeoJSON)
 
 	// Make user admin of this region
 	_ = suite.regionRepo.AddUserToRegion(ctx, adminUser.ID, adminRegion.ID, true)
@@ -2320,7 +2321,8 @@ func TestRegionHandler_Create_ForeignParentRejected(t *testing.T) {
 	city1 := suite.createTestRegionWithGeometry("City 1", models.RegionTypeCity, &state1.ID, city1GeoJSON)
 
 	// Create a city under state2 (where user is NOT admin)
-	city2GeoJSON := `{"type":"Polygon","coordinates":[[[-118.5,35.5],[-117.5,35.5],[-117.5,36.5],[-118.5,36.5],[-118.5,35.5]]]}`
+	// Foreign parent geometry contains the new shape, so only the authority check can reject it
+	city2GeoJSON := `{"type":"Polygon","coordinates":[[[-122.6,37.6],[-122.1,37.6],[-122.1,37.9],[-122.6,37.9],[-122.6,37.6]]]}`
 	city2 := suite.createTestRegionWithGeometry("City 2", models.RegionTypeCity, &state2.ID, city2GeoJSON)
 
 	defer suite.cleanup([]string{adminUser.ID}, []string{state1.ID, state2.ID, city1.ID, city2.ID})
@@ -2493,15 +2495,52 @@ func TestRegionHandler_Create_AutoCreateParentSecurityBypass(t *testing.T) {
 		rec := httptest.NewRecorder()
 		suite.handler.Create(rec, req)
 
-		// Should fail with containment error because the geometry is not inside the county in State B
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("Expected status 400, got %d: %s", rec.Code, rec.Body.String())
+		// Existing foreign state resolved from state_name: caller is not its admin
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("Expected status 403, got %d: %s", rec.Code, rec.Body.String())
 		}
 
 		var body map[string]interface{}
 		_ = json.NewDecoder(rec.Body).Decode(&body)
-		if body["error"] != "containment_error" {
-			t.Errorf("Expected containment_error, got '%s'", body["error"])
+		if body["error"] != "forbidden" {
+			t.Errorf("Expected forbidden, got '%v'", body["error"])
+		}
+	})
+
+	t.Run("cannot create city under existing foreign county resolved by name", func(t *testing.T) {
+		foreignCountyGeo := `{"type":"Polygon","coordinates":[[[-119.0,35.0],[-118.0,35.0],[-118.0,36.0],[-119.0,36.0],[-119.0,35.0]]]}`
+		foreignCounty := suite.createTestRegionWithGeometry("Foreign County", models.RegionTypeCounty, &stateB.ID, foreignCountyGeo)
+		defer suite.cleanup([]string{}, []string{foreignCounty.ID})
+
+		reqBody := map[string]interface{}{
+			"name":        "Attack City 2",
+			"type":        models.RegionTypeCity,
+			"state_name":  "State A",
+			"county_name": "Foreign County",
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-122.4, 37.6}, {-122.35, 37.6}, {-122.35, 37.65}, {-122.4, 37.65}, {-122.4, 37.6}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		claims := &middleware.Claims{
+			UserID:           adminUser.ID,
+			Email:            adminUser.Email,
+			Username:         adminUser.Username,
+			VerificationTier: adminUser.VerificationTier,
+			PostcardVerified: true,
+			VouchVerified:    true,
+		}
+		req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("Expected status 403, got %d: %s", rec.Code, rec.Body.String())
 		}
 	})
 
@@ -2539,11 +2578,15 @@ func TestRegionHandler_Create_AutoCreateParentSecurityBypass(t *testing.T) {
 		rec := httptest.NewRecorder()
 		suite.handler.Create(rec, req)
 
-		// Should fail because the geometry must be inside the auto-created state
-		// The Mapbox service will auto-detect the state from coordinates, which might not match the requested state
-		// But this tests that containment is validated
-		if rec.Code == http.StatusCreated {
-			t.Error("Expected creation to fail, but it succeeded")
+		// Non-superusers may not mint new states
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("Expected status 403, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var body map[string]interface{}
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+		if body["error"] != "forbidden" {
+			t.Errorf("Expected forbidden, got '%v'", body["error"])
 		}
 	})
 }
