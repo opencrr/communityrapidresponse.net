@@ -603,6 +603,54 @@ func TestMFAHandler_BruteForceProtection(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("reaching threshold sets locked_until and Verify refuses while locked", func(t *testing.T) {
+		_ = userRepo.ResetFailedMFAAttempts(context.Background(), user.ID)
+
+		// Make 5 failed attempts to trigger lockout
+		for i := 0; i < 5; i++ {
+			pendingToken, _ := jwtAuth.GenerateTokenWithType(user, middleware.TokenTypePendingMFA)
+			body := map[string]string{"code": "000000"}
+			bodyBytes, _ := json.Marshal(body)
+
+			req := httptest.NewRequest("POST", "/api/v1/mfa/verify", bytes.NewReader(bodyBytes))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+pendingToken)
+			rec := httptest.NewRecorder()
+
+			jwtAuth.AuthenticateWithTypes(http.HandlerFunc(handler.Verify), middleware.TokenTypePendingMFA).ServeHTTP(rec, req)
+		}
+
+		// Verify locked_until was set on the user
+		lockedUser, _ := userRepo.GetByID(context.Background(), user.ID)
+		if lockedUser.LockedUntil == nil {
+			t.Error("Expected LockedUntil to be set after reaching threshold")
+		} else if !time.Now().Before(*lockedUser.LockedUntil) {
+			t.Error("Expected LockedUntil to be in the future")
+		}
+
+		// Verify subsequent attempts while locked are refused
+		pendingToken, _ := jwtAuth.GenerateTokenWithType(user, middleware.TokenTypePendingMFA)
+		body := map[string]string{"code": "000000"}
+		bodyBytes, _ := json.Marshal(body)
+
+		req := httptest.NewRequest("POST", "/api/v1/mfa/verify", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+pendingToken)
+		rec := httptest.NewRecorder()
+
+		jwtAuth.AuthenticateWithTypes(http.HandlerFunc(handler.Verify), middleware.TokenTypePendingMFA).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusTooManyRequests {
+			t.Errorf("Expected 429 while locked, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var resp map[string]interface{}
+		_ = json.NewDecoder(rec.Body).Decode(&resp)
+		if resp["error"] != "mfa_locked" {
+			t.Errorf("Expected error 'mfa_locked', got '%v'", resp["error"])
+		}
+	})
 }
 
 func TestMFAHandler_InitSetup_AlreadyEnabled(t *testing.T) {

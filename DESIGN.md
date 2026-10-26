@@ -2629,6 +2629,11 @@ All data stored by the system must be encrypted at rest to protect against unaut
    - QR code provided as base64 PNG data URL
    - MFA tokens expire in 10 minutes (vs 24 hours for full tokens)
    - When MFA is disabled, MFA endpoints return 503 Service Unavailable
+   - **MFA Brute-Force Protection**: 5 failed MFA verification attempts triggers 15-minute account lock (reuses `locked_until` column)
+     - Counter increments on invalid TOTP or backup code
+     - Lock is enforced in Verify endpoint (pending MFA tokens cannot continue guessing after lock)
+     - Lock is cleared when user successfully verifies MFA or on password reset
+     - Failed MFA counter resets on successful MFA verification or when lock is applied
 
 3. **JWT Tokens**
    - Full tokens: 24-hour expiration
