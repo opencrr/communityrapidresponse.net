@@ -1775,8 +1775,62 @@ func (r *GroupRepository) BlockGroup(ctx context.Context, blockerGroupID, blocke
 		if err := evictBlockedFromSharedConnectionsTx(ctx, tx, blockerGroupID, blockedGroupID, r.db); err != nil {
 			return err
 		}
+
+		// Decline pending formation proposals that include both groups
+		if err := declineFormationProposalsWithBothGroupsTx(ctx, tx, blockerGroupID, blockedGroupID); err != nil {
+			return err
+		}
+
 		return nil
 	})
+}
+
+// declineFormationProposalsWithBothGroupsTx declines pending formation proposals
+// that include both the blocker and blocked groups.
+func declineFormationProposalsWithBothGroupsTx(ctx context.Context, tx *sql.Tx, blockerGroupID, blockedGroupID string) error {
+	// Find formation proposals (connection_id IS NULL) that have both groups pending
+	rows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT cp.id
+		FROM connection_proposals cp
+		WHERE cp.connection_id IS NULL AND cp.proposal_type = 'formation' AND cp.status = 'pending'
+		AND EXISTS (
+			SELECT 1 FROM connection_proposal_groups cpg1
+			WHERE cpg1.proposal_id = cp.id AND cpg1.group_id = ?
+		)
+		AND EXISTS (
+			SELECT 1 FROM connection_proposal_groups cpg2
+			WHERE cpg2.proposal_id = cp.id AND cpg2.group_id = ?
+		)
+	`, blockerGroupID, blockedGroupID)
+	if err != nil {
+		return fmt.Errorf("find formation proposals with both groups: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var proposalIDs []string
+	for rows.Next() {
+		var pID string
+		if scanErr := rows.Scan(&pID); scanErr != nil {
+			return fmt.Errorf("scan proposal id: %w", scanErr)
+		}
+		proposalIDs = append(proposalIDs, pID)
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return rowsErr
+	}
+
+	// Decline all found proposals
+	for _, proposalID := range proposalIDs {
+		_, err := tx.ExecContext(ctx,
+			"UPDATE connection_proposals SET status = 'declined' WHERE id = ? AND status = 'pending'",
+			proposalID,
+		)
+		if err != nil {
+			return fmt.Errorf("decline formation proposal: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // evictBlockedFromSharedConnectionsTx removes blockedGroupID from every connection

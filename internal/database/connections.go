@@ -17,6 +17,7 @@ import (
 var (
 	ErrConnectionNotFound         = errors.New("connection not found")
 	ErrConnectionProposalNotFound = errors.New("connection proposal not found")
+	ErrConnectionBlocked          = errors.New("connection blocked due to group block")
 	ErrNotConnectionMember        = errors.New("group is not a member of this connection")
 	ErrAlreadyConnected           = errors.New("group is already a member of this connection")
 	ErrAlreadyResponded           = errors.New("group has already responded to this proposal")
@@ -294,30 +295,11 @@ func (r *ConnectionRepository) RespondToProposal(ctx context.Context, proposalID
 
 // formConnection creates a new connection from a fully-accepted formation proposal.
 func (r *ConnectionRepository) formConnection(ctx context.Context, tx *sql.Tx, proposalID, proposerGroupID string) (string, error) {
-	connectionID := uuid.New().String()
 	now := time.Now().UTC()
 
-	// Try to get the name from the proposer group's name (connection name is optional)
-	_, err := tx.ExecContext(ctx,
-		"INSERT INTO connections (id, name, created_at) VALUES (?, NULL, ?)",
-		connectionID, now,
-	)
-	if err != nil {
-		return "", fmt.Errorf("insert connection: %w", err)
-	}
-
-	// Update the proposal with the new connection ID
-	_, err = tx.ExecContext(ctx,
-		"UPDATE connection_proposals SET connection_id = ? WHERE id = ?",
-		connectionID, proposalID,
-	)
-	if err != nil {
-		return "", fmt.Errorf("update proposal connection_id: %w", err)
-	}
-
-	// Add all accepted groups as members
+	// Get all accepted groups with a locking read to prevent concurrent blocks from slipping in
 	rows, err := tx.QueryContext(ctx,
-		"SELECT group_id FROM connection_proposal_groups WHERE proposal_id = ? AND status = 'accepted'",
+		"SELECT group_id FROM connection_proposal_groups WHERE proposal_id = ? AND status = 'accepted' FOR UPDATE",
 		proposalID,
 	)
 	if err != nil {
@@ -337,6 +319,59 @@ func (r *ConnectionRepository) formConnection(ctx context.Context, tx *sql.Tx, p
 		return "", fmt.Errorf("iterate group ids: %w", err)
 	}
 
+	// Check for blocks between any two groups
+	for i := 0; i < len(groupIDs); i++ {
+		for j := i + 1; j < len(groupIDs); j++ {
+			groupID1 := groupIDs[i]
+			groupID2 := groupIDs[j]
+			// Check if either direction is blocked
+			var blocked bool
+			blockErr := tx.QueryRowContext(ctx, `
+				SELECT EXISTS(
+					SELECT 1 FROM group_blocks
+					WHERE (blocker_group_id = ? AND blocked_group_id = ?)
+					   OR (blocker_group_id = ? AND blocked_group_id = ?)
+				)`,
+				groupID1, groupID2, groupID2, groupID1,
+			).Scan(&blocked)
+			if blockErr != nil {
+				return "", fmt.Errorf("check block status: %w", blockErr)
+			}
+			if blocked {
+				// Decline the proposal since a block was found
+				_, declineErr := tx.ExecContext(ctx,
+					"UPDATE connection_proposals SET status = 'declined' WHERE id = ? AND status = 'pending'",
+					proposalID,
+				)
+				if declineErr != nil {
+					return "", fmt.Errorf("decline proposal: %w", declineErr)
+				}
+				return "", ErrConnectionBlocked
+			}
+		}
+	}
+
+	connectionID := uuid.New().String()
+
+	// Try to get the name from the proposer group's name (connection name is optional)
+	_, err = tx.ExecContext(ctx,
+		"INSERT INTO connections (id, name, created_at) VALUES (?, NULL, ?)",
+		connectionID, now,
+	)
+	if err != nil {
+		return "", fmt.Errorf("insert connection: %w", err)
+	}
+
+	// Update the proposal with the new connection ID
+	_, err = tx.ExecContext(ctx,
+		"UPDATE connection_proposals SET connection_id = ? WHERE id = ?",
+		connectionID, proposalID,
+	)
+	if err != nil {
+		return "", fmt.Errorf("update proposal connection_id: %w", err)
+	}
+
+	// Add all accepted groups as members
 	for _, groupID := range groupIDs {
 		memberID := uuid.New().String()
 		_, err = tx.ExecContext(ctx,
