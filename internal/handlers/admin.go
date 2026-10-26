@@ -636,13 +636,13 @@ func (h *AdminHandler) exportAuditLogsCSV(w http.ResponseWriter, logs []models.A
 	for _, logEntry := range logs {
 		row := []string{
 			logEntry.ID,
-			stringOrEmpty(logEntry.UserID),
+			neutralizeCSVCell(stringOrEmpty(logEntry.UserID)),
 			logEntry.Action,
-			stringOrEmpty(logEntry.ResourceType),
-			stringOrEmpty(logEntry.ResourceID),
-			string(logEntry.Details),
-			stringOrEmpty(logEntry.IPAddress),
-			stringOrEmpty(logEntry.UserAgent),
+			neutralizeCSVCell(stringOrEmpty(logEntry.ResourceType)),
+			neutralizeCSVCell(stringOrEmpty(logEntry.ResourceID)),
+			neutralizeCSVCell(string(logEntry.Details)),
+			neutralizeCSVCell(stringOrEmpty(logEntry.IPAddress)),
+			neutralizeCSVCell(stringOrEmpty(logEntry.UserAgent)),
 			logEntry.CreatedAt.Format(time.RFC3339),
 		}
 		if err := writer.Write(row); err != nil {
@@ -672,4 +672,17 @@ func stringOrEmpty(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// neutralizeCSVCell prefixes a single quote to cells that start with formula characters
+// (=, +, -, @, tab, or carriage return) to prevent formula injection in spreadsheets.
+func neutralizeCSVCell(s string) string {
+	if len(s) == 0 {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	}
+	return s
 }

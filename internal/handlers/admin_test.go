@@ -1124,6 +1124,35 @@ func TestAdminHandler_GetAuditLogs(t *testing.T) {
 // ExportAuditLogs Tests
 // =============================================================================
 
+func TestNeutralizeCSVCell(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{"equals formula", "=HYPERLINK(...)", "'=HYPERLINK(...)"},
+		{"plus formula", "+1+2", "'+1+2"},
+		{"minus formula", "-5", "'-5"},
+		{"at formula", "@SUM(A1:A10)", "'@SUM(A1:A10)"},
+		{"tab", "\tdata", "'\tdata"},
+		{"carriage return", "\rdata", "'\rdata"},
+		{"normal string", "normal", "normal"},
+		{"starts with letter", "equals=sign", "equals=sign"},
+		{"empty string", "", ""},
+		{"whitespace", " =test", " =test"},
+		{"zero", "0", "0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := neutralizeCSVCell(tt.input)
+			if result != tt.expected {
+				t.Errorf("expected %q, got %q", tt.expected, result)
+			}
+		})
+	}
+}
+
 func TestAdminHandler_ExportAuditLogs(t *testing.T) {
 	suite := setupAdminTestSuite(t)
 
@@ -1210,6 +1239,44 @@ func TestAdminHandler_ExportAuditLogs(t *testing.T) {
 		csvBody := rec.Body.String()
 		if !strings.Contains(csvBody, "ID,User ID,Action") {
 			t.Error("Expected CSV header row with 'ID,User ID,Action'")
+		}
+	})
+
+	t.Run("CSV neutralizes formula injection in User-Agent", func(t *testing.T) {
+		// Create an audit log with a formula-like User-Agent by directly inserting into the database
+		formulaUA := "=HYPERLINK(\"https://evil.com\",\"click\")"
+		detailsJSON, _ := json.Marshal(map[string]interface{}{"query": "test"})
+		_, _ = suite.db.ExecContext(context.Background(),
+			"INSERT INTO audit_log (id, user_id, action, resource_type, resource_id, details, ip_address, user_agent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			"test-id-formula", &superuser.ID, models.AuditActionSuperuserUserSearch, nil, nil, detailsJSON, "192.168.1.1", &formulaUA, "2024-01-01 00:00:00",
+		)
+
+		req := httptest.NewRequest("GET", "/api/v1/admin/audit-logs/export?format=csv", nil)
+		claims := &middleware.Claims{
+			UserID:      superuser.ID,
+			Email:       superuser.Email,
+			IsSuperuser: true,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.ExportAuditLogs(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected status 200, got %d", rec.Code)
+		}
+
+		csvBody := rec.Body.String()
+		lines := strings.Split(strings.TrimSpace(csvBody), "\n")
+		if len(lines) < 2 {
+			t.Fatal("Expected CSV with header and at least one data row")
+		}
+
+		// Check that the User-Agent cell is neutralized (starts with ')
+		lastLine := lines[len(lines)-1]
+		if !strings.Contains(lastLine, "'=HYPERLINK") {
+			t.Errorf("Expected User-Agent to start with single quote, got: %s", lastLine)
 		}
 	})
 
