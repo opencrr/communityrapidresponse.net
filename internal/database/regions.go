@@ -942,6 +942,41 @@ func (r *RegionRepository) IsContainedInAdminRegion(ctx context.Context, userID 
 	return contained, nil
 }
 
+// IsGeometryContainedByParent checks if new geometry is contained by the parent region.
+// If parent has geometry, it must directly contain the new geometry.
+// If parent has no geometry, find the nearest ancestor with geometry and check containment there.
+// Returns (true, nil) if contained, (false, nil) if not contained, (false, error) on error.
+func (r *RegionRepository) IsGeometryContainedByParent(ctx context.Context, parentID string, newGeoJSON string) (bool, error) {
+	// First, get the parent region to check if it has geometry
+	query := `
+		WITH RECURSIVE ancestor AS (
+			SELECT id, parent_region_id, geometry
+			FROM geographic_regions
+			WHERE id = ?
+
+			UNION
+
+			SELECT gr.id, gr.parent_region_id, gr.geometry
+			FROM geographic_regions gr
+			INNER JOIN ancestor a ON gr.id = a.parent_region_id
+			WHERE gr.geometry IS NOT NULL
+			LIMIT 1
+		)
+		SELECT COUNT(*) > 0
+		FROM ancestor
+		WHERE geometry IS NOT NULL
+			AND ST_Contains(geometry, ST_GeomFromGeoJSON(?))
+	`
+
+	var contained bool
+	err := r.db.QueryRowContext(ctx, query, parentID, newGeoJSON).Scan(&contained)
+	if err != nil {
+		return false, err
+	}
+
+	return contained, nil
+}
+
 // GetUserAdminRegions returns all regions where the user has admin access
 // Only returns regions for users who are currently both postcard_verified AND vouch_verified
 func (r *RegionRepository) GetUserAdminRegions(ctx context.Context, userID string) ([]models.GeographicRegion, error) {

@@ -2065,6 +2065,270 @@ func TestRegionHandler_Create_InvalidParentHierarchy(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("locality with city parent is accepted", func(t *testing.T) {
+		// Create a city region
+		cityRegion := suite.createTestRegion("Locality Test City", models.RegionTypeCity, &stateRegion.ID)
+		defer suite.cleanup([]string{}, []string{cityRegion.ID})
+
+		reqBody := map[string]interface{}{
+			"name":             "Valid Locality",
+			"type":             models.RegionTypeLocality,
+			"parent_region_id": cityRegion.ID,
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-122.5, 37.7}, {-122.4, 37.7}, {-122.4, 37.8}, {-122.5, 37.8}, {-122.5, 37.7}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           superuser.ID,
+			Email:            superuser.Email,
+			Username:         superuser.Username,
+			VerificationTier: superuser.VerificationTier,
+			IsSuperuser:      true,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Errorf("Expected status 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var body map[string]string
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+		if body["region_id"] != "" {
+			suite.cleanup([]string{}, []string{body["region_id"]})
+		}
+	})
+
+	t.Run("neighborhood with locality parent is accepted", func(t *testing.T) {
+		// Create a city and locality for the test
+		cityRegion := suite.createTestRegion("Neighborhood Test City", models.RegionTypeCity, &stateRegion.ID)
+		localityRegion := suite.createTestRegion("Neighborhood Test Locality", models.RegionTypeLocality, &cityRegion.ID)
+		defer suite.cleanup([]string{}, []string{localityRegion.ID, cityRegion.ID})
+
+		reqBody := map[string]interface{}{
+			"name":             "Valid Neighborhood",
+			"type":             models.RegionTypeNeighborhood,
+			"parent_region_id": localityRegion.ID,
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-122.5, 37.7}, {-122.4, 37.7}, {-122.4, 37.8}, {-122.5, 37.8}, {-122.5, 37.7}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           superuser.ID,
+			Email:            superuser.Email,
+			Username:         superuser.Username,
+			VerificationTier: superuser.VerificationTier,
+			IsSuperuser:      true,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Errorf("Expected status 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var body map[string]string
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+		if body["region_id"] != "" {
+			suite.cleanup([]string{}, []string{body["region_id"]})
+		}
+	})
+
+	t.Run("neighborhood with city parent is still accepted", func(t *testing.T) {
+		// Create a city region
+		cityRegion := suite.createTestRegion("Neighborhood City Test", models.RegionTypeCity, &stateRegion.ID)
+		defer suite.cleanup([]string{}, []string{cityRegion.ID})
+
+		reqBody := map[string]interface{}{
+			"name":             "Neighborhood Under City",
+			"type":             models.RegionTypeNeighborhood,
+			"parent_region_id": cityRegion.ID,
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-122.5, 37.7}, {-122.4, 37.7}, {-122.4, 37.8}, {-122.5, 37.8}, {-122.5, 37.7}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           superuser.ID,
+			Email:            superuser.Email,
+			Username:         superuser.Username,
+			VerificationTier: superuser.VerificationTier,
+			IsSuperuser:      true,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Errorf("Expected status 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var body map[string]string
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+		if body["region_id"] != "" {
+			suite.cleanup([]string{}, []string{body["region_id"]})
+		}
+	})
+}
+
+func TestRegionHandler_Create_ForeignParentRejected(t *testing.T) {
+	suite := setupRegionTestSuite(t)
+
+	// Create admin user (needs both postcard and vouch verification)
+	adminUser, _ := suite.createTestUser("foreignparentadmin", models.TierPostcard, false)
+	ctx := context.Background()
+	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET postcard_verified = TRUE, vouch_verified = TRUE WHERE id = ?", adminUser.ID)
+
+	// Create two separate state regions with different admins
+	state1GeoJSON := `{"type":"Polygon","coordinates":[[[-123.0,37.0],[-121.0,37.0],[-121.0,39.0],[-123.0,39.0],[-123.0,37.0]]]}`
+	state1 := suite.createTestRegionWithGeometry("Admin State 1", models.RegionTypeState, nil, state1GeoJSON)
+	_ = suite.regionRepo.AddUserToRegion(ctx, adminUser.ID, state1.ID, true)
+
+	state2GeoJSON := `{"type":"Polygon","coordinates":[[[-119.0,35.0],[-117.0,35.0],[-117.0,37.0],[-119.0,37.0],[-119.0,35.0]]]}`
+	state2 := suite.createTestRegionWithGeometry("Foreign State 2", models.RegionTypeState, nil, state2GeoJSON)
+
+	// Create a city under state1 so we have a valid parent
+	city1GeoJSON := `{"type":"Polygon","coordinates":[[[-122.5,37.5],[-121.5,37.5],[-121.5,38.5],[-122.5,38.5],[-122.5,37.5]]]}`
+	city1 := suite.createTestRegionWithGeometry("City 1", models.RegionTypeCity, &state1.ID, city1GeoJSON)
+
+	// Create a city under state2 (where user is NOT admin)
+	city2GeoJSON := `{"type":"Polygon","coordinates":[[[-118.5,35.5],[-117.5,35.5],[-117.5,36.5],[-118.5,36.5],[-118.5,35.5]]]}`
+	city2 := suite.createTestRegionWithGeometry("City 2", models.RegionTypeCity, &state2.ID, city2GeoJSON)
+
+	defer suite.cleanup([]string{adminUser.ID}, []string{state1.ID, state2.ID, city1.ID, city2.ID})
+
+	t.Run("cannot create sub-region under foreign parent", func(t *testing.T) {
+		// Try to create a neighborhood under a city that belongs to a state the user doesn't admin
+		// This is the security issue: user tries to claim admin of city2 by creating a sub-region under it
+		reqBody := map[string]interface{}{
+			"name":             "Malicious Neighborhood",
+			"type":             models.RegionTypeNeighborhood,
+			"parent_region_id": city2.ID,
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-118.3, 35.7}, {-118.2, 35.7}, {-118.2, 35.8}, {-118.3, 35.8}, {-118.3, 35.7}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           adminUser.ID,
+			Email:            adminUser.Email,
+			Username:         adminUser.Username,
+			VerificationTier: adminUser.VerificationTier,
+			PostcardVerified: true,
+			VouchVerified:    true,
+			IsSuperuser:      false,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("Expected status 403, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var body map[string]interface{}
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+		if body["error"] != "forbidden" {
+			t.Errorf("Expected forbidden error, got '%s'", body["error"])
+		}
+	})
+}
+
+func TestRegionHandler_Create_NonContainingParentRejected(t *testing.T) {
+	suite := setupRegionTestSuite(t)
+
+	// Create admin user
+	adminUser, _ := suite.createTestUser("containmentadmin", models.TierPostcard, false)
+	ctx := context.Background()
+	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET postcard_verified = TRUE, vouch_verified = TRUE WHERE id = ?", adminUser.ID)
+
+	// Create a state region
+	stateGeoJSON := `{"type":"Polygon","coordinates":[[[-123.0,37.0],[-121.0,37.0],[-121.0,39.0],[-123.0,39.0],[-123.0,37.0]]]}`
+	state := suite.createTestRegionWithGeometry("Containment State", models.RegionTypeState, nil, stateGeoJSON)
+	_ = suite.regionRepo.AddUserToRegion(ctx, adminUser.ID, state.ID, true)
+
+	// Create a city that is within the state
+	cityGeoJSON := `{"type":"Polygon","coordinates":[[[-122.5,37.5],[-121.5,37.5],[-121.5,38.5],[-122.5,38.5],[-122.5,37.5]]]}`
+	city := suite.createTestRegionWithGeometry("Containment City", models.RegionTypeCity, &state.ID, cityGeoJSON)
+	_ = suite.regionRepo.AddUserToRegion(ctx, adminUser.ID, city.ID, true)
+
+	defer suite.cleanup([]string{adminUser.ID}, []string{state.ID, city.ID})
+
+	t.Run("cannot create region outside parent bounds", func(t *testing.T) {
+		// Try to create a neighborhood inside the city but request a geometry outside the city
+		// The geometry is outside the city (Los Angeles instead of SF Bay Area)
+		reqBody := map[string]interface{}{
+			"name":             "Outside City Neighborhood",
+			"type":             models.RegionTypeNeighborhood,
+			"parent_region_id": city.ID,
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-118.5, 34.0}, {-118.3, 34.0}, {-118.3, 34.2}, {-118.5, 34.2}, {-118.5, 34.0}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           adminUser.ID,
+			Email:            adminUser.Email,
+			Username:         adminUser.Username,
+			VerificationTier: adminUser.VerificationTier,
+			PostcardVerified: true,
+			VouchVerified:    true,
+			IsSuperuser:      false,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("Expected status 400, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var body map[string]interface{}
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+		if body["error"] != "containment_error" {
+			t.Errorf("Expected containment_error, got '%s'", body["error"])
+		}
+	})
 }
 
 func TestRegionHandler_Create_CreatorAddedAsAdmin(t *testing.T) {

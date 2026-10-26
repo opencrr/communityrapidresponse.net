@@ -331,6 +331,31 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// For non-superusers: validate parent authority and geometric containment
+	if !isSuperuser {
+		// Check if user is admin of the parent
+		isParentAdmin, err := h.regionRepo.IsUserAdmin(r.Context(), claims.UserID, *parentRegionID)
+		if err != nil {
+			writeServerError(w, r, err, "Failed to validate parent authority", "region", "parent_auth_check")
+			return
+		}
+		if !isParentAdmin {
+			writeError(w, http.StatusForbidden, "forbidden", "You must be an admin of the parent region to create a sub-region")
+			return
+		}
+
+		// Check if new geometry is contained by parent (or parent's ancestor with geometry)
+		contained, err := h.regionRepo.IsGeometryContainedByParent(r.Context(), *parentRegionID, string(geoJSON))
+		if err != nil {
+			writeServerError(w, r, err, "Failed to validate geometric containment", "region", "geometry_containment_check")
+			return
+		}
+		if !contained {
+			writeError(w, http.StatusBadRequest, "containment_error", "New region must be contained within the parent region")
+			return
+		}
+	}
+
 	// Create region
 	region := &models.GeographicRegion{
 		Name:           req.Name,
@@ -781,12 +806,13 @@ func calculateGeometryCentroid(geom *models.GeoJSONGeometry) [2]float64 {
 }
 
 // validateTypeParentHierarchy validates the region type and parent combination
-// New hierarchy: State -> County -> City -> Neighborhood -> CityBlock
+// Hierarchy: State -> County -> City -> Locality -> Neighborhood -> CityBlock
 // Rules:
 // - State cannot have a parent
 // - County must have a State parent
 // - City must have a County parent
-// - Neighborhood must have a City parent
+// - Locality must have a City parent
+// - Neighborhood must have a City or Locality parent
 // - City Block must have a Neighborhood parent
 func (h *RegionHandler) validateTypeParentHierarchy(r *http.Request, regionType models.RegionType, parentID *string) error {
 	switch regionType {
@@ -822,17 +848,30 @@ func (h *RegionHandler) validateTypeParentHierarchy(r *http.Request, regionType 
 			return errors.New("city regions must have a county parent")
 		}
 
-	case models.RegionTypeNeighborhood:
-		// Neighborhood must have a City parent
+	case models.RegionTypeLocality:
+		// Locality must have a City parent
 		if parentID == nil || *parentID == "" {
-			return errors.New("neighborhood regions must have a city parent")
+			return errors.New("locality regions must have a city parent")
 		}
 		parent, err := h.regionRepo.GetByID(r.Context(), *parentID)
 		if err != nil {
 			return errors.New("parent region not found")
 		}
 		if parent.RegionType != models.RegionTypeCity {
-			return errors.New("neighborhood regions must have a city parent")
+			return errors.New("locality regions must have a city parent")
+		}
+
+	case models.RegionTypeNeighborhood:
+		// Neighborhood must have a City or Locality parent
+		if parentID == nil || *parentID == "" {
+			return errors.New("neighborhood regions must have a city or locality parent")
+		}
+		parent, err := h.regionRepo.GetByID(r.Context(), *parentID)
+		if err != nil {
+			return errors.New("parent region not found")
+		}
+		if parent.RegionType != models.RegionTypeCity && parent.RegionType != models.RegionTypeLocality {
+			return errors.New("neighborhood regions must have a city or locality parent")
 		}
 
 	case models.RegionTypeCityBlock:
