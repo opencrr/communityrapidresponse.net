@@ -214,7 +214,18 @@ func (h *SchoolHandler) Join(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if existingGroup != nil {
+		// Joining existing group requires vouch verification (read access) or superuser
+		if !claims.VouchVerified && !claims.IsSuperuser {
+			writeError(w, http.StatusForbidden, "verification_required", "Vouch verification required to join school groups")
+			return
+		}
 		h.joinExistingSchoolGroup(w, r, claims, schoolID, existingGroup)
+		return
+	}
+
+	// Creating new group requires postcard verification or superuser
+	if !claims.PostcardVerified && !claims.IsSuperuser {
+		writeError(w, http.StatusForbidden, "verification_required", "Address verification required to create school groups")
 		return
 	}
 
