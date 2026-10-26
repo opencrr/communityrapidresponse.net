@@ -426,14 +426,14 @@ func TestRegionHandler_Create_TypeHierarchy(t *testing.T) {
 			regionType: models.RegionTypeNeighborhood,
 			parentID:   nil,
 			shouldFail: true,
-			errorMsg:   "neighborhood regions require parent_id of an existing city region",
+			errorMsg:   "neighborhood regions must have a city or locality parent",
 		},
 		{
 			name:       "neighborhood with neighborhood parent should fail",
 			regionType: models.RegionTypeNeighborhood,
 			parentID:   &neighborhood.ID,
 			shouldFail: true,
-			errorMsg:   "neighborhood regions must have a city parent",
+			errorMsg:   "neighborhood regions must have a city or locality parent",
 		},
 		{
 			name:       "city_block without parent should fail",
@@ -855,19 +855,23 @@ func TestRegionHandler_Get_SuperuserCanAccessAny(t *testing.T) {
 func TestRegionHandler_AdminHierarchy(t *testing.T) {
 	suite := setupRegionTestSuite(t)
 
-	// Create admin user
+	// Create admin user (both postcard and vouch verified for non-superuser creation)
 	adminUser, _ := suite.createTestUser("hierarchyadmin", models.TierPostcard, false)
+	ctx := context.Background()
+	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET postcard_verified = TRUE, vouch_verified = TRUE WHERE id = ?", adminUser.ID)
 
 	// Create region hierarchy: state -> county -> city
 	stateRegion := suite.createTestRegion("Hierarchy State", models.RegionTypeState, nil)
 	countyRegion := suite.createTestRegion("Hierarchy County", models.RegionTypeCounty, &stateRegion.ID)
 	cityRegion := suite.createTestRegion("Hierarchy City", models.RegionTypeCity, &countyRegion.ID)
 
+	// Create locality under city
+	localityRegion := suite.createTestRegion("Hierarchy Locality", models.RegionTypeLocality, &cityRegion.ID)
+
 	// Make user admin of city only
-	ctx := context.Background()
 	_ = suite.regionRepo.AddUserToRegion(ctx, adminUser.ID, cityRegion.ID, true)
 
-	defer suite.cleanup([]string{adminUser.ID}, []string{cityRegion.ID, countyRegion.ID, stateRegion.ID})
+	defer suite.cleanup([]string{adminUser.ID}, []string{localityRegion.ID, cityRegion.ID, countyRegion.ID, stateRegion.ID})
 
 	t.Run("admin of child can update parent region", func(t *testing.T) {
 		req := httptest.NewRequest("PUT", "/regions/"+countyRegion.ID, bytes.NewReader([]byte(`{"name":"Updated County Name"}`)))
@@ -918,6 +922,104 @@ func TestRegionHandler_AdminHierarchy(t *testing.T) {
 
 		if rec.Code != http.StatusOK {
 			t.Errorf("Expected status 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("non-superuser can create locality under city with geometry", func(t *testing.T) {
+		// Create a large city region with geometry for admin region validation
+		cityGeoJSON := `{"type":"Polygon","coordinates":[[[-123.0,37.0],[-121.0,37.0],[-121.0,39.0],[-123.0,39.0],[-123.0,37.0]]]}`
+		adminCityRegion := suite.createTestRegionWithGeometry("Admin City", models.RegionTypeCity, &countyRegion.ID, cityGeoJSON)
+		_ = suite.regionRepo.AddUserToRegion(ctx, adminUser.ID, adminCityRegion.ID, true)
+
+		reqBody := map[string]interface{}{
+			"name":             "Test Locality",
+			"type":             models.RegionTypeLocality,
+			"parent_region_id": adminCityRegion.ID,
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-122.5, 37.5}, {-122.3, 37.5}, {-122.3, 37.7}, {-122.5, 37.7}, {-122.5, 37.5}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           adminUser.ID,
+			Email:            adminUser.Email,
+			Username:         adminUser.Username,
+			VerificationTier: adminUser.VerificationTier,
+			PostcardVerified: true,
+			VouchVerified:    true,
+			IsSuperuser:      false,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Errorf("Expected status 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		// Cleanup created region
+		var body map[string]string
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+		if body["region_id"] != "" {
+			suite.cleanup([]string{}, []string{body["region_id"], adminCityRegion.ID})
+		} else {
+			suite.cleanup([]string{}, []string{adminCityRegion.ID})
+		}
+	})
+
+	t.Run("non-superuser can create neighborhood under locality with geometry", func(t *testing.T) {
+		// Create a locality region with geometry
+		localityGeoJSON := `{"type":"Polygon","coordinates":[[[-123.0,37.0],[-121.0,37.0],[-121.0,39.0],[-123.0,39.0],[-123.0,37.0]]]}`
+		adminLocalityRegion := suite.createTestRegionWithGeometry("Admin Locality", models.RegionTypeLocality, &cityRegion.ID, localityGeoJSON)
+		_ = suite.regionRepo.AddUserToRegion(ctx, adminUser.ID, adminLocalityRegion.ID, true)
+
+		reqBody := map[string]interface{}{
+			"name":             "Test Neighborhood",
+			"type":             models.RegionTypeNeighborhood,
+			"parent_region_id": adminLocalityRegion.ID,
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-122.5, 37.5}, {-122.3, 37.5}, {-122.3, 37.7}, {-122.5, 37.7}, {-122.5, 37.5}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           adminUser.ID,
+			Email:            adminUser.Email,
+			Username:         adminUser.Username,
+			VerificationTier: adminUser.VerificationTier,
+			PostcardVerified: true,
+			VouchVerified:    true,
+			IsSuperuser:      false,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Errorf("Expected status 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		// Cleanup created region
+		var body map[string]string
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+		if body["region_id"] != "" {
+			suite.cleanup([]string{}, []string{body["region_id"], adminLocalityRegion.ID})
+		} else {
+			suite.cleanup([]string{}, []string{adminLocalityRegion.ID})
 		}
 	})
 }
@@ -2224,7 +2326,7 @@ func TestRegionHandler_Create_ForeignParentRejected(t *testing.T) {
 	defer suite.cleanup([]string{adminUser.ID}, []string{state1.ID, state2.ID, city1.ID, city2.ID})
 
 	t.Run("cannot create sub-region under foreign parent", func(t *testing.T) {
-		// Try to create a neighborhood under a city that belongs to a state the user doesn't admin
+		// Create geometry inside city1 (where user is admin) but specify city2 (foreign) as parent
 		// This is the security issue: user tries to claim admin of city2 by creating a sub-region under it
 		reqBody := map[string]interface{}{
 			"name":             "Malicious Neighborhood",
@@ -2232,7 +2334,7 @@ func TestRegionHandler_Create_ForeignParentRejected(t *testing.T) {
 			"parent_region_id": city2.ID,
 			"geometry": map[string]interface{}{
 				"type":        "Polygon",
-				"coordinates": [][][]float64{{{-118.3, 35.7}, {-118.2, 35.7}, {-118.2, 35.8}, {-118.3, 35.8}, {-118.3, 35.7}}},
+				"coordinates": [][][]float64{{{-122.3, 37.7}, {-122.2, 37.7}, {-122.2, 37.8}, {-122.3, 37.8}, {-122.3, 37.7}}},
 			},
 		}
 
@@ -2288,15 +2390,15 @@ func TestRegionHandler_Create_NonContainingParentRejected(t *testing.T) {
 	defer suite.cleanup([]string{adminUser.ID}, []string{state.ID, city.ID})
 
 	t.Run("cannot create region outside parent bounds", func(t *testing.T) {
-		// Try to create a neighborhood inside the city but request a geometry outside the city
-		// The geometry is outside the city (Los Angeles instead of SF Bay Area)
+		// Create geometry inside the state (user's admin region) but outside the city parent
+		// The geometry is at -121.2 which is east of the city (-122.5 to -121.5) but within the state (-123 to -121)
 		reqBody := map[string]interface{}{
 			"name":             "Outside City Neighborhood",
 			"type":             models.RegionTypeNeighborhood,
 			"parent_region_id": city.ID,
 			"geometry": map[string]interface{}{
 				"type":        "Polygon",
-				"coordinates": [][][]float64{{{-118.5, 34.0}, {-118.3, 34.0}, {-118.3, 34.2}, {-118.5, 34.2}, {-118.5, 34.0}}},
+				"coordinates": [][][]float64{{{-121.2, 37.7}, {-121.1, 37.7}, {-121.1, 37.8}, {-121.2, 37.8}, {-121.2, 37.7}}},
 			},
 		}
 

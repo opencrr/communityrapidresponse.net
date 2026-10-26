@@ -314,6 +314,7 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	// Auto-create parent regions if needed (for county and city types)
 	parentRegionID := req.ParentRegionID
+	parentIsAutoCreated := false
 	if parentRegionID == nil || *parentRegionID == "" {
 		autoParentID, err := h.autoCreateParentRegions(r.Context(), req, claims.UserID)
 		if err != nil {
@@ -323,6 +324,13 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		parentRegionID = autoParentID
+		parentIsAutoCreated = true
+	}
+
+	// For non-superusers with explicit parent: reject parentless state requests
+	if !isSuperuser && req.Type == models.RegionTypeState && parentRegionID == nil {
+		writeError(w, http.StatusBadRequest, "validation_error", "state regions cannot have a parent region")
+		return
 	}
 
 	// Validate type/parent hierarchy
@@ -332,8 +340,9 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// For non-superusers: validate parent authority and geometric containment
-	if !isSuperuser {
-		// Check if user is admin of the parent
+	// Skip parent authority check for auto-created parents (they're validated via IsContainedInAdminRegion)
+	if !isSuperuser && !parentIsAutoCreated {
+		// Check if user is admin of the explicit parent
 		isParentAdmin, err := h.regionRepo.IsUserAdmin(r.Context(), claims.UserID, *parentRegionID)
 		if err != nil {
 			writeServerError(w, r, err, "Failed to validate parent authority", "region", "parent_auth_check")
