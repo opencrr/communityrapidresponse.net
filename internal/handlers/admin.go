@@ -635,9 +635,9 @@ func (h *AdminHandler) exportAuditLogsCSV(w http.ResponseWriter, logs []models.A
 	// Write rows
 	for _, logEntry := range logs {
 		row := []string{
-			logEntry.ID,
+			neutralizeCSVCell(logEntry.ID),
 			neutralizeCSVCell(stringOrEmpty(logEntry.UserID)),
-			logEntry.Action,
+			neutralizeCSVCell(logEntry.Action),
 			neutralizeCSVCell(stringOrEmpty(logEntry.ResourceType)),
 			neutralizeCSVCell(stringOrEmpty(logEntry.ResourceID)),
 			neutralizeCSVCell(string(logEntry.Details)),

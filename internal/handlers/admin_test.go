@@ -3,12 +3,15 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
 	"github.com/opencrr/communityrapidresponse.net/internal/mocks"
@@ -1245,11 +1248,16 @@ func TestAdminHandler_ExportAuditLogs(t *testing.T) {
 	t.Run("CSV neutralizes formula injection in User-Agent", func(t *testing.T) {
 		// Create an audit log with a formula-like User-Agent by directly inserting into the database
 		formulaUA := "=HYPERLINK(\"https://evil.com\",\"click\")"
+		testID := uuid.New().String()
 		detailsJSON, _ := json.Marshal(map[string]interface{}{"query": "test"})
-		_, _ = suite.db.ExecContext(context.Background(),
+		_, err := suite.db.ExecContext(context.Background(),
 			"INSERT INTO audit_log (id, user_id, action, resource_type, resource_id, details, ip_address, user_agent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			"test-id-formula", &superuser.ID, models.AuditActionSuperuserUserSearch, nil, nil, detailsJSON, "192.168.1.1", &formulaUA, "2024-01-01 00:00:00",
+			testID, &superuser.ID, models.AuditActionSuperuserUserSearch, nil, nil, detailsJSON, "192.168.1.1", &formulaUA, time.Now(),
 		)
+		if err != nil {
+			t.Fatalf("Failed to insert test audit row: %v", err)
+		}
+		defer suite.db.ExecContext(context.Background(), "DELETE FROM audit_log WHERE id = ?", testID)
 
 		req := httptest.NewRequest("GET", "/api/v1/admin/audit-logs/export?format=csv", nil)
 		claims := &middleware.Claims{
@@ -1268,15 +1276,31 @@ func TestAdminHandler_ExportAuditLogs(t *testing.T) {
 		}
 
 		csvBody := rec.Body.String()
-		lines := strings.Split(strings.TrimSpace(csvBody), "\n")
-		if len(lines) < 2 {
+		reader := csv.NewReader(strings.NewReader(csvBody))
+		records, err := reader.ReadAll()
+		if err != nil {
+			t.Fatalf("Failed to parse CSV: %v", err)
+		}
+		if len(records) < 2 {
 			t.Fatal("Expected CSV with header and at least one data row")
 		}
 
-		// Check that the User-Agent cell is neutralized (starts with ')
-		lastLine := lines[len(lines)-1]
-		if !strings.Contains(lastLine, "'=HYPERLINK") {
-			t.Errorf("Expected User-Agent to start with single quote, got: %s", lastLine)
+		// Find the injected row by ID (column 0) and assert User-Agent column (index 7) is neutralized
+		var foundRow []string
+		for _, record := range records[1:] { // Skip header
+			if len(record) > 0 && record[0] == testID {
+				foundRow = record
+				break
+			}
+		}
+		if len(foundRow) == 0 {
+			t.Fatalf("Could not find injected audit row with ID %s in CSV", testID)
+		}
+		if len(foundRow) < 8 {
+			t.Fatalf("CSV row has fewer than 8 columns, got %d", len(foundRow))
+		}
+		if !strings.HasPrefix(foundRow[7], "'") {
+			t.Errorf("Expected User-Agent column to start with single quote, got: %s", foundRow[7])
 		}
 	})
 
