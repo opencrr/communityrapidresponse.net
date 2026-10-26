@@ -1712,9 +1712,14 @@ func TestConnectionHandler_RespondToProposal_FormationBlockedAtFinalize(t *testi
 		t.Fatalf("ProposeConnection failed: %v", err)
 	}
 
-	// Block B → A after proposal but before response
-	if err := s.groupRepo.BlockGroup(ctx, groupB.ID, groupA.ID); err != nil {
-		t.Fatalf("BlockGroup failed: %v", err)
+	// Insert block B → A directly (without using BlockGroup to avoid declining the proposal)
+	blockID := uuid.New().String()
+	_, blockErr := s.db.ExecContext(ctx,
+		`INSERT INTO group_blocks (id, blocker_group_id, blocked_group_id) VALUES (?, ?, ?)`,
+		blockID, groupB.ID, groupA.ID,
+	)
+	if blockErr != nil {
+		t.Fatalf("Failed to insert block: %v", blockErr)
 	}
 
 	// B accepts the proposal — should fail with 409 group_blocked

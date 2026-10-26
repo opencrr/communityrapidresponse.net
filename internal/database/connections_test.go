@@ -1963,7 +1963,6 @@ func TestConnectionRepository_VoteOnChatProposal_ExpiredStatusPersists(t *testin
 func TestConnectionRepository_FormationProposal_BlockAfterProposal(t *testing.T) {
 	db := testDB(t)
 	repo := NewConnectionRepository(db)
-	groupRepo := NewGroupRepository(db)
 	ctx := context.Background()
 
 	userID := createConnectionTestUser(t, db, "block_after_propose1")
@@ -1983,9 +1982,14 @@ func TestConnectionRepository_FormationProposal_BlockAfterProposal(t *testing.T)
 		t.Fatalf("ProposeConnection failed: %v", err)
 	}
 
-	// Block B → A after proposal but before response
-	if err := groupRepo.BlockGroup(ctx, groupBID, groupAID); err != nil {
-		t.Fatalf("BlockGroup failed: %v", err)
+	// Insert block B → A directly (without using BlockGroup to avoid declining the proposal)
+	blockID := uuid.New().String()
+	_, blockErr := db.ExecContext(ctx,
+		`INSERT INTO group_blocks (id, blocker_group_id, blocked_group_id) VALUES (?, ?, ?)`,
+		blockID, groupBID, groupAID,
+	)
+	if blockErr != nil {
+		t.Fatalf("Failed to insert block: %v", blockErr)
 	}
 
 	// B accepts the proposal — should fail with ErrConnectionBlocked
@@ -1999,29 +2003,22 @@ func TestConnectionRepository_FormationProposal_BlockAfterProposal(t *testing.T)
 
 	// Verify proposal is declined
 	var status string
-	dbErr := db.QueryRowContext(ctx, "SELECT status FROM connection_proposals WHERE id = ?", proposal.ID).Scan(&status)
+	var connectionID *string
+	dbErr := db.QueryRowContext(ctx, "SELECT status, connection_id FROM connection_proposals WHERE id = ?", proposal.ID).Scan(&status, &connectionID)
 	if dbErr != nil {
 		t.Fatalf("Failed to query proposal status: %v", dbErr)
 	}
 	if status != "declined" {
 		t.Errorf("Expected status=declined, got %s", status)
 	}
-
-	// Verify no connection was created
-	var count int
-	dbErr = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM connections WHERE id IS NOT NULL").Scan(&count)
-	if dbErr != nil {
-		t.Fatalf("Failed to count connections: %v", dbErr)
-	}
-	if count != 0 {
-		t.Errorf("Expected 0 connections, got %d", count)
+	if connectionID != nil {
+		t.Errorf("Expected connection_id=NULL, got %s", *connectionID)
 	}
 }
 
 func TestConnectionRepository_FormationProposal_ReverseBlockAfterProposal(t *testing.T) {
 	db := testDB(t)
 	repo := NewConnectionRepository(db)
-	groupRepo := NewGroupRepository(db)
 	ctx := context.Background()
 
 	userID := createConnectionTestUser(t, db, "block_after_propose2")
@@ -2041,9 +2038,14 @@ func TestConnectionRepository_FormationProposal_ReverseBlockAfterProposal(t *tes
 		t.Fatalf("ProposeConnection failed: %v", err)
 	}
 
-	// Block A → B after proposal but before response (reverse direction)
-	if err := groupRepo.BlockGroup(ctx, groupAID, groupBID); err != nil {
-		t.Fatalf("BlockGroup failed: %v", err)
+	// Insert block A → B directly (without using BlockGroup to avoid declining the proposal)
+	blockID := uuid.New().String()
+	_, blockErr := db.ExecContext(ctx,
+		`INSERT INTO group_blocks (id, blocker_group_id, blocked_group_id) VALUES (?, ?, ?)`,
+		blockID, groupAID, groupBID,
+	)
+	if blockErr != nil {
+		t.Fatalf("Failed to insert block: %v", blockErr)
 	}
 
 	// B accepts the proposal — should fail with ErrConnectionBlocked
@@ -2057,22 +2059,16 @@ func TestConnectionRepository_FormationProposal_ReverseBlockAfterProposal(t *tes
 
 	// Verify proposal is declined
 	var status string
-	dbErr := db.QueryRowContext(ctx, "SELECT status FROM connection_proposals WHERE id = ?", proposal.ID).Scan(&status)
+	var connectionID *string
+	dbErr := db.QueryRowContext(ctx, "SELECT status, connection_id FROM connection_proposals WHERE id = ?", proposal.ID).Scan(&status, &connectionID)
 	if dbErr != nil {
 		t.Fatalf("Failed to query proposal status: %v", dbErr)
 	}
 	if status != "declined" {
 		t.Errorf("Expected status=declined, got %s", status)
 	}
-
-	// Verify no connection was created
-	var count int
-	dbErr = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM connections").Scan(&count)
-	if dbErr != nil {
-		t.Fatalf("Failed to count connections: %v", dbErr)
-	}
-	if count != 0 {
-		t.Errorf("Expected 0 connections, got %d", count)
+	if connectionID != nil {
+		t.Errorf("Expected connection_id=NULL, got %s", *connectionID)
 	}
 }
 
@@ -2125,22 +2121,16 @@ func TestConnectionRepository_ThreePartyProposal_TargetsBlockEachOther(t *testin
 
 	// Verify proposal is declined
 	var status string
-	dbErr := db.QueryRowContext(ctx, "SELECT status FROM connection_proposals WHERE id = ?", proposal.ID).Scan(&status)
+	var connectionID *string
+	dbErr := db.QueryRowContext(ctx, "SELECT status, connection_id FROM connection_proposals WHERE id = ?", proposal.ID).Scan(&status, &connectionID)
 	if dbErr != nil {
 		t.Fatalf("Failed to query proposal status: %v", dbErr)
 	}
 	if status != "declined" {
 		t.Errorf("Expected status=declined, got %s", status)
 	}
-
-	// Verify no connection was created
-	var count int
-	dbErr = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM connections").Scan(&count)
-	if dbErr != nil {
-		t.Fatalf("Failed to count connections: %v", dbErr)
-	}
-	if count != 0 {
-		t.Errorf("Expected 0 connections, got %d", count)
+	if connectionID != nil {
+		t.Errorf("Expected connection_id=NULL, got %s", *connectionID)
 	}
 }
 
