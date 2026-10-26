@@ -314,6 +314,7 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	// Auto-create parent regions if needed (for county and city types)
 	parentRegionID := req.ParentRegionID
+	parentAuthorityVerified := false
 	if parentRegionID == nil || *parentRegionID == "" {
 		autoParentID, err := h.autoCreateParentRegions(r.Context(), req, claims.UserID, isSuperuser, string(geoJSON))
 		if err != nil {
@@ -328,6 +329,7 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		parentRegionID = autoParentID
+		parentAuthorityVerified = true
 	}
 
 	// For non-superusers creating state regions: reject if no parent
@@ -345,7 +347,15 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// For non-superusers: validate parent authority (403), then geometric containment (400).
 	// Every parent is checked, including ones resolved or created by the auto-create path.
 	if !isSuperuser && parentRegionID != nil {
-		if err := h.checkParentAuthorityAndContainment(r.Context(), claims.UserID, *parentRegionID, string(geoJSON)); err != nil {
+		// Auto-resolved parents had authority verified (over the pre-existing region, or the state a
+		// new county sits under) while resolving, so only containment remains for them.
+		var err error
+		if parentAuthorityVerified {
+			err = h.checkParentContainment(r.Context(), *parentRegionID, string(geoJSON))
+		} else {
+			err = h.checkParentAuthorityAndContainment(r.Context(), claims.UserID, *parentRegionID, string(geoJSON))
+		}
+		if err != nil {
 			h.writeParentCheckError(w, r, err)
 			return
 		}
@@ -733,6 +743,11 @@ func (h *RegionHandler) checkParentAuthorityAndContainment(ctx context.Context, 
 	if !isAdmin {
 		return &parentCheckError{kind: parentCheckForbidden, msg: "You must be an admin of the parent region to create a sub-region"}
 	}
+	return h.checkParentContainment(ctx, parentID, geoJSON)
+}
+
+// checkParentContainment verifies the parent, or its nearest geometry-bearing ancestor, contains geoJSON.
+func (h *RegionHandler) checkParentContainment(ctx context.Context, parentID, geoJSON string) error {
 	contained, err := h.regionRepo.IsGeometryContainedByParent(ctx, parentID, geoJSON)
 	if err != nil {
 		return fmt.Errorf("validate geometric containment: %w", err)
