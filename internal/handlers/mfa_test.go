@@ -416,12 +416,12 @@ func setupMFAEnabledUser(t *testing.T, suffix string) (*database.DB, *database.U
 func TestMFAHandler_BruteForceProtection(t *testing.T) {
 	_, userRepo, jwtAuth, handler, user := setupMFAEnabledUser(t, "brute")
 
-	// Reset MFA attempts before test
-	_ = userRepo.ResetFailedMFAAttempts(context.Background(), user.ID)
+	// Reset MFA lockout before test
+	_ = userRepo.ClearMFALockout(context.Background(), user.ID)
 
 	t.Run("failed TOTP attempts return remaining_attempts", func(t *testing.T) {
 		// Reset for clean state
-		_ = userRepo.ResetFailedMFAAttempts(context.Background(), user.ID)
+		_ = userRepo.ClearMFALockout(context.Background(), user.ID)
 
 		pendingToken, _ := jwtAuth.GenerateTokenWithType(user, middleware.TokenTypePendingMFA)
 
@@ -452,7 +452,7 @@ func TestMFAHandler_BruteForceProtection(t *testing.T) {
 
 	t.Run("5 failed attempts locks out with 429", func(t *testing.T) {
 		// Reset and exhaust attempts
-		_ = userRepo.ResetFailedMFAAttempts(context.Background(), user.ID)
+		_ = userRepo.ClearMFALockout(context.Background(), user.ID)
 
 		for i := 0; i < 5; i++ {
 			pendingToken, _ := jwtAuth.GenerateTokenWithType(user, middleware.TokenTypePendingMFA)
@@ -489,7 +489,7 @@ func TestMFAHandler_BruteForceProtection(t *testing.T) {
 
 	t.Run("already locked user gets 429 before validation", func(t *testing.T) {
 		// Set counter to threshold via DB
-		_ = userRepo.ResetFailedMFAAttempts(context.Background(), user.ID)
+		_ = userRepo.ClearMFALockout(context.Background(), user.ID)
 		for i := 0; i < 5; i++ {
 			_, _ = userRepo.IncrementFailedMFAAttempts(context.Background(), user.ID)
 		}
@@ -517,7 +517,7 @@ func TestMFAHandler_BruteForceProtection(t *testing.T) {
 	})
 
 	t.Run("failed backup code counts toward lockout", func(t *testing.T) {
-		_ = userRepo.ResetFailedMFAAttempts(context.Background(), user.ID)
+		_ = userRepo.ClearMFALockout(context.Background(), user.ID)
 
 		pendingToken, _ := jwtAuth.GenerateTokenWithType(user, middleware.TokenTypePendingMFA)
 		body := map[string]string{"backup_code": "INVALID-CODE"}
@@ -543,7 +543,7 @@ func TestMFAHandler_BruteForceProtection(t *testing.T) {
 
 	t.Run("successful verification resets counter", func(t *testing.T) {
 		// Set some failed attempts
-		_ = userRepo.ResetFailedMFAAttempts(context.Background(), user.ID)
+		_ = userRepo.ClearMFALockout(context.Background(), user.ID)
 		for i := 0; i < 3; i++ {
 			_, _ = userRepo.IncrementFailedMFAAttempts(context.Background(), user.ID)
 		}
@@ -579,7 +579,7 @@ func TestMFAHandler_BruteForceProtection(t *testing.T) {
 	})
 
 	t.Run("remaining attempts decrease with each failure", func(t *testing.T) {
-		_ = userRepo.ResetFailedMFAAttempts(context.Background(), user.ID)
+		_ = userRepo.ClearMFALockout(context.Background(), user.ID)
 
 		expectedRemaining := []int{4, 3, 2, 1}
 		for i, expected := range expectedRemaining {
@@ -605,7 +605,7 @@ func TestMFAHandler_BruteForceProtection(t *testing.T) {
 	})
 
 	t.Run("reaching threshold sets locked_until and Verify refuses while locked", func(t *testing.T) {
-		_ = userRepo.ResetFailedMFAAttempts(context.Background(), user.ID)
+		_ = userRepo.ClearMFALockout(context.Background(), user.ID)
 
 		// Make 5 failed attempts to trigger lockout
 		for i := 0; i < 5; i++ {

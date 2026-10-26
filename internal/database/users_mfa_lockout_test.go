@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
@@ -366,4 +367,125 @@ func TestUserRepository_MFAAndLoginLockoutIndependent(t *testing.T) {
 	if retrieved.FailedMFAAttempts != 0 {
 		t.Errorf("ResetFailedLoginAttempts should not affect MFA counter, got %d", retrieved.FailedMFAAttempts)
 	}
+}
+
+func TestUserRepository_SetMFALockout(t *testing.T) {
+	db := testDB(t)
+	repo := NewUserRepository(db)
+	ctx := context.Background()
+
+	_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE email = 'mfa_set_lockout@example.com'")
+
+	user := &models.User{
+		Username:     "mfa_set_lockout",
+		Email:        "mfa_set_lockout@example.com",
+		PasswordHash: "hash",
+	}
+	if err := repo.Create(ctx, user); err != nil {
+		t.Fatalf("Failed to create user: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
+	})
+
+	t.Run("atomically sets locked_until and resets counter", func(t *testing.T) {
+		// Set some failed attempts first
+		for i := 0; i < 3; i++ {
+			_, _ = repo.IncrementFailedMFAAttempts(ctx, user.ID)
+		}
+
+		before, _ := repo.GetByID(ctx, user.ID)
+		if before.FailedMFAAttempts != 3 {
+			t.Fatalf("Pre-condition: expected 3 failed attempts, got %d", before.FailedMFAAttempts)
+		}
+
+		// Set lockout
+		lockedUntil := time.Now().Add(15 * time.Minute)
+		if err := repo.SetMFALockout(ctx, user.ID, lockedUntil); err != nil {
+			t.Fatalf("Failed to set MFA lockout: %v", err)
+		}
+
+		// Verify both fields updated
+		retrieved, _ := repo.GetByID(ctx, user.ID)
+		if retrieved.FailedMFAAttempts != 0 {
+			t.Errorf("Expected FailedMFAAttempts=0 after lockout, got %d", retrieved.FailedMFAAttempts)
+		}
+		if retrieved.LockedUntil == nil {
+			t.Error("Expected LockedUntil to be set")
+		} else if !time.Now().Before(*retrieved.LockedUntil) {
+			t.Error("Expected LockedUntil to be in the future")
+		}
+	})
+
+	t.Run("returns error for nonexistent user", func(t *testing.T) {
+		fakeID := "00000000-0000-0000-0000-000000000000"
+		lockedUntil := time.Now().Add(15 * time.Minute)
+		err := repo.SetMFALockout(ctx, fakeID, lockedUntil)
+		if err != ErrUserNotFound {
+			t.Errorf("Expected ErrUserNotFound, got %v", err)
+		}
+	})
+}
+
+func TestUserRepository_ClearMFALockout(t *testing.T) {
+	db := testDB(t)
+	repo := NewUserRepository(db)
+	ctx := context.Background()
+
+	_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE email = 'mfa_clear_lockout@example.com'")
+
+	user := &models.User{
+		Username:     "mfa_clear_lockout",
+		Email:        "mfa_clear_lockout@example.com",
+		PasswordHash: "hash",
+	}
+	if err := repo.Create(ctx, user); err != nil {
+		t.Fatalf("Failed to create user: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
+	})
+
+	t.Run("clears both locked_until and counter", func(t *testing.T) {
+		// Set lockout
+		lockedUntil := time.Now().Add(15 * time.Minute)
+		if err := repo.SetMFALockout(ctx, user.ID, lockedUntil); err != nil {
+			t.Fatalf("Failed to set lockout: %v", err)
+		}
+
+		// Verify it's locked
+		before, _ := repo.GetByID(ctx, user.ID)
+		if before.LockedUntil == nil {
+			t.Fatal("Pre-condition: expected LockedUntil to be set")
+		}
+
+		// Clear lockout
+		if err := repo.ClearMFALockout(ctx, user.ID); err != nil {
+			t.Fatalf("Failed to clear lockout: %v", err)
+		}
+
+		// Verify both cleared
+		retrieved, _ := repo.GetByID(ctx, user.ID)
+		if retrieved.FailedMFAAttempts != 0 {
+			t.Errorf("Expected FailedMFAAttempts=0 after clear, got %d", retrieved.FailedMFAAttempts)
+		}
+		if retrieved.LockedUntil != nil {
+			t.Errorf("Expected LockedUntil=nil after clear, got %v", retrieved.LockedUntil)
+		}
+	})
+
+	t.Run("is idempotent on non-locked user", func(t *testing.T) {
+		// Clear without prior lockout
+		if err := repo.ClearMFALockout(ctx, user.ID); err != nil {
+			t.Fatalf("Failed to clear non-locked user: %v", err)
+		}
+
+		retrieved, _ := repo.GetByID(ctx, user.ID)
+		if retrieved.FailedMFAAttempts != 0 {
+			t.Errorf("Expected FailedMFAAttempts=0, got %d", retrieved.FailedMFAAttempts)
+		}
+		if retrieved.LockedUntil != nil {
+			t.Errorf("Expected LockedUntil=nil, got %v", retrieved.LockedUntil)
+		}
+	})
 }

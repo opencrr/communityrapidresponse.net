@@ -272,7 +272,7 @@ func (h *MFAHandler) handleMFAFailure(w http.ResponseWriter, r *http.Request, us
 		// Fail closed: treat DB errors as lockout to prevent bypass
 		writeJSON(w, http.StatusTooManyRequests, map[string]interface{}{
 			"error":              "mfa_locked",
-			"message":            "Too many failed MFA attempts. Please log in again to retry.",
+			"message":            "Too many failed MFA attempts. Try again later.",
 			"remaining_attempts": 0,
 		})
 		return
@@ -285,13 +285,17 @@ func (h *MFAHandler) handleMFAFailure(w http.ResponseWriter, r *http.Request, us
 	}
 
 	if failedCount >= mfaLockoutThreshold {
-		// Lock the account for 15 minutes and reset the failed attempts counter
+		// Lock the account for 15 minutes and reset the failed attempts counter atomically
 		lockedUntil := time.Now().Add(15 * time.Minute)
-		if lockErr := h.userRepo.LockAccount(r.Context(), userID, lockedUntil); lockErr != nil {
+		if lockErr := h.userRepo.SetMFALockout(r.Context(), userID, lockedUntil); lockErr != nil {
 			slog.WarnContext(r.Context(), "failed to lock account", "user_id", userID, "error", lockErr)
-		}
-		if resetErr := h.userRepo.ResetFailedMFAAttempts(r.Context(), userID); resetErr != nil {
-			slog.WarnContext(r.Context(), "failed to reset MFA attempts", "user_id", userID, "error", resetErr)
+			// Fail closed: treat lock failure as a 429 to prevent bypass
+			writeJSON(w, http.StatusTooManyRequests, map[string]interface{}{
+				"error":              "mfa_locked",
+				"message":            "Too many failed MFA attempts. Please try again later.",
+				"remaining_attempts": 0,
+			})
+			return
 		}
 
 		if h.auditRepo != nil {
