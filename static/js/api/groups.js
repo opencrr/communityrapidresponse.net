@@ -55,6 +55,7 @@ export async function browseTopicBoard(params) { return get('/topic-board', para
 export async function blockGroup(groupId, data) { return post(`/groups/${groupId}/blocks`, data); }
 export async function unblockGroup(groupId, blockedGroupId) { return del(`/groups/${groupId}/blocks/${blockedGroupId}`); }
 export async function listBlockedGroups(groupId) { return get(`/groups/${groupId}/blocks`); }
+export async function blockMember(groupId, userId, reason) { return post(`/groups/${groupId}/blocked-users`, { user_id: userId, reason }); }
 
 export default {
     createGroup,
@@ -88,4 +89,5 @@ export default {
     blockGroup,
     unblockGroup,
     listBlockedGroups,
+    blockMember,
 };

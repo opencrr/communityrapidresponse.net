@@ -17,8 +17,10 @@ import {
     blockGroup,
     listBlockedGroups,
     unblockGroup,
+    listGroupMembers,
+    blockMember,
 } from '../api/groups.js';
-import { isSuperuser } from '../utils/store.js';
+import { isSuperuser, getUser } from '../utils/store.js';
 import { navigate } from '../app.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
@@ -98,6 +100,7 @@ function renderManagePage(container, group) {
 
                 <div class="tabs" style="margin-top: var(--space-6);">
                     <button class="tab tab--active" data-tab="settings">Settings</button>
+                    <button class="tab" data-tab="members">Members</button>
                     <button class="tab" data-tab="invite-links">Invite Links</button>
                     <button class="tab" data-tab="invitations">Invitations</button>
                     <button class="tab" data-tab="topic-board">Topic Board</button>
@@ -106,6 +109,7 @@ function renderManagePage(container, group) {
 
                 <div id="tab-content" class="mt-6">
                     <div id="tab-settings" class="manage-tab-content"></div>
+                    <div id="tab-members" class="manage-tab-content" style="display:none"></div>
                     <div id="tab-invite-links" class="manage-tab-content" style="display:none"></div>
                     <div id="tab-invitations" class="manage-tab-content" style="display:none"></div>
                     <div id="tab-topic-board" class="manage-tab-content" style="display:none"></div>
@@ -126,6 +130,7 @@ function renderManagePage(container, group) {
 
     // Load initial tab
     renderSettingsTab(group);
+    loadMembersTab(group.id);
     loadInviteLinksTab(group.id);
     renderInvitationsTab(group.id);
     loadTopicBoardTab(group.id);
@@ -241,6 +246,103 @@ function renderSettingsTab(group) {
             saveBtn.disabled = false;
             saveBtn.textContent = 'Save Changes';
         });
+    }
+}
+
+/**
+ * Load and render the members tab
+ * @param {string} groupId - Group UUID
+ */
+async function loadMembersTab(groupId) {
+    const section = document.getElementById('tab-members');
+    if (!section) return;
+
+    try {
+        const response = await listGroupMembers(groupId);
+        const members = response.members || [];
+        const userIsSuperuser = isSuperuser();
+        const currentUser = getUser();
+        const currentUserId = currentUser?.id;
+
+        section.innerHTML = `
+            <div>
+                <h3 style="font-weight: 600; margin-bottom: var(--space-3);">Group Members</h3>
+                ${members.length === 0
+                    ? '<p style="color: var(--color-gray-500);">No members yet.</p>'
+                    : `<div class="card">
+                        <div class="card__body">
+                            <table style="width: 100%; border-collapse: collapse; text-align: left;">
+                                <thead>
+                                    <tr style="border-bottom: 2px solid var(--color-gray-200);">
+                                        <th style="padding: var(--space-2) var(--space-3);">Username</th>
+                                        <th style="padding: var(--space-2) var(--space-3);">Role</th>
+                                        <th style="padding: var(--space-2) var(--space-3);">Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${members.map(member => {
+                                        const isAdmin = member.is_admin;
+                                        const isCurrentUser = member.user_id === currentUserId;
+                                        const canBlockAdmin = userIsSuperuser;
+                                        const showBlockButton = !isCurrentUser && (canBlockAdmin || !isAdmin);
+                                        return `
+                                        <tr style="border-bottom: 1px solid var(--color-gray-100);">
+                                            <td style="padding: var(--space-2) var(--space-3);">
+                                                ${escapeHtml(member.username)}
+                                                ${member.is_founding_member ? '<span class="badge badge--default" style="margin-left: var(--space-1);">Founder</span>' : ''}
+                                            </td>
+                                            <td style="padding: var(--space-2) var(--space-3);">
+                                                ${isAdmin
+                                                    ? '<span class="badge badge--info">Admin</span>'
+                                                    : member.trust_level === 'trusted'
+                                                        ? '<span class="badge badge--warning">Trusted</span>'
+                                                        : 'Member'}
+                                            </td>
+                                            <td style="padding: var(--space-2) var(--space-3);">
+                                                ${showBlockButton
+                                                    ? `<button class="btn btn--sm btn--danger block-member-btn" data-member-id="${escapeHtml(member.user_id)}" data-member-name="${escapeHtml(member.username)}">Block</button>`
+                                                    : isAdmin && !canBlockAdmin
+                                                        ? '<button class="btn btn--sm btn--secondary" disabled style="opacity: 0.5; cursor: not-allowed;" title="Only superusers can block admins">Block</button>'
+                                                        : '<button class="btn btn--sm btn--secondary" disabled style="opacity: 0.5; cursor: not-allowed;" title="Cannot block yourself">Block</button>'}
+                                            </td>
+                                        </tr>
+                                    `;
+                                    }).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>`}
+            </div>
+        `;
+
+        section.querySelectorAll('.block-member-btn').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const memberId = btn.dataset.memberId;
+                const memberName = btn.dataset.memberName;
+                const confirmed = await modal.confirm({
+                    title: `Block ${memberName}?`,
+                    message: 'This member will be removed from the group and cannot rejoin. This action cannot be undone.',
+                    confirmLabel: 'Block',
+                    confirmType: 'danger'
+                });
+                if (confirmed) {
+                    try {
+                        await blockMember(groupId, memberId, 'Blocked via admin panel');
+                        toast.success(`${memberName} has been blocked`);
+                        await loadMembersTab(groupId);
+                    } catch (error) {
+                        if (error.data?.error === 'cannot_block_admin') {
+                            toast.error('Admins cannot block other admins. Only superusers can block admins.');
+                        } else {
+                            toast.error(error.data?.message || error.message || 'Failed to block member');
+                        }
+                    }
+                }
+            });
+        });
+    } catch (error) {
+        console.error('Failed to load members:', error);
+        section.innerHTML = `<p style="color: var(--color-error);">Failed to load members</p>`;
     }
 }
 
