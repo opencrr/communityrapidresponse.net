@@ -13,17 +13,19 @@ func TestIsGeometryContainedByParent(t *testing.T) {
 	ctx := context.Background()
 
 	// Helper to create a region with optional geometry
-	createRegion := func(name string, regionType models.RegionType, parentID *string, geometry *string) string {
+	createRegion := func(t *testing.T, name string, regionType models.RegionType, parentID *string, geometry *string) string {
 		region := &models.GeographicRegion{
 			Name:           name,
 			RegionType:     regionType,
 			ParentRegionID: parentID,
 		}
-		geoJSON := ""
+		var err error
 		if geometry != nil {
-			geoJSON = *geometry
+			err = repo.Create(ctx, region, *geometry)
+		} else {
+			err = repo.CreateWithOptionalGeometry(ctx, region, "")
 		}
-		if err := repo.Create(ctx, region, geoJSON); err != nil {
+		if err != nil {
 			t.Fatalf("failed to create region: %v", err)
 		}
 		return region.ID
@@ -32,7 +34,7 @@ func TestIsGeometryContainedByParent(t *testing.T) {
 	t.Run("parent with geometry containing new geometry returns true", func(t *testing.T) {
 		// Create parent region with large geometry
 		parentGeo := `{"type":"Polygon","coordinates":[[[-123.0,37.0],[-121.0,37.0],[-121.0,39.0],[-123.0,39.0],[-123.0,37.0]]]}`
-		parentID := createRegion("Test Parent", models.RegionTypeState, nil, &parentGeo)
+		parentID := createRegion(t, "Test Parent", models.RegionTypeState, nil, &parentGeo)
 		defer cleanupRegion(t, db, parentID)
 
 		// New geometry fully contained within parent
@@ -50,7 +52,7 @@ func TestIsGeometryContainedByParent(t *testing.T) {
 	t.Run("parent with geometry not containing new geometry returns false", func(t *testing.T) {
 		// Create parent region
 		parentGeo := `{"type":"Polygon","coordinates":[[[-123.0,37.0],[-121.0,37.0],[-121.0,39.0],[-123.0,39.0],[-123.0,37.0]]]}`
-		parentID := createRegion("Test Parent 2", models.RegionTypeState, nil, &parentGeo)
+		parentID := createRegion(t, "Test Parent 2", models.RegionTypeState, nil, &parentGeo)
 		defer cleanupRegion(t, db, parentID)
 
 		// New geometry completely outside parent
@@ -68,11 +70,11 @@ func TestIsGeometryContainedByParent(t *testing.T) {
 	t.Run("parent without geometry uses ancestor with geometry", func(t *testing.T) {
 		// Create grandparent with geometry
 		grandparentGeo := `{"type":"Polygon","coordinates":[[[-123.0,37.0],[-121.0,37.0],[-121.0,39.0],[-123.0,39.0],[-123.0,37.0]]]}`
-		grandparentID := createRegion("Test Grandparent", models.RegionTypeState, nil, &grandparentGeo)
+		grandparentID := createRegion(t, "Test Grandparent", models.RegionTypeState, nil, &grandparentGeo)
 		defer cleanupRegion(t, db, grandparentID)
 
 		// Create parent without geometry
-		parentID := createRegion("Test Parent No Geo", models.RegionTypeCounty, &grandparentID, nil)
+		parentID := createRegion(t, "Test Parent No Geo", models.RegionTypeCounty, &grandparentID, nil)
 		defer cleanupRegion(t, db, parentID)
 
 		// New geometry should be checked against grandparent
@@ -90,12 +92,12 @@ func TestIsGeometryContainedByParent(t *testing.T) {
 	t.Run("parent with geometry takes precedence over containing grandparent", func(t *testing.T) {
 		// Create grandparent with large geometry
 		grandparentGeo := `{"type":"Polygon","coordinates":[[[-123.0,37.0],[-121.0,37.0],[-121.0,39.0],[-123.0,39.0],[-123.0,37.0]]]}`
-		grandparentID := createRegion("Test Grandparent 2", models.RegionTypeState, nil, &grandparentGeo)
+		grandparentID := createRegion(t, "Test Grandparent 2", models.RegionTypeState, nil, &grandparentGeo)
 		defer cleanupRegion(t, db, grandparentID)
 
 		// Create parent with smaller geometry
 		parentGeo := `{"type":"Polygon","coordinates":[[[-122.5,37.5],[-122.3,37.5],[-122.3,37.7],[-122.5,37.7],[-122.5,37.5]]]}`
-		parentID := createRegion("Test Parent With Geo", models.RegionTypeCounty, &grandparentID, &parentGeo)
+		parentID := createRegion(t, "Test Parent With Geo", models.RegionTypeCounty, &grandparentID, &parentGeo)
 		defer cleanupRegion(t, db, parentID)
 
 		// New geometry outside parent but inside grandparent
@@ -113,15 +115,15 @@ func TestIsGeometryContainedByParent(t *testing.T) {
 	t.Run("multiple levels without geometry finds nearest ancestor with geometry", func(t *testing.T) {
 		// Create great-grandparent with geometry
 		greatGrandparentGeo := `{"type":"Polygon","coordinates":[[[-123.0,37.0],[-121.0,37.0],[-121.0,39.0],[-123.0,39.0],[-123.0,37.0]]]}`
-		greatGrandparentID := createRegion("Test Great-Grandparent", models.RegionTypeState, nil, &greatGrandparentGeo)
+		greatGrandparentID := createRegion(t, "Test Great-Grandparent", models.RegionTypeState, nil, &greatGrandparentGeo)
 		defer cleanupRegion(t, db, greatGrandparentID)
 
 		// Create grandparent without geometry
-		grandparentID := createRegion("Test Grandparent No Geo", models.RegionTypeCounty, &greatGrandparentID, nil)
+		grandparentID := createRegion(t, "Test Grandparent No Geo", models.RegionTypeCounty, &greatGrandparentID, nil)
 		defer cleanupRegion(t, db, grandparentID)
 
 		// Create parent without geometry
-		parentID := createRegion("Test Parent No Geo 2", models.RegionTypeCity, &grandparentID, nil)
+		parentID := createRegion(t, "Test Parent No Geo 2", models.RegionTypeCity, &grandparentID, nil)
 		defer cleanupRegion(t, db, parentID)
 
 		// New geometry should be checked against great-grandparent
@@ -138,7 +140,7 @@ func TestIsGeometryContainedByParent(t *testing.T) {
 
 	t.Run("no geometry-bearing ancestor returns false", func(t *testing.T) {
 		// Create parent without geometry and no ancestor with geometry
-		parentID := createRegion("Test Parent Orphan", models.RegionTypeState, nil, nil)
+		parentID := createRegion(t, "Test Parent Orphan", models.RegionTypeState, nil, nil)
 		defer cleanupRegion(t, db, parentID)
 
 		newGeo := `{"type":"Polygon","coordinates":[[[-122.5,37.5],[-122.3,37.5],[-122.3,37.7],[-122.5,37.7],[-122.5,37.5]]]}`

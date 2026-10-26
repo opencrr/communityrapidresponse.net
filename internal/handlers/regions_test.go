@@ -2433,6 +2433,121 @@ func TestRegionHandler_Create_NonContainingParentRejected(t *testing.T) {
 	})
 }
 
+func TestRegionHandler_Create_AutoCreateParentSecurityBypass(t *testing.T) {
+	suite := setupRegionTestSuite(t)
+
+	// Create admin user with full verification
+	adminUser, _ := suite.createTestUser("autocreateadmin", models.TierPostcard, false)
+	ctx := context.Background()
+	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET postcard_verified = TRUE, vouch_verified = TRUE WHERE id = ?", adminUser.ID)
+
+	// Create State A where user is admin (neighborhood in this state)
+	stateAGeo := `{"type":"Polygon","coordinates":[[[-123.0,37.0],[-121.0,37.0],[-121.0,39.0],[-123.0,39.0],[-123.0,37.0]]]}`
+	stateA := suite.createTestRegionWithGeometry("State A", models.RegionTypeState, nil, stateAGeo)
+	_ = suite.regionRepo.AddUserToRegion(ctx, adminUser.ID, stateA.ID, true)
+
+	// Create neighborhood in State A
+	neighborhoodGeo := `{"type":"Polygon","coordinates":[[[-122.5,37.5],[-122.3,37.5],[-122.3,37.7],[-122.5,37.7],[-122.5,37.5]]]}`
+	neighborhood := suite.createTestRegionWithGeometry("User Neighborhood", models.RegionTypeCityBlock, nil, neighborhoodGeo)
+	_ = suite.regionRepo.AddUserToRegion(ctx, adminUser.ID, neighborhood.ID, true)
+
+	// Create State B (foreign, existing state)
+	stateBGeo := `{"type":"Polygon","coordinates":[[[-119.0,35.0],[-117.0,35.0],[-117.0,37.0],[-119.0,37.0],[-119.0,35.0]]]}`
+	stateB := suite.createTestRegionWithGeometry("State B", models.RegionTypeState, nil, stateBGeo)
+	// User is NOT admin of State B
+
+	defer suite.cleanup([]string{adminUser.ID}, []string{stateA.ID, stateB.ID, neighborhood.ID})
+
+	t.Run("cannot create city with auto-created county under foreign existing state", func(t *testing.T) {
+		// Attack: create a city by auto-creating a county under foreign State B
+		// Use state_name="State B" (existing foreign state) and a new county_name
+		// The geometry is inside user's admin region (neighborhood in State A)
+		// But the auto-created county will be under State B
+		reqBody := map[string]interface{}{
+			"name":       "Attack City",
+			"type":       models.RegionTypeCity,
+			"state_name": "State B", // Foreign existing state
+			"county_name": "New County Under B",
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-122.4, 37.6}, {-122.35, 37.6}, {-122.35, 37.65}, {-122.4, 37.65}, {-122.4, 37.6}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           adminUser.ID,
+			Email:            adminUser.Email,
+			Username:         adminUser.Username,
+			VerificationTier: adminUser.VerificationTier,
+			PostcardVerified: true,
+			VouchVerified:    true,
+			IsSuperuser:      false,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		// Should fail with containment error because the geometry is not inside the county in State B
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("Expected status 400, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var body map[string]interface{}
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+		if body["error"] != "containment_error" {
+			t.Errorf("Expected containment_error, got '%s'", body["error"])
+		}
+	})
+
+	t.Run("cannot create county with auto-created foreign state", func(t *testing.T) {
+		// Similar attack but for county creation
+		// The state doesn't exist in our DB, so it will be created during the request
+		// But we use a state name that would normally be in a foreign location
+		// Geometry inside user's admin region, but the auto-created state won't contain it
+		reqBody := map[string]interface{}{
+			"name":       "Attack County",
+			"type":       models.RegionTypeCounty,
+			"state_name": "Some Remote State",
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-122.4, 37.6}, {-122.35, 37.6}, {-122.35, 37.65}, {-122.4, 37.65}, {-122.4, 37.6}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           adminUser.ID,
+			Email:            adminUser.Email,
+			Username:         adminUser.Username,
+			VerificationTier: adminUser.VerificationTier,
+			PostcardVerified: true,
+			VouchVerified:    true,
+			IsSuperuser:      false,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		// Should fail because the geometry must be inside the auto-created state
+		// The Mapbox service will auto-detect the state from coordinates, which might not match the requested state
+		// But this tests that containment is validated
+		if rec.Code == http.StatusCreated {
+			t.Error("Expected creation to fail, but it succeeded")
+		}
+	})
+}
+
 func TestRegionHandler_Create_CreatorAddedAsAdmin(t *testing.T) {
 	suite := setupRegionTestSuite(t)
 

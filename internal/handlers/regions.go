@@ -340,21 +340,10 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// For non-superusers: validate parent authority and geometric containment
-	// Only skip checks for newly-created parents (which are created in this request).
-	// Existing auto-resolved parents must pass the checks.
-	if !isSuperuser && !parentIsNewlyCreated && parentRegionID != nil {
-		// Check if user is admin of the parent
-		isParentAdmin, err := h.regionRepo.IsUserAdmin(r.Context(), claims.UserID, *parentRegionID)
-		if err != nil {
-			writeServerError(w, r, err, "Failed to validate parent authority", "region", "parent_auth_check")
-			return
-		}
-		if !isParentAdmin {
-			writeError(w, http.StatusForbidden, "forbidden", "You must be an admin of the parent region to create a sub-region")
-			return
-		}
-
-		// Check if new geometry is contained by parent (or parent's ancestor with geometry)
+	// Always check containment (whether parent is newly-created or existing).
+	// Only check authority for existing parents (not newly-created in this request).
+	if !isSuperuser && parentRegionID != nil {
+		// Always check if new geometry is contained by parent (or parent's ancestor with geometry)
 		contained, err := h.regionRepo.IsGeometryContainedByParent(r.Context(), *parentRegionID, string(geoJSON))
 		if err != nil {
 			writeServerError(w, r, err, "Failed to validate geometric containment", "region", "geometry_containment_check")
@@ -363,6 +352,19 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 		if !contained {
 			writeError(w, http.StatusBadRequest, "containment_error", "New region must be contained within the parent region")
 			return
+		}
+
+		// Check authority only for existing parents (not newly-created in this request)
+		if !parentIsNewlyCreated {
+			isParentAdmin, err := h.regionRepo.IsUserAdmin(r.Context(), claims.UserID, *parentRegionID)
+			if err != nil {
+				writeServerError(w, r, err, "Failed to validate parent authority", "region", "parent_auth_check")
+				return
+			}
+			if !isParentAdmin {
+				writeError(w, http.StatusForbidden, "forbidden", "You must be an admin of the parent region to create a sub-region")
+				return
+			}
 		}
 	}
 
