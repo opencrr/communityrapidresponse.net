@@ -146,6 +146,21 @@ func (s *schoolTestSuite) createVouchVerifiedUser(username string) *models.User 
 	return user
 }
 
+func (s *schoolTestSuite) createBothVerifiedUser(username string) *models.User {
+	user := &models.User{
+		Username:         username,
+		Email:            username + "@schooltest.com",
+		PasswordHash:     "$2a$12$test.hash.for.testing.only",
+		VerificationTier: models.TierVouched,
+		PostcardVerified: true,
+		VouchVerified:    true,
+	}
+	if err := s.userRepo.Create(context.Background(), user); err != nil {
+		s.t.Fatalf("Failed to create both-verified test user: %v", err)
+	}
+	return user
+}
+
 func (s *schoolTestSuite) claimsForUser(user *models.User) *middleware.Claims {
 	return &middleware.Claims{
 		UserID:           user.ID,
@@ -570,7 +585,7 @@ func TestSchoolHandler_Join(t *testing.T) {
 		schoolForDupe := suite.createTestSchool("990000000006", "Dupe School", "TX", &district.ID)
 		defer suite.cleanup(nil, nil, []string{schoolForDupe.ID}, nil)
 
-		dupeUser := suite.createPostcardVerifiedUser("school_dupe_user")
+		dupeUser := suite.createBothVerifiedUser("school_dupe_user")
 		defer suite.cleanup([]string{dupeUser.ID}, nil, nil, nil)
 
 		createReq := &models.CreateGroupRequest{
@@ -728,7 +743,7 @@ func TestSchoolHandler_Join(t *testing.T) {
 		raceSchool := suite.createTestSchool("990000000009", "Race Condition School", "TX", &district.ID)
 		defer suite.cleanup(nil, nil, []string{raceSchool.ID}, nil)
 
-		raceUser1 := suite.createPostcardVerifiedUser("school_race_user1")
+		raceUser1 := suite.createBothVerifiedUser("school_race_user1")
 		raceUser2 := suite.createVouchVerifiedUser("school_race_user2")
 		defer suite.cleanup([]string{raceUser1.ID, raceUser2.ID}, nil, nil, nil)
 
