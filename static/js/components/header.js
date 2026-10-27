@@ -7,6 +7,7 @@ import { store, isAuthenticated, getUser, isAdmin, hasReadAccess, getVerificatio
 import { logout } from '../api/auth.js';
 import { navigate } from '../app.js';
 import toast from './toast.js';
+import { escapeHtml } from '../utils/html.js';
 
 /**
  * Render the header component
@@ -153,18 +154,6 @@ async function handleLogout() {
         toast.error('Failed to log out. Please try again.');
         console.error('Logout error:', error);
     }
-}
-
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
 }
 
 // Subscribe to auth state changes to re-render header

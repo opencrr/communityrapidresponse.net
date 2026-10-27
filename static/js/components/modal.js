@@ -3,6 +3,8 @@
  * Provides a reusable modal system with customizable content.
  */
 
+import { escapeHtml } from '../utils/html.js';
+
 const MODAL_CONTAINER_ID = 'modal-container';
 
 let currentModal = null;
@@ -302,17 +304,6 @@ export function prompt({
             });
         }
     });
-}
-
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
 }
 
 // Add animations to stylesheet

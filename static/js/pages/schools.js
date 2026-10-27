@@ -8,6 +8,7 @@ import { searchSchools, getMySchools } from '../api/schools.js';
 import { initMap, destroyMap, showPopup } from '../components/map.js';
 import { isAuthenticated } from '../utils/store.js';
 import { navigate } from '../app.js';
+import { escapeHtml } from '../utils/html.js';
 
 const US_STATES = [
     'AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA',
@@ -415,16 +416,6 @@ async function loadMore() {
             loadMoreBtn.disabled = false;
         }
     }
-}
-
-/**
- * Escape HTML to prevent XSS
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
 }
 
 export function cleanup() {

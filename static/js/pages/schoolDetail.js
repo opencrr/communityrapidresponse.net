@@ -9,6 +9,7 @@ import { initMap, addRegionsLayer, destroyMap } from '../components/map.js';
 import { isAuthenticated } from '../utils/store.js';
 import { navigate } from '../app.js';
 import toast from '../components/toast.js';
+import { escapeHtml } from '../utils/html.js';
 
 let schoolMapInstance = null;
 
@@ -228,16 +229,6 @@ function bindEvents(school) {
             }
         });
     }
-}
-
-/**
- * Escape HTML to prevent XSS
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
 }
 
 export function cleanup() {

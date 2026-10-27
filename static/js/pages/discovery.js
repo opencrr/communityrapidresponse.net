@@ -10,6 +10,7 @@
 import { browseGroups } from '../api/groups.js';
 import { isVouchVerified } from '../utils/store.js';
 import toast from '../components/toast.js';
+import { escapeHtml } from '../utils/html.js';
 
 let allBrowseGroups = [];
 
@@ -255,17 +256,6 @@ function formatDate(dateStr) {
     }
 }
 
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
 
 export function cleanup() {
     allBrowseGroups = [];

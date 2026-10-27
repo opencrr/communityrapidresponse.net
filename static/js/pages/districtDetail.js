@@ -9,6 +9,7 @@ import { initMap, addRegionsLayer, fitToBounds, destroyMap } from '../components
 import { renderMeshtasticCardHTML, initMeshtasticCardQR, bindMeshtasticCopyButtons } from '../components/meshtasticCard.js';
 import { isAuthenticated } from '../utils/store.js';
 import { getPrivateKey, decryptSecret } from '../crypto/index.js';
+import { escapeHtml } from '../utils/html.js';
 
 let districtId = null;
 let districtData = null;
@@ -284,15 +285,6 @@ function formatDistrictType(type) {
     return types[type] || type;
 }
 
-/**
- * Escape HTML to prevent XSS
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
 
 export function cleanup() {
     if (mapInstance) {

@@ -24,6 +24,7 @@ import { isSuperuser, getUser } from '../utils/store.js';
 import { navigate } from '../app.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
+import { escapeHtml } from '../utils/html.js';
 
 let currentGroup = null;
 
@@ -688,18 +689,6 @@ function bindCopyButtons(container) {
             }
         });
     });
-}
-
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
 }
 
 export function cleanup() {

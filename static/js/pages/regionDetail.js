@@ -13,6 +13,7 @@ import { getPrivateKey, decryptSecret } from '../crypto/index.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
 import { navigate } from '../app.js';
+import { escapeHtml } from '../utils/html.js';
 
 let mapInstance = null;
 
@@ -683,17 +684,6 @@ function formatRegionType(type) {
     return labels[type] || type;
 }
 
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
 
 /**
  * Cleanup when leaving the page

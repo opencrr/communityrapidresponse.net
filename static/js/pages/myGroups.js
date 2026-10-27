@@ -9,6 +9,7 @@ import { getPendingRekeys, submitRekeys, getPendingGroupRotations, submitGroupRo
 import { isPostcardVerified } from '../utils/store.js';
 import toast from '../components/toast.js';
 import { getPrivateKey, unwrapDEK, wrapDEK, importPublicKey, decryptSecret, encryptForMembers } from '../crypto/index.js';
+import { escapeHtml } from '../utils/html.js';
 
 /**
  * Render the My Groups page
@@ -534,17 +535,6 @@ function renderConnectionCard(connection) {
     `;
 }
 
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
 
 export function cleanup() {}
 
