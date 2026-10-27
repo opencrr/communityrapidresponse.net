@@ -208,9 +208,23 @@ function bindEvents(school) {
                     if (container) renderSchoolDetail(container, updatedSchool);
                 }
             } catch (error) {
-                toast.error(error.data?.message || error.message || 'Failed to join school');
-                joinBtn.disabled = false;
-                joinBtn.textContent = 'Join School';
+                if (error.data?.error === 'verification_required') {
+                    // Show verification required message with link to verification page
+                    const cardBody = joinBtn.closest('.card__body');
+                    if (cardBody) {
+                        const message = error.data?.message || 'You need to verify your identity to join school groups.';
+                        cardBody.innerHTML = `
+                            <p style="color: var(--color-red-600); margin-bottom: var(--space-3);">
+                                ${escapeHtml(message)}
+                            </p>
+                            <a href="/verify" class="btn btn--primary" data-link>Verify Your Identity</a>
+                        `;
+                    }
+                } else {
+                    toast.error(error.data?.message || error.message || 'Failed to join school');
+                    joinBtn.disabled = false;
+                    joinBtn.textContent = 'Join School';
+                }
             }
         });
     }
