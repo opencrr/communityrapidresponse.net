@@ -698,7 +698,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 		suite.postgridService.Reset()
 		suite.mapboxService.Reset()
 		// Set mock coordinates that are outside the test region
-		suite.mapboxService.DefaultLatitude = 40.7128  // New York
+		suite.mapboxService.DefaultLatitude = 40.7128 // New York
 		suite.mapboxService.DefaultLongitude = -74.006
 
 		body := map[string]interface{}{
@@ -762,7 +762,9 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 	t.Run("successful code verification", func(t *testing.T) {
 		verificationCode := "abc12345"
 		verReq := suite.createVerificationRequest(user.ID, region.ID, verificationCode, models.VerificationStatusMailed)
-		defer func() { _, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID) }()
+		defer func() {
+			_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID)
+		}()
 
 		body := map[string]interface{}{
 			"verification_code": verificationCode,
@@ -852,7 +854,9 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 
 		verificationCode := "other123"
 		verReq := suite.createVerificationRequest(otherUser.ID, region.ID, verificationCode, models.VerificationStatusMailed)
-		defer func() { _, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID) }()
+		defer func() {
+			_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID)
+		}()
 
 		body := map[string]interface{}{
 			"verification_code": verificationCode,
@@ -903,7 +907,9 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 		_, _ = suite.db.ExecContext(context.Background(), query,
 			verReq.ID, verReq.UserID, verReq.RegionID, verReq.VerificationCode, verReq.Status,
 			verReq.PostgridRequestID, verReq.BoundaryType, verReq.BoundaryName, verReq.BoundaryState, verReq.CreatedAt, verReq.ExpiresAt)
-		defer func() { _, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID) }()
+		defer func() {
+			_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID)
+		}()
 
 		body := map[string]interface{}{
 			"verification_code": verificationCode,
@@ -932,7 +938,9 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 	t.Run("already verified code fails", func(t *testing.T) {
 		verificationCode := "alreadyv"
 		verReq := suite.createVerificationRequest(user.ID, region.ID, verificationCode, models.VerificationStatusVerified)
-		defer func() { _, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID) }()
+		defer func() {
+			_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID)
+		}()
 
 		body := map[string]interface{}{
 			"verification_code": verificationCode,
@@ -1031,7 +1039,9 @@ func TestVerificationHandler_GetStatus(t *testing.T) {
 
 	t.Run("get status with pending request", func(t *testing.T) {
 		verReq := suite.createVerificationRequest(user.ID, region.ID, "pending12", models.VerificationStatusMailed)
-		defer func() { _, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID) }()
+		defer func() {
+			_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID)
+		}()
 
 		req := httptest.NewRequest("GET", "/api/v1/verification/status", nil)
 
@@ -1254,7 +1264,7 @@ func TestVerificationHandler_PostcardVerification_RegionAssignment(t *testing.T)
 		defer cleanupHierarchy()
 
 		// Query regions containing the test coordinates
-		lat := 40.0  // Within all three nested test regions (rural Nevada)
+		lat := 40.0 // Within all three nested test regions (rural Nevada)
 		lng := -117.0
 
 		regions, err := suite.regionRepo.GetRegionsContainingPoint(context.Background(), lat, lng)
@@ -1776,6 +1786,179 @@ func TestVerificationHandler_GetStatus_PostcardVerifiedUser(t *testing.T) {
 	})
 }
 
+func TestVerificationHandler_PostcardVerification_CountyNameDuplication(t *testing.T) {
+	suite := setupVerificationTestSuite(t)
+
+	// Clean up test data
+	_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@countydupetest.com'")
+	_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE name LIKE '%WashingtonTest%'")
+
+	t.Run("same county name in different states creates distinct regions", func(t *testing.T) {
+		user := &models.User{
+			Username:         "county_dupe_user",
+			Email:            "county_dupe_user@countydupetest.com",
+			PasswordHash:     "$2a$12$test.hash.for.testing.only",
+			VerificationTier: models.TierUnverified,
+		}
+		if err := suite.userRepo.Create(context.Background(), user); err != nil {
+			t.Fatalf("Failed to create test user: %v", err)
+		}
+		defer suite.cleanup(user.ID)
+
+		// Create two distinct states
+		state1 := suite.createTestRegion("WashingtonTest State1", models.RegionTypeState, nil, user.ID)
+		state2 := suite.createTestRegion("WashingtonTest State2", models.RegionTypeState, nil, user.ID)
+
+		// Set up the mock to return the same county name for different coordinates
+		// but associate each with the correct state
+		suite.postgridService.Reset()
+		suite.mapboxService.Reset()
+
+		// For the first verification request (40.0, -117.0)
+		// GetCountyForCoordinates will return "Washington County" with State=state1
+		suite.mapboxService.GetCountyForCoordinatesFunc = func(ctx context.Context, lat, lng float64, stateName string) (*services.CountyBoundary, error) {
+			if lat == 40.0 && lng == -117.0 {
+				return &services.CountyBoundary{
+					Name:    "Washington County",
+					State:   "WashingtonTest State1",
+					GeoJSON: `{"type":"Polygon","coordinates":[[[-120,38],[-116,38],[-116,42],[-120,42],[-120,38]]]}`,
+				}, nil
+			}
+			// For state2, return same county name but different state
+			if lat == 47.0 && lng == -120.0 {
+				return &services.CountyBoundary{
+					Name:    "Washington County",
+					State:   "WashingtonTest State2",
+					GeoJSON: `{"type":"Polygon","coordinates":[[[-121,46],[-119,46],[-119,48],[-121,48],[-121,46]]]}`,
+				}, nil
+			}
+			return nil, fmt.Errorf("unexpected coordinates: %f, %f", lat, lng)
+		}
+
+		suite.mapboxService.DefaultLatitude = 40.0
+		suite.mapboxService.DefaultLongitude = -117.0
+		suite.mapboxService.DefaultBoundaryState = "WashingtonTest State1"
+
+		// Request 1: Verify user for state1/county1
+		reqBody := map[string]interface{}{
+			"address": map[string]string{
+				"line1":       "123 County St",
+				"city":        "Ellensburg",
+				"state":       "WA",
+				"postal_code": "98926",
+			},
+		}
+		bodyBytes, _ := json.Marshal(reqBody)
+
+		req := httptest.NewRequest("POST", "/api/v1/verification/postcard/request", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           user.ID,
+			Email:            user.Email,
+			VerificationTier: models.TierVouched,
+			VouchVerified:    true,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.RequestPostcardVerification(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("Expected status 201 for first request, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		// Verify the postcard was sent
+		if len(suite.postgridService.SendPostcardCalls) == 0 {
+			t.Fatal("Expected SendPostcard to be called for first request")
+		}
+
+		// Get the county region created for state1
+		counties1, err := suite.regionRepo.GetByNameTypeAndParent(context.Background(), "Washington County", models.RegionTypeCounty, state1.ID)
+		if err != nil {
+			t.Errorf("Failed to find first Washington County: %v", err)
+		}
+		if counties1 == nil {
+			t.Fatal("Expected to find Washington County scoped to state1")
+		}
+		if counties1.ParentRegionID == nil || *counties1.ParentRegionID != state1.ID {
+			t.Errorf("Expected county to be under state1 (ID: %s), but parent is %v", state1.ID, counties1.ParentRegionID)
+		}
+
+		// Now for the second user, request verification with different coordinates
+		// that will map to state2/county2 (same county name but different state)
+		user2 := &models.User{
+			Username:         "county_dupe_user2",
+			Email:            "county_dupe_user2@countydupetest.com",
+			PasswordHash:     "$2a$12$test.hash.for.testing.only",
+			VerificationTier: models.TierVouched,
+		}
+		if err := suite.userRepo.Create(context.Background(), user2); err != nil {
+			t.Fatalf("Failed to create second test user: %v", err)
+		}
+		defer suite.cleanup(user2.ID)
+
+		// Change coordinates and state to map to state2
+		suite.mapboxService.DefaultLatitude = 47.0
+		suite.mapboxService.DefaultLongitude = -120.0
+		suite.mapboxService.DefaultBoundaryState = "WashingtonTest State2"
+
+		req2Body := map[string]interface{}{
+			"address": map[string]string{
+				"line1":       "456 County Ave",
+				"city":        "Seattle",
+				"state":       "WA",
+				"postal_code": "98101",
+			},
+		}
+		body2Bytes, _ := json.Marshal(req2Body)
+
+		req2 := httptest.NewRequest("POST", "/api/v1/verification/postcard/request", bytes.NewReader(body2Bytes))
+		req2.Header.Set("Content-Type", "application/json")
+
+		claims2 := &middleware.Claims{
+			UserID:           user2.ID,
+			Email:            user2.Email,
+			VerificationTier: models.TierVouched,
+			VouchVerified:    true,
+		}
+		ctx2 := middleware.ContextWithUser(req2.Context(), claims2)
+		req2 = req2.WithContext(ctx2)
+
+		rec2 := httptest.NewRecorder()
+		suite.handler.RequestPostcardVerification(rec2, req2)
+
+		if rec2.Code != http.StatusCreated {
+			t.Fatalf("Expected status 201 for second request, got %d: %s", rec2.Code, rec2.Body.String())
+		}
+
+		// Get the county region created for state2
+		counties2, err := suite.regionRepo.GetByNameTypeAndParent(context.Background(), "Washington County", models.RegionTypeCounty, state2.ID)
+		if err != nil {
+			t.Errorf("Failed to find second Washington County: %v", err)
+		}
+		if counties2 == nil {
+			t.Fatal("Expected to find Washington County scoped to state2")
+		}
+		if counties2.ParentRegionID == nil || *counties2.ParentRegionID != state2.ID {
+			t.Errorf("Expected county to be under state2 (ID: %s), but parent is %v", state2.ID, counties2.ParentRegionID)
+		}
+
+		// Verify the two counties are distinct
+		if counties1.ID == counties2.ID {
+			t.Errorf("Expected two distinct county regions, but got same ID: %s", counties1.ID)
+		}
+
+		// Verify they have different parent states
+		if counties1.ParentRegionID != nil && counties2.ParentRegionID != nil {
+			if *counties1.ParentRegionID == *counties2.ParentRegionID {
+				t.Errorf("Expected counties to have different parents, but both are under %s", *counties1.ParentRegionID)
+			}
+		}
+	})
+}
+
 // =============================================================================
 // Mapbox Geocode Failure Test
 // =============================================================================
@@ -2240,4 +2423,3 @@ func TestVerificationHandler_RequestPostcardVerification_RegionNotFound(t *testi
 		}
 	})
 }
-
