@@ -1139,21 +1139,24 @@ func (r *ConnectionRepository) VoteOnChatProposal(ctx context.Context, proposalI
 	var result *models.ConnectionChatProposalWithVotes
 	var isExpired bool
 
+	// The connection id is immutable, so read it before the transaction begins: a plain
+	// read inside it would fix the REPEATABLE READ snapshot before the lock is acquired,
+	// and a read on r.db while the transaction holds a pooled connection would need a
+	// second connection and can starve the pool.
+	var preConnectionID string
+	preErr := r.db.QueryRowContext(ctx,
+		"SELECT connection_id FROM connection_chat_proposals WHERE id = ?", proposalID,
+	).Scan(&preConnectionID)
+	if preErr == sql.ErrNoRows {
+		return nil, ErrChatProposalNotFound
+	}
+	if preErr != nil {
+		return nil, fmt.Errorf("load chat proposal connection: %w", preErr)
+	}
+
 	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
 		// Lock order is connection -> proposal, matching removeGroupFromConnectionTx, so a
 		// departure and a finalization of the same connection are serialized.
-		// The connection id is immutable, so read it outside the transaction: a plain read
-		// inside it would fix the REPEATABLE READ snapshot before the lock is acquired.
-		var preConnectionID string
-		preErr := r.db.QueryRowContext(ctx,
-			"SELECT connection_id FROM connection_chat_proposals WHERE id = ?", proposalID,
-		).Scan(&preConnectionID)
-		if preErr == sql.ErrNoRows {
-			return ErrChatProposalNotFound
-		}
-		if preErr != nil {
-			return fmt.Errorf("load chat proposal connection: %w", preErr)
-		}
 		if _, lockErr := tx.ExecContext(ctx,
 			"SELECT id FROM connections WHERE id = ? FOR UPDATE", preConnectionID,
 		); lockErr != nil {

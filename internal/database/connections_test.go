@@ -899,6 +899,57 @@ func TestConnectionRepository_VoteOnChatProposal_Approve(t *testing.T) {
 	}
 }
 
+// TestConnectionRepository_VoteOnChatProposal_SingleConnectionPool verifies a vote
+// never needs a second pooled connection while its transaction holds one: with
+// DB_MAX_OPEN_CONNS=1 it must finalize instead of blocking until the context expires.
+func TestConnectionRepository_VoteOnChatProposal_SingleConnectionPool(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+
+	userID := createConnectionTestUser(t, db, "vote_chat_onepool1")
+	regionID := createConnectionTestRegion(t, db, "Vote Chat One Pool Region")
+	groupAID := createConnectionTestGroup(t, db, "Vote Chat One Pool A", userID, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Vote Chat One Pool B", userID, regionID)
+
+	proposal, err := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID},
+	})
+	if err != nil {
+		t.Fatalf("ProposeConnection failed: %v", err)
+	}
+	formResult, err := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	if err != nil {
+		t.Fatalf("RespondToProposal failed: %v", err)
+	}
+	connectionID := *formResult.ConnectionID
+
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{userID}, []string{regionID}, []string{connectionID})
+	})
+
+	chatProposal, err := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
+		GroupName:   "One Pool Chat",
+		AccessLevel: "all_members",
+	})
+	if err != nil {
+		t.Fatalf("ProposeSignalChat failed: %v", err)
+	}
+
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { db.SetMaxOpenConns(0) })
+
+	voteCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	result, err := repo.VoteOnChatProposal(voteCtx, chatProposal.ID, groupBID, true)
+	if err != nil {
+		t.Fatalf("VoteOnChatProposal with a one-connection pool failed: %v", err)
+	}
+	if result.Status != "approved" {
+		t.Errorf("Expected status=approved, got %s", result.Status)
+	}
+}
+
 // TestGroupRepository_BlockGroup_EvictsSharedConnection verifies a single block
 // severs the connection edge directly (issue #10): blocking a group removes it
 // from connections the blocker shares with it, dissolving 2-member connections.
