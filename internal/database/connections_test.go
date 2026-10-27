@@ -351,6 +351,7 @@ func TestConnectionRepository_RespondToProposal_Expansion(t *testing.T) {
 func TestConnectionRepository_LeaveConnection(t *testing.T) {
 	db := testDB(t)
 	repo := NewConnectionRepository(db)
+	groupRepo := NewGroupRepository(db)
 	ctx := context.Background()
 
 	userID := createConnectionTestUser(t, db, "leave1")
@@ -371,6 +372,38 @@ func TestConnectionRepository_LeaveConnection(t *testing.T) {
 		cleanupConnectionTest(t, db, []string{groupAID, groupBID, groupCID}, []string{userID}, []string{regionID}, []string{connectionID})
 	})
 
+	// Create and share resources from A and B
+	resAReq := &models.CreateResourceRequest{
+		Title:      "Resource A",
+		URL:        "https://example.com/a",
+		AccessTier: "all_members",
+	}
+	resA, _ := groupRepo.CreateResource(ctx, groupAID, userID, resAReq)
+	repo.ShareResource(ctx, connectionID, groupAID, &models.ShareResourceRequest{
+		ResourceID: resA.ID,
+		Visibility: "all_members",
+	})
+
+	resBReq := &models.CreateResourceRequest{
+		Title:      "Resource B",
+		URL:        "https://example.com/b",
+		AccessTier: "all_members",
+	}
+	resB, _ := groupRepo.CreateResource(ctx, groupBID, userID, resBReq)
+	repo.ShareResource(ctx, connectionID, groupBID, &models.ShareResourceRequest{
+		ResourceID: resB.ID,
+		Visibility: "all_members",
+	})
+
+	// Propose chat where A hasn't voted yet (pending)
+	chatProposal, _ := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
+		GroupName:   "Test Chat",
+		AccessLevel: "all_members",
+	})
+	// B and C approve, but A hasn't voted — proposal should stay pending
+	repo.VoteOnChatProposal(ctx, chatProposal.ID, groupBID, true)
+	repo.VoteOnChatProposal(ctx, chatProposal.ID, groupCID, true)
+
 	// A leaves
 	err := repo.LeaveConnection(ctx, connectionID, groupAID)
 	if err != nil {
@@ -384,6 +417,28 @@ func TestConnectionRepository_LeaveConnection(t *testing.T) {
 	}
 	if len(conn.MemberGroups) != 2 {
 		t.Errorf("Expected 2 remaining members, got %d", len(conn.MemberGroups))
+	}
+
+	// Check that A's shared resource is gone
+	resources, _ := repo.ListConnectionResources(ctx, connectionID, false)
+	if len(resources) != 1 {
+		t.Errorf("Expected 1 remaining resource (B's), got %d", len(resources))
+	}
+	if len(resources) > 0 && resources[0].ResourceID != resB.ID {
+		t.Errorf("Expected B's resource to remain, got %s", resources[0].ResourceID)
+	}
+
+	// Check that A's pending vote caused the chat proposal to be declined
+	var proposalStatus string
+	err = db.QueryRowContext(ctx,
+		"SELECT status FROM connection_chat_proposals WHERE id = ?",
+		chatProposal.ID,
+	).Scan(&proposalStatus)
+	if err != nil {
+		t.Fatalf("Failed to fetch proposal status: %v", err)
+	}
+	if proposalStatus != "declined" {
+		t.Errorf("Expected chat proposal to be declined, got status %s", proposalStatus)
 	}
 }
 
@@ -604,6 +659,48 @@ func TestGroupRepository_BlockGroup_EvictsSharedConnection(t *testing.T) {
 		cleanupConnectionTest(t, db, []string{groupA, groupB, groupC}, []string{userID}, []string{regionID}, []string{connectionID})
 	})
 
+	// Create and share resources from each group
+	resCReq := &models.CreateResourceRequest{
+		Title:      "Resource C",
+		URL:        "https://example.com/c",
+		AccessTier: "all_members",
+	}
+	resC, _ := groupRepo.CreateResource(ctx, groupC, userID, resCReq)
+	connRepo.ShareResource(ctx, connectionID, groupC, &models.ShareResourceRequest{
+		ResourceID: resC.ID,
+		Visibility: "all_members",
+	})
+
+	resAReq := &models.CreateResourceRequest{
+		Title:      "Resource A",
+		URL:        "https://example.com/a",
+		AccessTier: "all_members",
+	}
+	resA, _ := groupRepo.CreateResource(ctx, groupA, userID, resAReq)
+	connRepo.ShareResource(ctx, connectionID, groupA, &models.ShareResourceRequest{
+		ResourceID: resA.ID,
+		Visibility: "all_members",
+	})
+
+	resBReq := &models.CreateResourceRequest{
+		Title:      "Resource B",
+		URL:        "https://example.com/b",
+		AccessTier: "all_members",
+	}
+	resB, _ := groupRepo.CreateResource(ctx, groupB, userID, resBReq)
+	connRepo.ShareResource(ctx, connectionID, groupB, &models.ShareResourceRequest{
+		ResourceID: resB.ID,
+		Visibility: "all_members",
+	})
+
+	// Propose chat where C hasn't voted yet (pending)
+	chatProposal, _ := connRepo.ProposeSignalChat(ctx, connectionID, groupA, &models.ProposeConnectionChatRequest{
+		GroupName:   "Test Chat",
+		AccessLevel: "all_members",
+	})
+	// B approves, but C hasn't voted yet
+	connRepo.VoteOnChatProposal(ctx, chatProposal.ID, groupB, true)
+
 	// A blocks C — C must be evicted from the shared connection.
 	if err := groupRepo.BlockGroup(ctx, groupA, groupC); err != nil {
 		t.Fatalf("BlockGroup failed: %v", err)
@@ -620,6 +717,30 @@ func TestGroupRepository_BlockGroup_EvictsSharedConnection(t *testing.T) {
 	}
 	if len(conn.MemberGroups) != 2 {
 		t.Errorf("expected 2 remaining members after eviction, got %d", len(conn.MemberGroups))
+	}
+
+	// Check that C's shared resource is gone
+	resources, _ := connRepo.ListConnectionResources(ctx, connectionID, false)
+	if len(resources) != 2 {
+		t.Errorf("Expected 2 remaining resources (A and B), got %d", len(resources))
+	}
+	for _, r := range resources {
+		if r.ResourceID == resC.ID {
+			t.Errorf("Expected C's resource to be removed, but it still exists")
+		}
+	}
+
+	// Check that C's pending vote caused the chat proposal to be declined
+	var proposalStatus string
+	err = db.QueryRowContext(ctx,
+		"SELECT status FROM connection_chat_proposals WHERE id = ?",
+		chatProposal.ID,
+	).Scan(&proposalStatus)
+	if err != nil {
+		t.Fatalf("Failed to fetch proposal status: %v", err)
+	}
+	if proposalStatus != "declined" {
+		t.Errorf("Expected chat proposal to be declined, got status %s", proposalStatus)
 	}
 }
 
