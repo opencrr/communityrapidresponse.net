@@ -955,6 +955,14 @@ func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		// Non-transactional fallback (unit tests where h.db is nil)
+		if err := h.passwordResetRepo.ClaimToken(r.Context(), resetToken.ID); err != nil {
+			if errors.Is(err, database.ErrResetTokenUsed) {
+				writeError(w, http.StatusBadRequest, "invalid_token", "Invalid or expired reset token")
+				return
+			}
+			writeServerError(w, r, err, "Failed to claim reset token", "auth", "reset_password")
+			return
+		}
 		if err := h.userRepo.UpdatePassword(r.Context(), resetToken.UserID, string(hashedPassword)); err != nil {
 			writeServerError(w, r, err, "Failed to update password", "auth", "reset_password")
 			return
@@ -962,7 +970,6 @@ func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		if err := h.userRepo.InvalidateTokens(r.Context(), resetToken.UserID); err != nil {
 			slog.WarnContext(r.Context(), "failed to invalidate tokens after password reset", "user_id", resetToken.UserID, "error", err)
 		}
-		_ = h.passwordResetRepo.MarkUsed(r.Context(), resetToken.ID)
 		_ = h.passwordResetRepo.InvalidateForUser(r.Context(), resetToken.UserID)
 	}
 
