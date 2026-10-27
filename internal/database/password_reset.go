@@ -184,12 +184,13 @@ func (r *PasswordResetRepository) CreateTx(ctx context.Context, tx *sql.Tx, user
 // ClaimTokenTx claims a password reset token atomically within a transaction.
 // Returns ErrResetTokenUsed if the token has already been used or is expired.
 func (r *PasswordResetRepository) ClaimTokenTx(ctx context.Context, tx *sql.Tx, tokenID string) error {
+	now := time.Now().UTC()
 	query := `
 		UPDATE password_reset_tokens
 		SET used_at = ?
 		WHERE id = ? AND used_at IS NULL AND expires_at > ?
 	`
-	result, err := tx.ExecContext(ctx, query, time.Now().UTC(), tokenID, time.Now().UTC())
+	result, err := tx.ExecContext(ctx, query, now, tokenID, now)
 	if err != nil {
 		return err
 	}

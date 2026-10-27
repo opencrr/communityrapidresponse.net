@@ -1182,7 +1182,6 @@ func TestAuthHandler_ResetPassword(t *testing.T) {
 		// Track results from both goroutines
 		type result struct {
 			statusCode int
-			err        error
 		}
 		results := make(chan result, 2)
 
@@ -1198,7 +1197,7 @@ func TestAuthHandler_ResetPassword(t *testing.T) {
 				req.Header.Set("Content-Type", "application/json")
 				rec := httptest.NewRecorder()
 				txHandler.ResetPassword(rec, req)
-				results <- result{statusCode: rec.Code, err: nil}
+				results <- result{statusCode: rec.Code}
 			}()
 		}
 
@@ -1211,9 +1210,10 @@ func TestAuthHandler_ResetPassword(t *testing.T) {
 		successCount := 0
 		badRequestCount := 0
 		for _, code := range codes {
-			if code == http.StatusOK {
+			switch code {
+			case http.StatusOK:
 				successCount++
-			} else if code == http.StatusBadRequest {
+			case http.StatusBadRequest:
 				badRequestCount++
 			}
 		}
