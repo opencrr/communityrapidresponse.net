@@ -770,3 +770,54 @@ func TestPostgridService_ValidateAddress_ErrorReasonExtraction(t *testing.T) {
 		t.Errorf("Expected reason to contain 'City not found', got '%s'", result.Reason)
 	}
 }
+
+// TestPostgridService_ValidateAddress_ErrorBodyNotLeaked verifies that non-2xx response bodies don't leak into errors
+func TestPostgridService_ValidateAddress_ErrorBodyNotLeaked(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Simulate API error with sensitive data in response body
+		w.WriteHeader(http.StatusBadRequest)
+		w.Header().Set("Content-Type", "application/json")
+		sensitiveBody := `{"error": "Invalid address: 123 Main Street, Springfield, IL 62701"}`
+		_, _ = w.Write([]byte(sensitiveBody))
+	}))
+	defer server.Close()
+
+	service := NewPostgridService(&config.PostgridConfig{
+		AddressVerificationAPIKey:  "test_api_key_secret",
+		AddressVerificationBaseURL: server.URL,
+		PrintMailAPIKey:            "",
+		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
+	})
+
+	_, err := service.ValidateAddress(context.Background(), &models.Address{
+		Line1:      "123 Main Street",
+		City:       "Springfield",
+		State:      "IL",
+		PostalCode: "62701",
+	})
+
+	if err == nil {
+		t.Fatal("Expected error from API, got nil")
+	}
+
+	errStr := err.Error()
+
+	// Verify sensitive data is NOT in the error message
+	if strings.Contains(errStr, "123 Main Street") {
+		t.Errorf("Error message leaked street address: %s", errStr)
+	}
+	if strings.Contains(errStr, "Springfield") {
+		t.Errorf("Error message leaked city: %s", errStr)
+	}
+	if strings.Contains(errStr, "62701") {
+		t.Errorf("Error message leaked postal code: %s", errStr)
+	}
+	if strings.Contains(errStr, "test_api_key_secret") {
+		t.Errorf("Error message leaked API key: %s", errStr)
+	}
+
+	// Verify error still contains useful debug info (status code)
+	if !strings.Contains(errStr, "400") && !strings.Contains(errStr, "api error") {
+		t.Errorf("Error message missing status code info: %s", errStr)
+	}
+}

@@ -663,3 +663,49 @@ func TestGetLocalityBoundary_SkipsCountyResults(t *testing.T) {
 		t.Errorf("Expected place_id osm_22222 (suburb), got '%s'", result.PlaceID)
 	}
 }
+
+// TestGeocodeAddressWithURL_ClosedListenerHideSensitiveData verifies that connection errors don't leak tokens or addresses
+func TestGeocodeAddressWithURL_ClosedListenerHideSensitiveData(t *testing.T) {
+	svc := &MapboxService{
+		secretToken: "sk_test_secret_token_12345",
+		client: &http.Client{},
+	}
+
+	address := &models.Address{
+		Line1:      "123 Main Street",
+		City:       "San Francisco",
+		State:      "CA",
+		PostalCode: "94102",
+	}
+
+	// Use a URL that connects to a closed listener (will fail with connection refused)
+	url := "http://127.0.0.1:1/geocoding/v5/mapbox.places/test.json?access_token=sk_test_secret_token_12345&country=US&types=address"
+
+	result, err := svc.geocodeAddressWithURL(context.Background(), url, address)
+
+	if err == nil {
+		t.Fatal("Expected error from closed listener, got nil")
+	}
+
+	errStr := err.Error()
+
+	// Verify sensitive data is NOT in the error message
+	if strings.Contains(errStr, "sk_test_secret_token_12345") {
+		t.Errorf("Error message leaked access token: %s", errStr)
+	}
+	if strings.Contains(errStr, "123 Main Street") {
+		t.Errorf("Error message leaked street address: %s", errStr)
+	}
+	if strings.Contains(errStr, "San Francisco") {
+		t.Errorf("Error message leaked city: %s", errStr)
+	}
+
+	// Verify error still contains useful debug info (host)
+	if !strings.Contains(errStr, "127.0.0.1") && !strings.Contains(errStr, "http request") {
+		t.Errorf("Error message missing useful debug info: %s", errStr)
+	}
+
+	if result != nil {
+		t.Errorf("Expected nil result, got %+v", result)
+	}
+}

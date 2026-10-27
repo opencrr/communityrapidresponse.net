@@ -1,6 +1,7 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -50,14 +51,7 @@ func doSafeRequest(client *http.Client, req *http.Request) (*http.Response, erro
 
 	// Unwrap url.Error to get the underlying cause
 	var urlErr *url.Error
-	if ok := err.(interface{ Unwrap() error }); ok != nil {
-		if urlErr2, ok := err.(*url.Error); ok {
-			urlErr = urlErr2
-		}
-	}
-
-	// Return error with operation, host, and cause (never the URL)
-	if urlErr != nil && urlErr.Err != nil {
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
 		return nil, fmt.Errorf("http request to %s failed: %w", host, urlErr.Err)
 	}
 	return nil, fmt.Errorf("http request to %s failed: %w", host, err)

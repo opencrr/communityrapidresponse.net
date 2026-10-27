@@ -16,15 +16,17 @@ import (
 // It is initialized by initMeter() after Sentry SDK init.
 var meter gosentry.Meter
 
+// Patterns to scrub sensitive data from Sentry events.
+var (
+	tokenPattern = regexp.MustCompile(`(?i)access_token\s*=\s*[^\s&"']+`)
+	coordPattern = regexp.MustCompile(`(?i)(lat|lon|lng)\s*=\s*[^\s&"']+`)
+)
+
 // beforeSend scrubs sensitive data from Sentry events to prevent leaking API keys, addresses, and coordinates.
 func beforeSend(event *gosentry.Event, hint *gosentry.EventHint) *gosentry.Event {
 	if event == nil {
-		return event
+		return nil
 	}
-
-	// Patterns to scrub
-	tokenPattern := regexp.MustCompile(`(?i)access_token\s*=\s*[^\s&"']+`)
-	coordPattern := regexp.MustCompile(`(?i)(lat|lon)\s*=\s*[^\s&"']+`)
 
 	// Scrub in event message
 	if event.Message != "" {
@@ -33,14 +35,15 @@ func beforeSend(event *gosentry.Event, hint *gosentry.EventHint) *gosentry.Event
 	}
 
 	// Scrub in exception values
-	for _, exception := range event.Exception {
-		if exception.Value != "" {
-			exception.Value = tokenPattern.ReplaceAllString(exception.Value, "***")
-			exception.Value = coordPattern.ReplaceAllString(exception.Value, "***")
+	for i := range event.Exception {
+		ex := &event.Exception[i]
+		if ex.Value != "" {
+			ex.Value = tokenPattern.ReplaceAllString(ex.Value, "***")
+			ex.Value = coordPattern.ReplaceAllString(ex.Value, "***")
 		}
-		if exception.Module != "" {
-			exception.Module = tokenPattern.ReplaceAllString(exception.Module, "***")
-			exception.Module = coordPattern.ReplaceAllString(exception.Module, "***")
+		if ex.Module != "" {
+			ex.Module = tokenPattern.ReplaceAllString(ex.Module, "***")
+			ex.Module = coordPattern.ReplaceAllString(ex.Module, "***")
 		}
 	}
 
