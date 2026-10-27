@@ -19,6 +19,7 @@ import { formatChannelInfo } from '../../meshtastic/display.js';
 import toast from '../../components/toast.js';
 import modal from '../../components/modal.js';
 import { navigate } from '../../app.js';
+import { escapeHtml } from '../../utils/html.js';
 
 /**
  * Render the manage Meshtastic channels page
@@ -531,18 +532,6 @@ async function handleEditChannel(channelId) {
 async function handleDeleteChannel(channelId) {
     // TODO: Implement direct channel deletion via v2 API
     toast.error('Channel deletion is not yet available in v2.');
-}
-
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
 }
 
 export function cleanup() {

@@ -7,18 +7,7 @@
 import { get, post } from '../api/client.js';
 import { navigate } from '../app.js';
 import toast from '../components/toast.js';
-
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
+import { escapeHtml } from '../utils/html.js';
 
 /**
  * Render the email verification page

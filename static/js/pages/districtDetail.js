@@ -9,6 +9,7 @@ import { initMap, addRegionsLayer, fitToBounds, destroyMap } from '../components
 import { renderMeshtasticCardHTML, initMeshtasticCardQR, bindMeshtasticCopyButtons } from '../components/meshtasticCard.js';
 import { isAuthenticated } from '../utils/store.js';
 import { getPrivateKey, decryptSecret } from '../crypto/index.js';
+import { escapeHtml } from '../utils/html.js';
 
 let districtId = null;
 let districtData = null;
@@ -105,7 +106,7 @@ async function renderDistrictPage(container) {
                 : '';
 
             html += `
-                <a href="/schools/${school.id}" class="card card--clickable" data-link>
+                <a href="/schools/${escapeHtml(encodeURIComponent(school.id))}" class="card card--clickable" data-link>
                     <div class="card__body">
                         <div style="display: flex; justify-content: space-between; align-items: start;">
                             <div>
@@ -242,7 +243,7 @@ async function loadMeshtasticChannels() {
         if (response.can_create) {
             channelsContainer.insertAdjacentHTML('beforeend', `
                 <div style="margin-top: var(--space-4);">
-                    <a href="/admin/meshtastic?district=${districtId}" class="btn btn--secondary" data-link>
+                    <a href="/admin/meshtastic?district=${escapeHtml(encodeURIComponent(districtId))}" class="btn btn--secondary" data-link>
                         Create Meshtastic Channel
                     </a>
                 </div>
@@ -284,15 +285,6 @@ function formatDistrictType(type) {
     return types[type] || type;
 }
 
-/**
- * Escape HTML to prevent XSS
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
 
 export function cleanup() {
     if (mapInstance) {

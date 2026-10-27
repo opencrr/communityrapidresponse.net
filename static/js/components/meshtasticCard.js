@@ -8,18 +8,7 @@ import { decodeMeshtasticURL } from '../meshtastic/decoder.js';
 import { formatChannelInfo } from '../meshtastic/display.js';
 import { renderQRCode } from './qrCode.js';
 import toast from './toast.js';
-
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
+import { escapeHtml } from '../utils/html.js';
 
 /**
  * Render the HTML for a single Meshtastic channel card body

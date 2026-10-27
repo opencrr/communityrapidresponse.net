@@ -6,6 +6,7 @@
 import { listMyConnections, listPendingProposals, respondToProposal, proposeConnection } from '../api/connections.js';
 import { listMyGroups, browseTopicBoard } from '../api/groups.js';
 import toast from '../components/toast.js';
+import { escapeHtml } from '../utils/html.js';
 
 let adminGroups = [];
 
@@ -181,7 +182,7 @@ function renderConnections(connections, listEl) {
                 const createdAt = formatDate(connection.created_at);
 
                 return `
-                    <a href="/connections/${connection.id}" class="connection-card" data-link>
+                    <a href="/connections/${escapeHtml(encodeURIComponent(connection.id))}" class="connection-card" data-link>
                         <div style="font-weight: 500;">${escapeHtml(connectionName)}</div>
                         <div class="connection-card__groups">
                             ${memberGroups.map(group =>
@@ -213,17 +214,6 @@ function formatDate(dateStr) {
     }
 }
 
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
 
 // ---------------------------------------------------------------------------
 // Topic Board (admin of active group only)

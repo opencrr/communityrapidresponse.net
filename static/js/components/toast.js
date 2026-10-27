@@ -3,6 +3,8 @@
  * Shows non-blocking notifications for success, error, warning, and info messages.
  */
 
+import { escapeHtml } from '../utils/html.js';
+
 const TOAST_DURATION = 5000; // 5 seconds
 const TOAST_CONTAINER_ID = 'toast-container';
 
@@ -99,17 +101,6 @@ export function warning(message, title = null) {
 
 export function info(message, title = null) {
     return showToast({ message, title, type: 'info' });
-}
-
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
 }
 
 // Add slide-out animation to stylesheet

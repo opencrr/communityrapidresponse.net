@@ -9,6 +9,7 @@ import { initMap, addRegionsLayer, destroyMap } from '../components/map.js';
 import { isAuthenticated } from '../utils/store.js';
 import { navigate } from '../app.js';
 import toast from '../components/toast.js';
+import { escapeHtml } from '../utils/html.js';
 
 let schoolMapInstance = null;
 
@@ -70,7 +71,7 @@ function renderSchoolDetail(container, school) {
                     <nav class="region-detail__breadcrumb">
                         <a href="/schools" data-link>All Schools</a>
                         ${school.district_id && school.district_name ? `
-                            &rsaquo; <a href="/school-districts/${school.district_id}" data-link>${escapeHtml(school.district_name)}</a>
+                            &rsaquo; <a href="/school-districts/${escapeHtml(encodeURIComponent(school.district_id))}" data-link>${escapeHtml(school.district_name)}</a>
                         ` : ''}
                         &rsaquo; ${escapeHtml(school.name)}
                     </nav>
@@ -127,7 +128,7 @@ function renderGroupSection(school, hasGroup) {
                     <p style="color: var(--color-gray-600); margin-bottom: var(--space-3);">
                         This school has a community group. View it for members, signal groups, and vouching.
                     </p>
-                    <a href="/groups/${school.group_id}" class="btn btn--primary" data-link>View Group</a>
+                    <a href="/groups/${escapeHtml(encodeURIComponent(school.group_id))}" class="btn btn--primary" data-link>View Group</a>
                 </div>
             </div>
         `;
@@ -228,16 +229,6 @@ function bindEvents(school) {
             }
         });
     }
-}
-
-/**
- * Escape HTML to prevent XSS
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
 }
 
 export function cleanup() {

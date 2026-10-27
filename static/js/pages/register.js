@@ -7,6 +7,7 @@ import { ApiError } from '../api/client.js';
 import toast from '../components/toast.js';
 import { navigate } from '../app.js';
 import { initializeEncryption } from '../crypto/index.js';
+import { escapeHtml } from '../utils/html.js';
 
 const MIN_PASSWORD_LENGTH = 12;
 
@@ -204,13 +205,6 @@ function showVerificationMessage(form, email) {
 
 export function cleanup() {
     // No cleanup needed
-}
-
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
 }
 
 export default { render, cleanup };

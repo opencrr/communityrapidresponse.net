@@ -16,6 +16,7 @@ import { getCurrentUser } from '../api/auth.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
 import { navigate } from '../app.js';
+import { escapeHtml } from '../utils/html.js';
 
 let availableRegions = [];
 
@@ -500,15 +501,6 @@ async function handleCancel() {
     }
 }
 
-/**
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
 
 export function cleanup() {
     // No cleanup needed

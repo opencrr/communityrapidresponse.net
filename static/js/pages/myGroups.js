@@ -9,6 +9,7 @@ import { getPendingRekeys, submitRekeys, getPendingGroupRotations, submitGroupRo
 import { isPostcardVerified } from '../utils/store.js';
 import toast from '../components/toast.js';
 import { getPrivateKey, unwrapDEK, wrapDEK, importPublicKey, decryptSecret, encryptForMembers } from '../crypto/index.js';
+import { escapeHtml } from '../utils/html.js';
 
 /**
  * Render the My Groups page
@@ -461,7 +462,7 @@ function renderGroupCard(group) {
     const roleBadge = renderRoleBadge(group.role);
 
     return `
-        <a href="/groups/${group.id}" class="group-card" data-link data-group-id="${group.id}">
+        <a href="/groups/${escapeHtml(encodeURIComponent(group.id))}" class="group-card" data-link data-group-id="${group.id}">
             <div class="group-card__name">${escapeHtml(group.name)}</div>
             ${roleBadge ? `<div style="margin-top: var(--space-1);">${roleBadge}</div>` : ''}
             <div class="group-card__meta">
@@ -527,24 +528,13 @@ function renderConnectionCard(connection) {
     const groupNames = memberGroups.map(g => escapeHtml(g.name)).join(' \u00b7 ');
 
     return `
-        <a href="/connections/${connection.id}" class="connection-card" data-link>
+        <a href="/connections/${escapeHtml(encodeURIComponent(connection.id))}" class="connection-card" data-link>
             <div style="font-weight: 500;">${escapeHtml(connectionName)}</div>
             ${groupNames ? `<div style="margin-top: var(--space-1); font-size: var(--font-size-sm); color: var(--color-gray-500);">${groupNames}</div>` : ''}
         </a>
     `;
 }
 
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} Escaped text
- */
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
 
 export function cleanup() {}
 
