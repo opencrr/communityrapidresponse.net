@@ -106,7 +106,7 @@ async function renderDistrictPage(container) {
                 : '';
 
             html += `
-                <a href="/schools/${school.id}" class="card card--clickable" data-link>
+                <a href="/schools/${escapeHtml(encodeURIComponent(school.id))}" class="card card--clickable" data-link>
                     <div class="card__body">
                         <div style="display: flex; justify-content: space-between; align-items: start;">
                             <div>
@@ -243,7 +243,7 @@ async function loadMeshtasticChannels() {
         if (response.can_create) {
             channelsContainer.insertAdjacentHTML('beforeend', `
                 <div style="margin-top: var(--space-4);">
-                    <a href="/admin/meshtastic?district=${districtId}" class="btn btn--secondary" data-link>
+                    <a href="/admin/meshtastic?district=${escapeHtml(encodeURIComponent(districtId))}" class="btn btn--secondary" data-link>
                         Create Meshtastic Channel
                     </a>
                 </div>

@@ -13,7 +13,7 @@ import { getPrivateKey, decryptSecret } from '../crypto/index.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
 import { navigate } from '../app.js';
-import { escapeHtml, safeUrl } from '../utils/html.js';
+import { escapeHtml } from '../utils/html.js';
 
 let mapInstance = null;
 
@@ -118,8 +118,6 @@ function renderRegionDetail(container, region, childRegions, groups, meshtasticC
         neighborhood: 'Neighborhood',
     };
 
-    const parentUrl = region.parent_id ? safeUrl(`/communities/${region.parent_id}`) : '';
-
     container.innerHTML = `
         <div class="page">
             <div class="page__container">
@@ -128,7 +126,7 @@ function renderRegionDetail(container, region, childRegions, groups, meshtasticC
                     <nav class="region-detail__breadcrumb">
                         <a href="/communities" data-link>All Communities</a>
                         ${region.parent_name ? `
-                            &rsaquo; <a href="${escapeHtml(parentUrl)}" data-link>${escapeHtml(region.parent_name)}</a>
+                            &rsaquo; <a href="/communities/${escapeHtml(encodeURIComponent(region.parent_id))}" data-link>${escapeHtml(region.parent_name)}</a>
                         ` : ''}
                         &rsaquo; ${escapeHtml(region.name)}
                     </nav>
@@ -200,7 +198,7 @@ function renderRegionDetail(container, region, childRegions, groups, meshtasticC
                             </h2>
                             <div class="dashboard-grid">
                                 ${childRegions.map(child => `
-                                    <a href="/communities/${child.id}" class="region-item" data-link>
+                                    <a href="/communities/${escapeHtml(encodeURIComponent(child.id))}" class="region-item" data-link>
                                         <span class="region-item__type">${formatRegionType(child.type)}</span>
                                         <div class="region-item__name">${escapeHtml(child.name)}</div>
                                         ${child.member_count !== undefined ? `
@@ -303,13 +301,13 @@ function renderRegionDetail(container, region, childRegions, groups, meshtasticC
                     <!-- Admin Actions (requires both postcard and vouch verification) -->
                     ${authenticated && userIsAdmin ? `
                         <div class="admin-actions mt-6">
-                            <a href="/admin/communities?parent=${region.id}" class="btn btn--secondary" data-link>
+                            <a href="/admin/communities?parent=${escapeHtml(encodeURIComponent(region.id))}" class="btn btn--secondary" data-link>
                                 Create Sub-community
                             </a>
-                            <a href="/admin/groups?region=${region.id}" class="btn btn--secondary" data-link>
+                            <a href="/admin/groups?region=${escapeHtml(encodeURIComponent(region.id))}" class="btn btn--secondary" data-link>
                                 Create Signal Group
                             </a>
-                            <a href="/admin/meshtastic?region=${region.id}" class="btn btn--secondary" data-link>
+                            <a href="/admin/meshtastic?region=${escapeHtml(encodeURIComponent(region.id))}" class="btn btn--secondary" data-link>
                                 Create Meshtastic Channel
                             </a>
                             ${userIsSuperuser ? `

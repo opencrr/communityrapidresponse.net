@@ -182,7 +182,7 @@ function renderConnections(connections, listEl) {
                 const createdAt = formatDate(connection.created_at);
 
                 return `
-                    <a href="/connections/${connection.id}" class="connection-card" data-link>
+                    <a href="/connections/${escapeHtml(encodeURIComponent(connection.id))}" class="connection-card" data-link>
                         <div style="font-weight: 500;">${escapeHtml(connectionName)}</div>
                         <div class="connection-card__groups">
                             ${memberGroups.map(group =>

@@ -105,7 +105,7 @@ async function loadMySchools() {
                     My Schools (${schools.length})
                 </h3>
                 ${schools.map(school => `
-                    <a href="/groups/${school.group_id}" class="region-item" data-link>
+                    <a href="/groups/${escapeHtml(encodeURIComponent(school.group_id))}" class="region-item" data-link>
                         <div class="region-item__name">${escapeHtml(school.school_name)}</div>
                         <div class="region-item__meta">
                             ${escapeHtml(school.city || '')}${school.city ? ', ' : ''}${escapeHtml(school.state)}
@@ -172,7 +172,7 @@ function plotSchoolsOnMap(schools) {
                     <div class="map-popup">
                         <h4 class="map-popup__title">${escapeHtml(school.name)}</h4>
                         <p class="map-popup__meta">${escapeHtml(school.city || '')}${school.city ? ', ' : ''}${escapeHtml(school.state)}</p>
-                        <a href="/schools/${school.id}" class="btn btn--primary btn--sm btn--block mt-2" data-link>
+                        <a href="/schools/${escapeHtml(encodeURIComponent(school.id))}" class="btn btn--primary btn--sm btn--block mt-2" data-link>
                             View Details
                         </a>
                     </div>
@@ -298,7 +298,7 @@ function renderResults(response, container) {
                     ${escapeHtml(state)} (${stateSchools.length})
                 </h3>
                 ${stateSchools.map(school => `
-                    <a href="/schools/${school.id}" class="region-item" data-link data-school-id="${school.id}">
+                    <a href="/schools/${escapeHtml(encodeURIComponent(school.id))}" class="region-item" data-link data-school-id="${school.id}">
                         <div class="region-item__name">
                             ${escapeHtml(school.name)}
                             ${school.group_id ? '<span class="badge badge--success" style="margin-left: var(--space-2); font-size: 0.7em;">Group</span>' : ''}
@@ -389,7 +389,7 @@ async function loadMore() {
                         <div class="map-popup">
                             <h4 class="map-popup__title">${escapeHtml(school.name)}</h4>
                             <p class="map-popup__meta">${escapeHtml(school.city || '')}${school.city ? ', ' : ''}${escapeHtml(school.state)}</p>
-                            <a href="/schools/${school.id}" class="btn btn--primary btn--sm btn--block mt-2" data-link>
+                            <a href="/schools/${escapeHtml(encodeURIComponent(school.id))}" class="btn btn--primary btn--sm btn--block mt-2" data-link>
                                 View Details
                             </a>
                         </div>

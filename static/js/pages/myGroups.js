@@ -9,7 +9,7 @@ import { getPendingRekeys, submitRekeys, getPendingGroupRotations, submitGroupRo
 import { isPostcardVerified } from '../utils/store.js';
 import toast from '../components/toast.js';
 import { getPrivateKey, unwrapDEK, wrapDEK, importPublicKey, decryptSecret, encryptForMembers } from '../crypto/index.js';
-import { escapeHtml, safeUrl } from '../utils/html.js';
+import { escapeHtml } from '../utils/html.js';
 
 /**
  * Render the My Groups page
@@ -460,10 +460,9 @@ function renderGroupCard(group) {
     const tags = group.topic_tags || [];
     const memberCount = group.member_count || 0;
     const roleBadge = renderRoleBadge(group.role);
-    const groupUrl = safeUrl(`/groups/${group.id}`);
 
     return `
-        <a href="${escapeHtml(groupUrl)}" class="group-card" data-link data-group-id="${group.id}">
+        <a href="/groups/${escapeHtml(encodeURIComponent(group.id))}" class="group-card" data-link data-group-id="${group.id}">
             <div class="group-card__name">${escapeHtml(group.name)}</div>
             ${roleBadge ? `<div style="margin-top: var(--space-1);">${roleBadge}</div>` : ''}
             <div class="group-card__meta">
@@ -529,7 +528,7 @@ function renderConnectionCard(connection) {
     const groupNames = memberGroups.map(g => escapeHtml(g.name)).join(' \u00b7 ');
 
     return `
-        <a href="/connections/${connection.id}" class="connection-card" data-link>
+        <a href="/connections/${escapeHtml(encodeURIComponent(connection.id))}" class="connection-card" data-link>
             <div style="font-weight: 500;">${escapeHtml(connectionName)}</div>
             ${groupNames ? `<div style="margin-top: var(--space-1); font-size: var(--font-size-sm); color: var(--color-gray-500);">${groupNames}</div>` : ''}
         </a>

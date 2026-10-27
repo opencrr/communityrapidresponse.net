@@ -65,10 +65,11 @@ test.describe('escapeHtml attribute XSS protection', () => {
         // Verify the group card exists
         await expect(groupCard).toBeVisible();
 
-        // Assert that the data-name attribute contains the escaped value
-        // The escapeHtml function should escape quotes as &quot;
+        // Assert that the data-name attribute contains the original malicious value
+        // getAttribute returns the decoded attribute value, not the escaped HTML entities
+        // When escapeHtml properly escapes quotes, the HTML parser decodes them back to the original
         const dataNameAttr = await groupCard.getAttribute('data-name');
-        expect(dataNameAttr).toBe('Test&quot; onmouseover=&quot;alert(&#x27;xss&#x27;)&quot; data-x=&quot;');
+        expect(dataNameAttr).toBe(maliciousName);
 
         // Verify no injected [onmouseover] attributes exist in the DOM
         // If the quote wasn't escaped, the injected onmouseover would break out
