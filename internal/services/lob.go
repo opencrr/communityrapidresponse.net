@@ -129,9 +129,9 @@ func (s *LobService) ValidateAddress(ctx context.Context, address *models.Addres
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", s.basicAuth())
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("address validation request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -141,7 +141,18 @@ func (s *LobService) ValidateAddress(ctx context.Context, address *models.Addres
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error: %s", string(body))
+		// Try to parse provider error code from response
+		var apiErr struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
+		_ = json.Unmarshal(body, &apiErr)
+
+		// Return error with status code and optional provider error code (never full body)
+		if apiErr.Code != "" {
+			return nil, fmt.Errorf("address validation API error (status %d, code %s)", resp.StatusCode, apiErr.Code)
+		}
+		return nil, fmt.Errorf("address validation API error (status %d)", resp.StatusCode)
 	}
 
 	// Parse Lob response
@@ -328,9 +339,9 @@ func (s *LobService) SendPostcard(ctx context.Context, address *models.Address, 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", s.basicAuth())
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return "", fmt.Errorf("postcard send request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -345,7 +356,7 @@ func (s *LobService) SendPostcard(ctx context.Context, address *models.Address, 
 			slog.Warn("lob api key is invalid, using mock mode")
 			return "mock_lob_" + verificationCode, nil
 		}
-		return "", fmt.Errorf("API error: %s", string(body))
+		return "", fmt.Errorf("postcard send API error (status %d)", resp.StatusCode)
 	}
 
 	// Parse response to get postcard ID

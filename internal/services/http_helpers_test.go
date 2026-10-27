@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -95,3 +98,76 @@ func (r *errorReader) Read(_ []byte) (int, error) {
 
 // Compile-time check that errorReader implements io.Reader.
 var _ io.Reader = (*errorReader)(nil)
+
+func TestDoSafeRequest_Success(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	client := &http.Client{}
+	req, _ := http.NewRequest("GET", server.URL+"/path?token=secret123&address=123MainSt", nil)
+
+	resp, err := doSafeRequest(client, req)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected OK response")
+	}
+	_ = resp.Body.Close()
+}
+
+func TestDoSafeRequest_ConnectionError(t *testing.T) {
+	client := &http.Client{}
+	req, _ := http.NewRequest("GET", "http://127.0.0.1:1/invalid", nil)
+
+	resp, err := doSafeRequest(client, req)
+	if err == nil {
+		t.Fatal("expected error for connection failure")
+	}
+	if resp != nil {
+		t.Fatal("expected no response on error")
+	}
+
+	errStr := err.Error()
+	if strings.Contains(errStr, "token") {
+		t.Fatalf("error should not contain token, got: %s", errStr)
+	}
+	if strings.Contains(errStr, "?") {
+		t.Fatalf("error should not contain query string, got: %s", errStr)
+	}
+	if !strings.Contains(errStr, "127.0.0.1:1") && !strings.Contains(errStr, "127.0.0.1") {
+		t.Fatalf("error should contain host, got: %s", errStr)
+	}
+}
+
+func TestDoSafeRequest_ClosedListener(t *testing.T) {
+	// Use a closed listener to simulate connection errors
+	listener, _ := net.Listen("tcp", "127.0.0.1:0")
+	addr := listener.Addr().String()
+	listener.Close()
+
+	client := &http.Client{}
+	req, _ := http.NewRequest("GET", "http://"+addr+"/path?token=secret&lat=37.7749&lng=-122.4194", nil)
+
+	resp, err := doSafeRequest(client, req)
+	if err == nil {
+		t.Fatal("expected error for closed listener")
+	}
+	if resp != nil {
+		t.Fatal("expected no response on error")
+	}
+
+	errStr := err.Error()
+	if strings.Contains(errStr, "token") || strings.Contains(errStr, "secret") {
+		t.Fatalf("error should not contain token, got: %s", errStr)
+	}
+	if strings.Contains(errStr, "37.7749") || strings.Contains(errStr, "122.4194") {
+		t.Fatalf("error should not contain coordinates, got: %s", errStr)
+	}
+	if strings.Contains(errStr, "?") {
+		t.Fatalf("error should not contain query string, got: %s", errStr)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
 
 	gosentry "github.com/getsentry/sentry-go"
 	"github.com/getsentry/sentry-go/attribute"
@@ -14,6 +15,43 @@ import (
 // meter holds the global Sentry meter for custom metrics.
 // It is initialized by initMeter() after Sentry SDK init.
 var meter gosentry.Meter
+
+// beforeSend scrubs sensitive data from Sentry events to prevent leaking API keys, addresses, and coordinates.
+func beforeSend(event *gosentry.Event, hint *gosentry.EventHint) *gosentry.Event {
+	if event == nil {
+		return event
+	}
+
+	// Patterns to scrub
+	tokenPattern := regexp.MustCompile(`(?i)access_token\s*=\s*[^\s&"']+`)
+	coordPattern := regexp.MustCompile(`(?i)(lat|lon)\s*=\s*[^\s&"']+`)
+
+	// Scrub in event message
+	if event.Message != "" {
+		event.Message = tokenPattern.ReplaceAllString(event.Message, "***")
+		event.Message = coordPattern.ReplaceAllString(event.Message, "***")
+	}
+
+	// Scrub in exception values
+	for _, exception := range event.Exception {
+		if exception.Value != "" {
+			exception.Value = tokenPattern.ReplaceAllString(exception.Value, "***")
+			exception.Value = coordPattern.ReplaceAllString(exception.Value, "***")
+		}
+		if exception.Module != "" {
+			exception.Module = tokenPattern.ReplaceAllString(exception.Module, "***")
+			exception.Module = coordPattern.ReplaceAllString(exception.Module, "***")
+		}
+	}
+
+	// Scrub in request URL
+	if event.Request != nil && event.Request.URL != "" {
+		event.Request.URL = tokenPattern.ReplaceAllString(event.Request.URL, "***")
+		event.Request.URL = coordPattern.ReplaceAllString(event.Request.URL, "***")
+	}
+
+	return event
+}
 
 // Init initializes the Sentry SDK. If cfg.DSN is empty, Sentry is disabled (no-op).
 func Init(cfg *config.SentryConfig) error {
@@ -29,6 +67,7 @@ func Init(cfg *config.SentryConfig) error {
 		TracesSampleRate: cfg.TracesSampleRate,
 		EnableTracing:    cfg.TracesSampleRate > 0,
 		Debug:            cfg.Debug,
+		BeforeSend:       beforeSend,
 	}
 
 	err := gosentry.Init(opts)

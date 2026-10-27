@@ -99,9 +99,9 @@ func (s *MapboxService) geocodeAddressWithURL(ctx context.Context, apiURL string
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("geocoding request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -111,7 +111,7 @@ func (s *MapboxService) geocodeAddressWithURL(ctx context.Context, apiURL string
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error: %s", string(body))
+		return nil, fmt.Errorf("geocoding API error (status %d)", resp.StatusCode)
 	}
 
 	// Parse response
@@ -210,9 +210,9 @@ func (s *MapboxService) ReverseGeocode(ctx context.Context, lat, lng float64) (*
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("reverse geocoding request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -222,7 +222,7 @@ func (s *MapboxService) ReverseGeocode(ctx context.Context, lat, lng float64) (*
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error: %s", string(body))
+		return nil, fmt.Errorf("reverse geocoding API error (status %d)", resp.StatusCode)
 	}
 
 	// Parse response
@@ -285,22 +285,18 @@ func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, g
 		ctx = span.Context()
 	}
 
-	addressCity := ""
-	if address != nil {
-		addressCity = address.City
-	}
-	slog.Debug("get city boundary called", "boundary_type", geocodeResult.BoundaryType, "boundary_name", geocodeResult.BoundaryName, "address_city", addressCity)
+	slog.Debug("get city boundary called", "boundary_type", geocodeResult.BoundaryType, "boundary_name", geocodeResult.BoundaryName)
 
 	// Always try city name lookup first if we have a city in the address
 	// This is more reliable than coordinate-based lookup which may return county boundaries
 	if address != nil && address.City != "" {
 		cityBoundary, err := s.fetchCityBoundaryByName(ctx, address.City, address.State, lat, lng)
 		if err == nil && cityBoundary != nil {
-			slog.Debug("found city boundary via name lookup", "city", address.City)
+			slog.Debug("found city boundary via name lookup")
 			return cityBoundary, nil
 		}
 		if err != nil {
-			slog.Warn("city name lookup failed, trying coordinate-based lookup", "city", address.City, "error", err)
+			slog.Warn("city name lookup failed, trying coordinate-based lookup", "error", err)
 		}
 	}
 
@@ -359,9 +355,9 @@ func (s *MapboxService) fetchOSMBoundary(ctx context.Context, lat, lng float64, 
 	// Nominatim requires a User-Agent header
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("osm boundary request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -491,9 +487,9 @@ func (s *MapboxService) fetchCityBoundaryByNameWithURL(ctx context.Context, apiU
 
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("city boundary search request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -654,9 +650,9 @@ func (s *MapboxService) searchStateBoundaryWithURL(ctx context.Context, apiURL, 
 
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("state boundary search request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -778,9 +774,9 @@ func (s *MapboxService) getCountyBoundaryWithURL(ctx context.Context, apiURL, co
 
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("county boundary request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -874,9 +870,9 @@ func (s *MapboxService) GetCountyForCoordinates(ctx context.Context, lat, lng fl
 
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("county lookup request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -981,9 +977,9 @@ func (s *MapboxService) getLocalityBoundaryWithURL(ctx context.Context, apiURL, 
 
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("locality boundary request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1135,9 +1131,9 @@ func (s *MapboxService) GetNeighborhoodBoundary(ctx context.Context, neighborhoo
 
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("neighborhood boundary request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
