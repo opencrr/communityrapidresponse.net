@@ -13,7 +13,7 @@ import { getPrivateKey, decryptSecret } from '../crypto/index.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
 import { navigate } from '../app.js';
-import { escapeHtml } from '../utils/html.js';
+import { escapeHtml, safeUrl } from '../utils/html.js';
 
 let mapInstance = null;
 
@@ -118,6 +118,8 @@ function renderRegionDetail(container, region, childRegions, groups, meshtasticC
         neighborhood: 'Neighborhood',
     };
 
+    const parentUrl = region.parent_id ? safeUrl(`/communities/${region.parent_id}`) : '';
+
     container.innerHTML = `
         <div class="page">
             <div class="page__container">
@@ -126,7 +128,7 @@ function renderRegionDetail(container, region, childRegions, groups, meshtasticC
                     <nav class="region-detail__breadcrumb">
                         <a href="/communities" data-link>All Communities</a>
                         ${region.parent_name ? `
-                            &rsaquo; <a href="/communities/${region.parent_id}" data-link>${escapeHtml(region.parent_name)}</a>
+                            &rsaquo; <a href="${escapeHtml(parentUrl)}" data-link>${escapeHtml(region.parent_name)}</a>
                         ` : ''}
                         &rsaquo; ${escapeHtml(region.name)}
                     </nav>

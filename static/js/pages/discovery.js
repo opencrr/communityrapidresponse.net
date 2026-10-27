@@ -10,7 +10,7 @@
 import { browseGroups } from '../api/groups.js';
 import { isVouchVerified } from '../utils/store.js';
 import toast from '../components/toast.js';
-import { escapeHtml } from '../utils/html.js';
+import { escapeHtml, safeUrl } from '../utils/html.js';
 
 let allBrowseGroups = [];
 
@@ -156,9 +156,10 @@ function renderGroupCards(groups, listEl) {
         const tags = group.topic_tags || [];
         const memberCount = group.member_count || 0;
         const createdAt = group.created_at ? formatDate(group.created_at) : '';
+        const groupUrl = safeUrl(`/groups/${group.id}`);
 
         return `
-            <a href="/groups/${group.id}" class="group-card" data-link data-group-id="${group.id}">
+            <a href="${escapeHtml(groupUrl)}" class="group-card" data-link data-group-id="${group.id}">
                 <div class="group-card__name">${escapeHtml(group.name)}</div>
                 ${truncatedDescription ? `
                     <div class="group-card__description">${escapeHtml(truncatedDescription)}</div>

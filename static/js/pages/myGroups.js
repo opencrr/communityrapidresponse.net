@@ -9,7 +9,7 @@ import { getPendingRekeys, submitRekeys, getPendingGroupRotations, submitGroupRo
 import { isPostcardVerified } from '../utils/store.js';
 import toast from '../components/toast.js';
 import { getPrivateKey, unwrapDEK, wrapDEK, importPublicKey, decryptSecret, encryptForMembers } from '../crypto/index.js';
-import { escapeHtml } from '../utils/html.js';
+import { escapeHtml, safeUrl } from '../utils/html.js';
 
 /**
  * Render the My Groups page
@@ -460,9 +460,10 @@ function renderGroupCard(group) {
     const tags = group.topic_tags || [];
     const memberCount = group.member_count || 0;
     const roleBadge = renderRoleBadge(group.role);
+    const groupUrl = safeUrl(`/groups/${group.id}`);
 
     return `
-        <a href="/groups/${group.id}" class="group-card" data-link data-group-id="${group.id}">
+        <a href="${escapeHtml(groupUrl)}" class="group-card" data-link data-group-id="${group.id}">
             <div class="group-card__name">${escapeHtml(group.name)}</div>
             ${roleBadge ? `<div style="margin-top: var(--space-1);">${roleBadge}</div>` : ''}
             <div class="group-card__meta">

@@ -5,7 +5,7 @@
 
 import { listMyInvitations, respondToInvitation } from '../api/groups.js';
 import toast from '../components/toast.js';
-import { escapeHtml } from '../utils/html.js';
+import { escapeHtml, safeUrl } from '../utils/html.js';
 
 /**
  * Render the group invitations page
@@ -77,12 +77,13 @@ function renderInvitations(invitations, listEl) {
         const groupName = invitation.group_name || 'Unknown Group';
         const inviterName = invitation.inviter_username || 'Someone';
         const createdAt = formatDate(invitation.created_at);
+        const groupUrl = safeUrl(`/groups/${invitation.group_id}`);
 
         return `
             <div class="invitation-card" data-invitation-id="${escapeHtml(invitation.id)}">
                 <div>
                     <div style="font-weight: 500;">
-                        <a href="/groups/${invitation.group_id}" data-link>${escapeHtml(groupName)}</a>
+                        <a href="${escapeHtml(groupUrl)}" data-link>${escapeHtml(groupName)}</a>
                     </div>
                     <div style="font-size: var(--font-size-sm); color: var(--color-gray-500); margin-top: var(--space-1);">
                         Invited by ${escapeHtml(inviterName)} &middot; ${createdAt}

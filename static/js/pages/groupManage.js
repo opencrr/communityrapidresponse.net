@@ -24,7 +24,7 @@ import { isSuperuser, getUser } from '../utils/store.js';
 import { navigate } from '../app.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
-import { escapeHtml } from '../utils/html.js';
+import { escapeHtml, safeUrl } from '../utils/html.js';
 
 let currentGroup = null;
 
@@ -87,13 +87,14 @@ export async function render(container, params) {
  */
 function renderManagePage(container, group) {
     const userIsSuperuser = isSuperuser();
+    const groupUrl = safeUrl(`/groups/${group.id}`);
 
     container.innerHTML = `
         <div class="page">
             <div class="page__container">
                 <nav class="region-detail__breadcrumb">
                     <a href="/groups/browse" data-link>Browse Groups</a>
-                    &rsaquo; <a href="/groups/${group.id}" data-link>${escapeHtml(group.name)}</a>
+                    &rsaquo; <a href="${escapeHtml(groupUrl)}" data-link>${escapeHtml(group.name)}</a>
                     &rsaquo; Manage
                 </nav>
 
