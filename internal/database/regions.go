@@ -942,6 +942,59 @@ func (r *RegionRepository) IsContainedInAdminRegion(ctx context.Context, userID 
 	return contained, nil
 }
 
+// IsGeometryContainedByParent checks if new geometry is contained by the parent region.
+// If parent has geometry, it must directly contain the new geometry.
+// If parent has no geometry, find the nearest ancestor with geometry and check containment there.
+// Returns (true, nil) if contained, (false, nil) if not contained, (false, error) on error.
+func (r *RegionRepository) IsGeometryContainedByParent(ctx context.Context, parentID string, newGeoJSON string) (bool, error) {
+	// Build ancestor chain with depth tracking to find nearest ancestor with geometry
+	// Use ST_AsGeoJSON to convert geometry to GeoJSON text format
+	query := `
+		WITH RECURSIVE ancestor_chain AS (
+			SELECT id, parent_region_id, geometry, 0 as depth
+			FROM geographic_regions
+			WHERE id = ?
+
+			UNION ALL
+
+			SELECT gr.id, gr.parent_region_id, gr.geometry, ac.depth + 1
+			FROM geographic_regions gr
+			INNER JOIN ancestor_chain ac ON gr.id = ac.parent_region_id
+			WHERE ac.depth < 100
+		)
+		SELECT ST_AsGeoJSON(geometry)
+		FROM ancestor_chain
+		WHERE geometry IS NOT NULL
+		ORDER BY depth ASC
+		LIMIT 1
+	`
+
+	var geometryJSON sql.NullString
+	err := r.db.QueryRowContext(ctx, query, parentID).Scan(&geometryJSON)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			// No ancestor with geometry found - cannot validate containment
+			return false, nil
+		}
+		return false, err
+	}
+
+	if !geometryJSON.Valid {
+		// No ancestor with geometry found
+		return false, nil
+	}
+
+	// Check if new geometry is contained by this ancestor
+	containQuery := `SELECT ST_Contains(ST_GeomFromGeoJSON(?), ST_GeomFromGeoJSON(?))`
+	var contained bool
+	err = r.db.QueryRowContext(ctx, containQuery, geometryJSON.String, newGeoJSON).Scan(&contained)
+	if err != nil {
+		return false, err
+	}
+
+	return contained, nil
+}
+
 // GetUserAdminRegions returns all regions where the user has admin access
 // Only returns regions for users who are currently both postcard_verified AND vouch_verified
 func (r *RegionRepository) GetUserAdminRegions(ctx context.Context, userID string) ([]models.GeographicRegion, error) {
