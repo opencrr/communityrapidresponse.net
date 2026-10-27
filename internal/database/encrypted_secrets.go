@@ -500,7 +500,10 @@ func (r *EncryptedSecretRepository) RevokeConnectionSecretKeysForGroup(ctx conte
 		FROM encrypted_secrets es
 		INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
 		WHERE sg.connection_id = ?
+		LOCK IN SHARE MODE
 	`
+	// Locking read: sees secrets committed after this transaction's snapshot was taken
+	// (e.g. a chat finalized while the departure waited on the connection lock).
 	rows, err := tx.QueryContext(ctx, secretIDsQuery, connID)
 	if err != nil {
 		return fmt.Errorf("get connection secrets: %w", err)

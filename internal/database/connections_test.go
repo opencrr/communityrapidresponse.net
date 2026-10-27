@@ -2601,3 +2601,112 @@ func TestGroupRepository_BlockGroup_DeclineFormationProposal(t *testing.T) {
 		t.Errorf("Expected ErrProposalNotPending, got %v", err)
 	}
 }
+
+// TestConnectionRepository_DepartureAfterFinalizationRevokesKey covers the reverse order:
+// the departure transaction has already fixed its read snapshot when the final chat vote
+// commits (with A's key, as A is still a member). The departure must still revoke A's key.
+func TestConnectionRepository_DepartureAfterFinalizationRevokesKey(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+
+	adminA := createConnectionTestUser(t, db, "admin_a_rev")
+	adminB := createConnectionTestUser(t, db, "admin_b_rev")
+	adminC := createConnectionTestUser(t, db, "admin_c_rev")
+	regionID := createConnectionTestRegion(t, db, "Reverse Race Region")
+	groupAID := createConnectionTestGroup(t, db, "Rev A", adminA, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Rev B", adminB, regionID)
+	groupCID := createConnectionTestGroup(t, db, "Rev C", adminC, regionID)
+
+	proposal, err := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID, groupCID},
+	})
+	if err != nil {
+		t.Fatalf("ProposeConnection failed: %v", err)
+	}
+	if _, err = repo.RespondToProposal(ctx, proposal.ID, groupBID, true); err != nil {
+		t.Fatalf("RespondToProposal B failed: %v", err)
+	}
+	result, err := repo.RespondToProposal(ctx, proposal.ID, groupCID, true)
+	if err != nil {
+		t.Fatalf("RespondToProposal C failed: %v", err)
+	}
+	connectionID := *result.ConnectionID
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID, groupCID}, []string{adminA, adminB, adminC}, []string{regionID}, []string{connectionID})
+	})
+
+	payload := "mock_encrypted_payload"
+	iv := "AAAAAAAAAAAAAAAAAAAAAAAA"
+	chat, err := repo.ProposeSignalChat(ctx, connectionID, groupBID, &models.ProposeConnectionChatRequest{
+		GroupName:        "Reverse Race Chat",
+		AccessLevel:      "admin_only",
+		EncryptedPayload: &payload,
+		EncryptionIV:     &iv,
+		WrappedKeys: []models.WrappedKeyEntry{
+			{UserID: adminA, WrappedDEK: "wrapped_a"},
+			{UserID: adminB, WrappedDEK: "wrapped_b"},
+			{UserID: adminC, WrappedDEK: "wrapped_c"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ProposeSignalChat failed: %v", err)
+	}
+	if _, err = repo.VoteOnChatProposal(ctx, chat.ID, groupAID, true); err != nil {
+		t.Fatalf("VoteOnChatProposal A failed: %v", err)
+	}
+
+	// Departure transaction fixes its snapshot with a plain read, as LeaveConnection does.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx failed: %v", err)
+	}
+	var memberCount int
+	if err = tx.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM connection_members WHERE connection_id = ?", connectionID,
+	).Scan(&memberCount); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("membership read failed: %v", err)
+	}
+
+	// Final vote commits while the departure is open: A (still a member) gets a key.
+	res, err := repo.VoteOnChatProposal(ctx, chat.ID, groupCID, true)
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("VoteOnChatProposal C failed: %v", err)
+	}
+	if res.Status != "approved" {
+		_ = tx.Rollback()
+		t.Fatalf("Expected approved, got %s", res.Status)
+	}
+
+	if err = removeGroupFromConnectionTx(ctx, tx, db, connectionID, groupAID); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("removeGroupFromConnectionTx failed: %v", err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatalf("Commit failed: %v", err)
+	}
+
+	countKeys := func(userID string) int {
+		var n int
+		if qErr := db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM encrypted_secret_keys k
+			JOIN encrypted_secrets es ON es.id = k.secret_id
+			JOIN signal_groups sg ON sg.id = es.signal_group_id
+			WHERE sg.connection_id = ? AND k.user_id = ?`, connectionID, userID,
+		).Scan(&n); qErr != nil {
+			t.Fatalf("count keys failed: %v", qErr)
+		}
+		return n
+	}
+	if n := countKeys(adminA); n != 0 {
+		t.Errorf("Expected departed admin A to have no key, got %d", n)
+	}
+	if n := countKeys(adminB); n == 0 {
+		t.Error("Expected admin B to keep a key")
+	}
+	if n := countKeys(adminC); n == 0 {
+		t.Error("Expected admin C to keep a key")
+	}
+}
