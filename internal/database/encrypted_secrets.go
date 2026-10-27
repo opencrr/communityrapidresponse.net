@@ -502,8 +502,9 @@ func (r *EncryptedSecretRepository) RevokeConnectionSecretKeysForGroup(ctx conte
 		WHERE sg.connection_id = ?
 		LOCK IN SHARE MODE
 	`
-	// Locking read: sees secrets committed after this transaction's snapshot was taken
-	// (e.g. a chat finalized while the departure waited on the connection lock).
+	// Locking reads here and below: they see rows committed after this transaction's
+	// snapshot was taken (e.g. a chat finalized while the departure waited on the
+	// connection lock, or another group that departed concurrently).
 	rows, err := tx.QueryContext(ctx, secretIDsQuery, connID)
 	if err != nil {
 		return fmt.Errorf("get connection secrets: %w", err)
@@ -527,7 +528,7 @@ func (r *EncryptedSecretRepository) RevokeConnectionSecretKeysForGroup(ctx conte
 	}
 
 	// Get users in the leaving group
-	leavingUsersQuery := `SELECT user_id FROM group_members WHERE group_id = ?`
+	leavingUsersQuery := `SELECT user_id FROM group_members WHERE group_id = ? LOCK IN SHARE MODE`
 	rows, err = tx.QueryContext(ctx, leavingUsersQuery, groupID)
 	if err != nil {
 		return fmt.Errorf("get leaving group users: %w", err)
@@ -556,6 +557,7 @@ func (r *EncryptedSecretRepository) RevokeConnectionSecretKeysForGroup(ctx conte
 		WHERE cm.connection_id = ?
 		AND cm.group_id != ?
 		AND gm.is_admin = TRUE
+		LOCK IN SHARE MODE
 	`
 	rows, err = tx.QueryContext(ctx, entitledQuery, connID, groupID)
 	if err != nil {
@@ -625,6 +627,7 @@ func (r *EncryptedSecretRepository) RevokeConnectionSecretKeysForGroup(ctx conte
 			INNER JOIN connection_members cm ON gm.group_id = cm.group_id
 			WHERE cm.connection_id = ?
 			AND gm.group_id != ?
+			LOCK IN SHARE MODE
 		`
 		rows, err = tx.QueryContext(ctx, survivingUsersQuery, connID, groupID)
 		if err != nil {

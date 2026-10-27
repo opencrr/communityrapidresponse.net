@@ -2710,3 +2710,254 @@ func TestConnectionRepository_DepartureAfterFinalizationRevokesKey(t *testing.T)
 		t.Error("Expected admin C to keep a key")
 	}
 }
+
+// setupThreeGroupConnection forms a connection of three groups, each with its own admin.
+func setupThreeGroupConnection(t *testing.T, db *DB, suffix string) (connectionID string, groupIDs, adminIDs [3]string) {
+	t.Helper()
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+
+	regionID := createConnectionTestRegion(t, db, "Three Group Region "+suffix)
+	for i, name := range []string{"a", "b", "c"} {
+		adminIDs[i] = createConnectionTestUser(t, db, "admin_"+name+"_"+suffix)
+		groupIDs[i] = createConnectionTestGroup(t, db, "Group "+name+" "+suffix, adminIDs[i], regionID)
+	}
+
+	proposal, err := repo.ProposeConnection(ctx, groupIDs[0], &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupIDs[1], groupIDs[2]},
+	})
+	if err != nil {
+		t.Fatalf("ProposeConnection failed: %v", err)
+	}
+	if _, err = repo.RespondToProposal(ctx, proposal.ID, groupIDs[1], true); err != nil {
+		t.Fatalf("RespondToProposal B failed: %v", err)
+	}
+	result, err := repo.RespondToProposal(ctx, proposal.ID, groupIDs[2], true)
+	if err != nil {
+		t.Fatalf("RespondToProposal C failed: %v", err)
+	}
+	if result.ConnectionID == nil {
+		t.Fatal("Expected connection to be formed")
+	}
+	connectionID = *result.ConnectionID
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, groupIDs[:], adminIDs[:], []string{regionID}, []string{connectionID})
+	})
+	return connectionID, groupIDs, adminIDs
+}
+
+// countPendingChatVotesForGroup counts pending votes by groupID on pending chat proposals.
+func countPendingChatVotesForGroup(t *testing.T, db *DB, connectionID, groupID string) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRowContext(context.Background(), `
+		SELECT COUNT(*) FROM connection_chat_proposal_votes v
+		JOIN connection_chat_proposals p ON p.id = v.proposal_id
+		WHERE p.connection_id = ? AND p.status = 'pending'
+		AND v.group_id = ? AND v.status = 'pending'`, connectionID, groupID,
+	).Scan(&n); err != nil {
+		t.Fatalf("count pending votes failed: %v", err)
+	}
+	return n
+}
+
+// TestConnectionRepository_ProposalCommittedDuringEvictionIsDeclined: the eviction transaction
+// (BlockGroup) fixes its snapshot with its shared-connection lookup, then a chat proposal that
+// includes a pending vote for the evicted group commits before the eviction takes the connection
+// lock. The eviction must still decline it so it cannot stall or finalize.
+func TestConnectionRepository_ProposalCommittedDuringEvictionIsDeclined(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+	connectionID, groups, admins := setupThreeGroupConnection(t, db, "evict_prop")
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx failed: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var shared int
+	if err = tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM connection_members cm_blocker
+		JOIN connection_members cm_blocked ON cm_blocker.connection_id = cm_blocked.connection_id
+		WHERE cm_blocker.group_id = ? AND cm_blocked.group_id = ?`, groups[2], groups[0],
+	).Scan(&shared); err != nil {
+		t.Fatalf("snapshot read failed: %v", err)
+	}
+
+	payload := "mock_encrypted_payload"
+	iv := "AAAAAAAAAAAAAAAAAAAAAAAA"
+	chat, err := repo.ProposeSignalChat(ctx, connectionID, groups[1], &models.ProposeConnectionChatRequest{
+		GroupName:        "Evict Race Chat",
+		AccessLevel:      "admin_only",
+		EncryptedPayload: &payload,
+		EncryptionIV:     &iv,
+		WrappedKeys: []models.WrappedKeyEntry{
+			{UserID: admins[0], WrappedDEK: "wrapped_a"},
+			{UserID: admins[1], WrappedDEK: "wrapped_b"},
+			{UserID: admins[2], WrappedDEK: "wrapped_c"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ProposeSignalChat failed: %v", err)
+	}
+
+	if err = evictBlockedFromSharedConnectionsTx(ctx, tx, groups[2], groups[0], db); err != nil {
+		t.Fatalf("evictBlockedFromSharedConnectionsTx failed: %v", err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatalf("Commit failed: %v", err)
+	}
+
+	if n := countPendingChatVotesForGroup(t, db, connectionID, groups[0]); n != 0 {
+		t.Errorf("Expected no pending vote to survive for evicted group, got %d", n)
+	}
+	if _, err = repo.VoteOnChatProposal(ctx, chat.ID, groups[2], true); !errors.Is(err, ErrChatProposalNotPending) {
+		t.Errorf("Expected declined proposal to reject further votes with ErrChatProposalNotPending, got %v", err)
+	}
+	var signalGroups int
+	if err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM signal_groups WHERE connection_id = ?", connectionID).Scan(&signalGroups); err != nil {
+		t.Fatalf("count signal groups failed: %v", err)
+	}
+	if signalGroups != 0 {
+		t.Errorf("Expected no signal group to be created, got %d", signalGroups)
+	}
+}
+
+// TestConnectionRepository_ConcurrentProposalAndLeave overlaps ProposeSignalChat with
+// LeaveConnection on the same connection. Whichever acquires the connection lock first, no
+// pending vote may survive for the departed group.
+func TestConnectionRepository_ConcurrentProposalAndLeave(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+	connectionID, groups, _ := setupThreeGroupConnection(t, db, "conc_prop")
+
+	// Hold the connection lock so both operations queue up behind it and then race.
+	holder, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx failed: %v", err)
+	}
+	if _, err = holder.ExecContext(ctx, "SELECT id FROM connections WHERE id = ? FOR UPDATE", connectionID); err != nil {
+		_ = holder.Rollback()
+		t.Fatalf("lock connection failed: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	var proposeErr, leaveErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, proposeErr = repo.ProposeSignalChat(ctx, connectionID, groups[1], &models.ProposeConnectionChatRequest{
+			GroupName:   "Concurrent Chat",
+			AccessLevel: "all_members",
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		leaveErr = repo.LeaveConnection(ctx, connectionID, groups[0])
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if err = holder.Commit(); err != nil {
+		t.Fatalf("Commit holder failed: %v", err)
+	}
+	wg.Wait()
+
+	if proposeErr != nil {
+		t.Fatalf("ProposeSignalChat failed: %v", proposeErr)
+	}
+	if leaveErr != nil {
+		t.Fatalf("LeaveConnection failed: %v", leaveErr)
+	}
+
+	var aMember int
+	if err = db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM connection_members WHERE connection_id = ? AND group_id = ?", connectionID, groups[0],
+	).Scan(&aMember); err != nil {
+		t.Fatalf("membership check failed: %v", err)
+	}
+	if aMember != 0 {
+		t.Errorf("Expected group A to have left, still a member")
+	}
+	if n := countPendingChatVotesForGroup(t, db, connectionID, groups[0]); n != 0 {
+		t.Errorf("Expected no pending vote to survive for departed group, got %d", n)
+	}
+}
+
+// TestConnectionRepository_ConcurrentDeparturesDissolve: with groups A/B/C, B's departure
+// transaction fixes its snapshot (seeing three members), A leaves and commits, then B's
+// departure completes. Only C remains, so the connection must be dissolved.
+func TestConnectionRepository_ConcurrentDeparturesDissolve(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+	connectionID, groups, _ := setupThreeGroupConnection(t, db, "conc_leave")
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx failed: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var memberCount int
+	if err = tx.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM connection_members WHERE connection_id = ?", connectionID,
+	).Scan(&memberCount); err != nil {
+		t.Fatalf("snapshot read failed: %v", err)
+	}
+	if memberCount != 3 {
+		t.Fatalf("Expected 3 members, got %d", memberCount)
+	}
+
+	if err = repo.LeaveConnection(ctx, connectionID, groups[0]); err != nil {
+		t.Fatalf("LeaveConnection A failed: %v", err)
+	}
+
+	// B is evicted by C's block in the transaction whose snapshot predates A's departure.
+	if err = evictBlockedFromSharedConnectionsTx(ctx, tx, groups[2], groups[1], db); err != nil {
+		t.Fatalf("evictBlockedFromSharedConnectionsTx failed: %v", err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatalf("Commit failed: %v", err)
+	}
+
+	var exists bool
+	if err = db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM connections WHERE id = ?)", connectionID).Scan(&exists); err != nil {
+		t.Fatalf("connection check failed: %v", err)
+	}
+	if exists {
+		t.Error("Expected connection with a single remaining member to be dissolved")
+	}
+}
+
+// TestConnectionRepository_ConcurrentLeavesDissolve overlaps two LeaveConnection calls on a
+// three-group connection; after both complete, the connection must be dissolved.
+func TestConnectionRepository_ConcurrentLeavesDissolve(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+	connectionID, groups, _ := setupThreeGroupConnection(t, db, "conc_leaves")
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = repo.LeaveConnection(ctx, connectionID, groups[i])
+		}(i)
+	}
+	wg.Wait()
+	for i, e := range errs {
+		if e != nil {
+			t.Fatalf("LeaveConnection %d failed: %v", i, e)
+		}
+	}
+
+	var exists bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM connections WHERE id = ?)", connectionID).Scan(&exists); err != nil {
+		t.Fatalf("connection check failed: %v", err)
+	}
+	if exists {
+		t.Error("Expected connection with a single remaining member to be dissolved")
+	}
+}

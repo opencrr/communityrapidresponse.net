@@ -724,41 +724,17 @@ func removeGroupFromConnectionTx(ctx context.Context, tx *sql.Tx, db *DB, connec
 	}
 
 	// Decline pending connection_chat_proposals where the departing group has a pending vote.
-	// This prevents the proposal from stalling.
-	proposalRows, err := tx.QueryContext(ctx, `
-		SELECT ccp.id
-		FROM connection_chat_proposals ccp
+	// This prevents the proposal from stalling. UPDATE is a current read, so it also sees
+	// proposals committed after this transaction's snapshot was taken.
+	_, err = tx.ExecContext(ctx, `
+		UPDATE connection_chat_proposals ccp
+		INNER JOIN connection_chat_proposal_votes ccpv ON ccpv.proposal_id = ccp.id
+		SET ccp.status = 'declined'
 		WHERE ccp.connection_id = ? AND ccp.status = 'pending'
-		AND EXISTS (
-			SELECT 1 FROM connection_chat_proposal_votes ccpv
-			WHERE ccpv.proposal_id = ccp.id AND ccpv.group_id = ? AND ccpv.status = 'pending'
-		)
+		AND ccpv.group_id = ? AND ccpv.status = 'pending'
 	`, connectionID, groupID)
 	if err != nil {
-		return fmt.Errorf("find pending chat proposals: %w", err)
-	}
-	defer func() { _ = proposalRows.Close() }()
-
-	var chatProposalIDs []string
-	for proposalRows.Next() {
-		var proposalID string
-		if scanErr := proposalRows.Scan(&proposalID); scanErr != nil {
-			return fmt.Errorf("scan chat proposal id: %w", scanErr)
-		}
-		chatProposalIDs = append(chatProposalIDs, proposalID)
-	}
-	if rowsErr := proposalRows.Err(); rowsErr != nil {
-		return fmt.Errorf("iterate chat proposals: %w", rowsErr)
-	}
-
-	for _, proposalID := range chatProposalIDs {
-		_, err := tx.ExecContext(ctx,
-			"UPDATE connection_chat_proposals SET status = 'declined' WHERE id = ? AND status = 'pending'",
-			proposalID,
-		)
-		if err != nil {
-			return fmt.Errorf("decline chat proposal: %w", err)
-		}
+		return fmt.Errorf("decline chat proposals: %w", err)
 	}
 
 	// Remove the member
@@ -770,10 +746,11 @@ func removeGroupFromConnectionTx(ctx context.Context, tx *sql.Tx, db *DB, connec
 		return fmt.Errorf("delete member: %w", err)
 	}
 
-	// Count remaining members
+	// Count remaining members with a locking read so a concurrent departure that
+	// committed after this transaction's snapshot is counted as gone.
 	var remainingCount int
 	err = tx.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM connection_members WHERE connection_id = ?",
+		"SELECT COUNT(*) FROM connection_members WHERE connection_id = ? LOCK IN SHARE MODE",
 		connectionID,
 	).Scan(&remainingCount)
 	if err != nil {
@@ -803,6 +780,11 @@ func removeGroupFromConnectionTx(ctx context.Context, tx *sql.Tx, db *DB, connec
 // LeaveConnection removes a group from a connection. If only 1 or 0 remain, the connection is deleted.
 func (r *ConnectionRepository) LeaveConnection(ctx context.Context, connectionID, groupID string) error {
 	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		// Lock the connection before any plain read fixes the REPEATABLE READ snapshot.
+		if _, err := tx.ExecContext(ctx, "SELECT id FROM connections WHERE id = ? FOR UPDATE", connectionID); err != nil {
+			return fmt.Errorf("lock connection: %w", err)
+		}
+
 		// Verify membership
 		var memberCount int
 		err := tx.QueryRowContext(ctx,
@@ -978,16 +960,18 @@ func (r *ConnectionRepository) ProposeSignalChat(ctx context.Context, connection
 	var result *models.ConnectionChatProposalWithVotes
 
 	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
-		// Verify connection exists
-		var connExists bool
+		// Verify the connection exists and lock it, serializing proposal creation with
+		// departures (removeGroupFromConnectionTx takes the same lock). This is the first
+		// statement, so the later plain reads see any departure committed before it.
+		var lockedConnectionID string
 		checkErr := tx.QueryRowContext(ctx,
-			"SELECT EXISTS(SELECT 1 FROM connections WHERE id = ?)", connectionID,
-		).Scan(&connExists)
+			"SELECT id FROM connections WHERE id = ? FOR UPDATE", connectionID,
+		).Scan(&lockedConnectionID)
+		if checkErr == sql.ErrNoRows {
+			return ErrConnectionNotFound
+		}
 		if checkErr != nil {
 			return fmt.Errorf("check connection: %w", checkErr)
-		}
-		if !connExists {
-			return ErrConnectionNotFound
 		}
 
 		// Verify proposer is a member
