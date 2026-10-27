@@ -680,9 +680,175 @@ func (r *EncryptedSecretRepository) RevokeConnectionSecretKeysForGroup(ctx conte
 	return nil
 }
 
+// RevokeConnectionChatKeysForUser deletes encrypted_secret_keys for a user being removed/demoted from a group,
+// covering connection-chat secrets of every connection the group belongs to.
+// Only deletes keys when the user is no longer entitled through any other member group of that connection.
+// Flags group_rotation_pending for the survivors of each affected secret.
+func (r *EncryptedSecretRepository) RevokeConnectionChatKeysForUser(ctx context.Context, tx *sql.Tx, groupID, userID string) error {
+	// Get all connections that this group belongs to
+	connectionsQuery := `
+		SELECT DISTINCT connection_id
+		FROM connection_members
+		WHERE group_id = ?
+	`
+	rows, err := tx.QueryContext(ctx, connectionsQuery, groupID)
+	if err != nil {
+		return fmt.Errorf("get connections for group: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var connectionIDs []string
+	for rows.Next() {
+		var connID string
+		if err := rows.Scan(&connID); err != nil {
+			return fmt.Errorf("scan connection id: %w", err)
+		}
+		connectionIDs = append(connectionIDs, connID)
+	}
+	if err = rows.Err(); err != nil {
+		return fmt.Errorf("iterate connections: %w", err)
+	}
+
+	// For each connection, revoke the user's keys if not entitled through another group
+	for _, connID := range connectionIDs {
+		// Get all encrypted secrets for this connection
+		secretIDsQuery := `
+			SELECT DISTINCT es.id
+			FROM encrypted_secrets es
+			INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
+			WHERE sg.connection_id = ?
+			LOCK IN SHARE MODE
+		`
+		secretRows, err := tx.QueryContext(ctx, secretIDsQuery, connID)
+		if err != nil {
+			return fmt.Errorf("get connection secrets: %w", err)
+		}
+		defer func() { _ = secretRows.Close() }()
+
+		var secretIDs []string
+		for secretRows.Next() {
+			var secretID string
+			if err := secretRows.Scan(&secretID); err != nil {
+				return fmt.Errorf("scan secret id: %w", err)
+			}
+			secretIDs = append(secretIDs, secretID)
+		}
+		if err = secretRows.Err(); err != nil {
+			return fmt.Errorf("iterate secrets: %w", err)
+		}
+
+		if len(secretIDs) == 0 {
+			continue
+		}
+
+		// Check if user is entitled through any other member group of this connection
+		// Users are entitled to connection-chat secrets if they're admins in a member group
+		entitledQuery := `
+			SELECT EXISTS(
+				SELECT 1
+				FROM group_members gm
+				INNER JOIN connection_members cm ON gm.group_id = cm.group_id
+				WHERE cm.connection_id = ?
+				AND gm.user_id = ?
+				AND gm.is_admin = TRUE
+				AND cm.group_id != ?
+			)
+		`
+		var isEntitled bool
+		if err := tx.QueryRowContext(ctx, entitledQuery, connID, userID, groupID).Scan(&isEntitled); err != nil {
+			return fmt.Errorf("check user entitlement: %w", err)
+		}
+
+		// If user is not entitled through another group, delete their keys
+		if !isEntitled {
+			deleteQuery := `
+				DELETE FROM encrypted_secret_keys
+				WHERE user_id = ?
+				AND secret_id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(secretIDs)), ",") + `)
+			`
+			args := make([]interface{}, 0, len(secretIDs)+1)
+			args = append(args, userID)
+			for _, sID := range secretIDs {
+				args = append(args, sID)
+			}
+
+			result, err := tx.ExecContext(ctx, deleteQuery, args...)
+			if err != nil {
+				return fmt.Errorf("delete user connection keys: %w", err)
+			}
+
+			rowsDeleted, err := result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("get rows deleted: %w", err)
+			}
+
+			// Flag group_rotation_pending on surviving users if any keys were deleted
+			if rowsDeleted > 0 {
+				survivingQuery := `
+					SELECT DISTINCT gm.user_id
+					FROM group_members gm
+					INNER JOIN connection_members cm ON gm.group_id = cm.group_id
+					WHERE cm.connection_id = ?
+					AND gm.user_id != ?
+					LOCK IN SHARE MODE
+				`
+				survRows, err := tx.QueryContext(ctx, survivingQuery, connID, userID)
+				if err != nil {
+					return fmt.Errorf("get surviving users: %w", err)
+				}
+				defer func() { _ = survRows.Close() }()
+
+				var survivingUserIDs []string
+				for survRows.Next() {
+					var uid string
+					if err := survRows.Scan(&uid); err != nil {
+						return fmt.Errorf("scan surviving user id: %w", err)
+					}
+					survivingUserIDs = append(survivingUserIDs, uid)
+				}
+				if err = survRows.Err(); err != nil {
+					return fmt.Errorf("iterate surviving users: %w", err)
+				}
+
+				// Flag group_rotation_pending for surviving users
+				if len(survivingUserIDs) > 0 {
+					secretPlaceholders := make([]string, len(secretIDs))
+					userPlaceholders := make([]string, len(survivingUserIDs))
+					updateArgs := make([]interface{}, 0, len(secretIDs)+len(survivingUserIDs))
+
+					for i, sID := range secretIDs {
+						secretPlaceholders[i] = "?"
+						updateArgs = append(updateArgs, sID)
+					}
+					for i, uid := range survivingUserIDs {
+						userPlaceholders[i] = "?"
+						updateArgs = append(updateArgs, uid)
+					}
+
+					// #nosec G201 -- SQL string is parameterized with ? placeholders; no user input in format
+					updateQuery := fmt.Sprintf(`
+						UPDATE encrypted_secret_keys
+						SET group_rotation_pending = TRUE
+						WHERE secret_id IN (%s)
+						AND user_id IN (%s)
+					`, strings.Join(secretPlaceholders, ","), strings.Join(userPlaceholders, ","))
+
+					if _, err := tx.ExecContext(ctx, updateQuery, updateArgs...); err != nil {
+						return fmt.Errorf("flag group rotation for survivors: %w", err)
+					}
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
 // RevokeGroupSecretKeysForUser deletes encrypted_secret_keys for a user leaving a group
 // and flags rekey_needed=TRUE on the remaining recipients' rows for those secrets.
+// Also revokes connection-chat secrets where the user is no longer entitled through another group.
 func (r *EncryptedSecretRepository) RevokeGroupSecretKeysForUser(ctx context.Context, tx *sql.Tx, groupID, userID string) error {
+	// Revoke keys for signal groups owned by this group
 	deleteQuery := `
 		DELETE esk FROM encrypted_secret_keys esk
 		JOIN encrypted_secrets es ON esk.secret_id = es.id
@@ -702,6 +868,11 @@ func (r *EncryptedSecretRepository) RevokeGroupSecretKeysForUser(ctx context.Con
 	`
 	if _, err := tx.ExecContext(ctx, flagQuery, groupID); err != nil {
 		return fmt.Errorf("flag group rotation for survivors: %w", err)
+	}
+
+	// Revoke connection-chat keys if user is no longer entitled through another group
+	if err := r.RevokeConnectionChatKeysForUser(ctx, tx, groupID, userID); err != nil {
+		return fmt.Errorf("revoke connection chat keys: %w", err)
 	}
 
 	return nil
