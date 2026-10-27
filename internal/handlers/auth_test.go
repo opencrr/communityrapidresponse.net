@@ -568,6 +568,58 @@ func TestAuthHandler_Login_MFAFlow(t *testing.T) {
 		}
 	})
 
+	t.Run("correct password login does not reset failed MFA attempts", func(t *testing.T) {
+		// Create a new test user with MFA enabled and some failed attempts
+		setupBody := map[string]string{
+			"username": "mfalogintest_reset",
+			"email":    "reset@mfalogintest.com",
+			"password": "securepassword123",
+		}
+		setupBytes, _ := json.Marshal(setupBody)
+		setupReq := httptest.NewRequest("POST", "/api/v1/auth/register", bytes.NewReader(setupBytes))
+		setupReq.Header.Set("Content-Type", "application/json")
+		setupRec := httptest.NewRecorder()
+		handler.Register(setupRec, setupReq)
+
+		var setupResp models.RegisterResponse
+		_ = json.NewDecoder(setupRec.Body).Decode(&setupResp)
+
+		// Enable MFA and set some failed attempts
+		_, _ = db.ExecContext(context.Background(),
+			"UPDATE users SET mfa_enabled = TRUE, mfa_setup_required = FALSE, mfa_secret = 'encrypted_secret', failed_mfa_attempts = 3 WHERE id = ?",
+			setupResp.UserID)
+
+		// Get initial failed attempts
+		initialUser, _ := userRepo.GetByID(context.Background(), setupResp.UserID)
+		if initialUser.FailedMFAAttempts != 3 {
+			t.Fatalf("Expected initial FailedMFAAttempts=3, got %d", initialUser.FailedMFAAttempts)
+		}
+
+		// Login with correct password
+		loginBody := map[string]string{
+			"email":    "reset@mfalogintest.com",
+			"password": "securepassword123",
+		}
+		loginBytes, _ := json.Marshal(loginBody)
+		loginReq := httptest.NewRequest("POST", "/api/v1/auth/login", bytes.NewReader(loginBytes))
+		loginReq.Header.Set("Content-Type", "application/json")
+		loginRec := httptest.NewRecorder()
+		handler.Login(loginRec, loginReq)
+
+		if loginRec.Code != http.StatusOK {
+			t.Errorf("Expected status 200, got %d: %s", loginRec.Code, loginRec.Body.String())
+		}
+
+		// Verify failed attempts were NOT reset
+		afterLoginUser, _ := userRepo.GetByID(context.Background(), setupResp.UserID)
+		if afterLoginUser.FailedMFAAttempts != 3 {
+			t.Errorf("Expected FailedMFAAttempts=3 after login, got %d (should not be reset)", afterLoginUser.FailedMFAAttempts)
+		}
+
+		// Cleanup
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", setupResp.UserID)
+	})
+
 	// Cleanup
 	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
 }

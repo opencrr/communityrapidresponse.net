@@ -623,7 +623,7 @@ func (r *UserRepository) SetEmailVerified(ctx context.Context, userID string, ve
 
 // UpdatePassword updates a user's password hash
 func (r *UserRepository) UpdatePassword(ctx context.Context, userID, newPasswordHash string) error {
-	query := `UPDATE users SET password_hash = ? WHERE id = ?`
+	query := `UPDATE users SET password_hash = ?, failed_mfa_attempts = 0, locked_until = NULL WHERE id = ?`
 	result, err := r.db.ExecContext(ctx, query, newPasswordHash, userID)
 	if err != nil {
 		return err
@@ -960,6 +960,30 @@ func (r *UserRepository) ResetFailedMFAAttempts(ctx context.Context, userID stri
 	return err
 }
 
+// SetMFALockout atomically sets locked_until and resets failed_mfa_attempts
+func (r *UserRepository) SetMFALockout(ctx context.Context, userID string, lockedUntil time.Time) error {
+	query := `UPDATE users SET locked_until = ?, failed_mfa_attempts = 0 WHERE id = ?`
+	result, err := r.db.ExecContext(ctx, query, lockedUntil.UTC(), userID)
+	if err != nil {
+		return err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return ErrUserNotFound
+	}
+	return nil
+}
+
+// ClearMFALockout clears both locked_until and failed_mfa_attempts
+func (r *UserRepository) ClearMFALockout(ctx context.Context, userID string) error {
+	query := `UPDATE users SET locked_until = NULL, failed_mfa_attempts = 0 WHERE id = ?`
+	_, err := r.db.ExecContext(ctx, query, userID)
+	return err
+}
+
 // GetUserStatus returns the minimal fields needed for token validation.
 // This is a lightweight query used by the middleware status cache.
 func (r *UserRepository) GetUserStatus(ctx context.Context, userID string) (*models.UserStatus, error) {
@@ -992,7 +1016,7 @@ func (r *UserRepository) InvalidateTokens(ctx context.Context, userID string) er
 
 // UpdatePasswordTx updates a user's password hash within a transaction
 func (r *UserRepository) UpdatePasswordTx(ctx context.Context, tx *sql.Tx, userID, newPasswordHash string) error {
-	query := `UPDATE users SET password_hash = ? WHERE id = ?`
+	query := `UPDATE users SET password_hash = ?, failed_mfa_attempts = 0, locked_until = NULL WHERE id = ?`
 	result, err := tx.ExecContext(ctx, query, newPasswordHash, userID)
 	if err != nil {
 		return err

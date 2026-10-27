@@ -1089,8 +1089,8 @@ func TestE2E_MFABruteForceProtection(t *testing.T) {
 	}
 
 	t.Run("failed MFA attempts show remaining_attempts", func(t *testing.T) {
-		// Reset MFA attempts
-		_ = suite.userRepo.ResetFailedMFAAttempts(context.Background(), userID)
+		// Clear any prior lockout state
+		_ = suite.userRepo.ClearMFALockout(context.Background(), userID)
 
 		pendingToken := getPendingToken()
 
@@ -1116,8 +1116,9 @@ func TestE2E_MFABruteForceProtection(t *testing.T) {
 	})
 
 	t.Run("5th failed attempt returns 429", func(t *testing.T) {
-		// Reset and exhaust
-		_ = suite.userRepo.ResetFailedMFAAttempts(context.Background(), userID)
+		// Clear any prior lockout state
+		_ = suite.userRepo.ClearMFALockout(context.Background(), userID)
+
 		pendingToken := getPendingToken()
 
 		for i := 1; i <= 5; i++ {
@@ -1144,10 +1145,13 @@ func TestE2E_MFABruteForceProtection(t *testing.T) {
 	})
 
 	t.Run("locked user gets 429 immediately", func(t *testing.T) {
-		// Get pending token first (login resets counter), then set counter
+		// Clear any prior lockout state
+		_ = suite.userRepo.ClearMFALockout(context.Background(), userID)
+
+		// Get pending token, then set counter to threshold
 		pendingToken := getPendingToken()
 
-		// Set counter to threshold AFTER login
+		// Set counter to threshold
 		for i := 0; i < 5; i++ {
 			_, _ = suite.userRepo.IncrementFailedMFAAttempts(context.Background(), userID)
 		}
@@ -1162,7 +1166,10 @@ func TestE2E_MFABruteForceProtection(t *testing.T) {
 		}
 	})
 
-	t.Run("re-login resets MFA attempts", func(t *testing.T) {
+	t.Run("re-login preserves MFA attempts", func(t *testing.T) {
+		// Clear any prior lockout state
+		_ = suite.userRepo.ClearMFALockout(context.Background(), userID)
+
 		// Set some failed MFA attempts
 		_ = suite.userRepo.ResetFailedMFAAttempts(context.Background(), userID)
 		for i := 0; i < 3; i++ {
@@ -1175,13 +1182,13 @@ func TestE2E_MFABruteForceProtection(t *testing.T) {
 			t.Fatalf("Pre-condition: expected 3 failed MFA attempts, got %d", userBefore.FailedMFAAttempts)
 		}
 
-		// Re-login (this should reset MFA attempts)
+		// Re-login (counter should NOT be reset)
 		_ = getPendingToken()
 
-		// Verify counter was reset
+		// Verify counter was NOT reset
 		userAfter, _ := suite.userRepo.GetByID(context.Background(), userID)
-		if userAfter.FailedMFAAttempts != 0 {
-			t.Errorf("Expected FailedMFAAttempts=0 after re-login, got %d", userAfter.FailedMFAAttempts)
+		if userAfter.FailedMFAAttempts != 3 {
+			t.Errorf("Expected FailedMFAAttempts=3 after re-login, got %d", userAfter.FailedMFAAttempts)
 		}
 	})
 }

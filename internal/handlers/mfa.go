@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
@@ -271,7 +272,7 @@ func (h *MFAHandler) handleMFAFailure(w http.ResponseWriter, r *http.Request, us
 		// Fail closed: treat DB errors as lockout to prevent bypass
 		writeJSON(w, http.StatusTooManyRequests, map[string]interface{}{
 			"error":              "mfa_locked",
-			"message":            "Too many failed MFA attempts. Please log in again to retry.",
+			"message":            "Too many failed MFA attempts. Try again later.",
 			"remaining_attempts": 0,
 		})
 		return
@@ -284,6 +285,19 @@ func (h *MFAHandler) handleMFAFailure(w http.ResponseWriter, r *http.Request, us
 	}
 
 	if failedCount >= mfaLockoutThreshold {
+		// Lock the account for 15 minutes and reset the failed attempts counter atomically
+		lockedUntil := time.Now().Add(15 * time.Minute)
+		if lockErr := h.userRepo.SetMFALockout(r.Context(), userID, lockedUntil); lockErr != nil {
+			slog.WarnContext(r.Context(), "failed to lock account", "user_id", userID, "error", lockErr)
+			// Fail closed: treat lock failure as a 429 to prevent bypass
+			writeJSON(w, http.StatusTooManyRequests, map[string]interface{}{
+				"error":              "mfa_locked",
+				"message":            "Too many failed MFA attempts. Please try again later.",
+				"remaining_attempts": 0,
+			})
+			return
+		}
+
 		if h.auditRepo != nil {
 			logAuditError(r, h.auditRepo.Log(r.Context(), &userID, models.AuditActionMFALocked, nil, nil, map[string]string{
 				"failed_attempts": fmt.Sprintf("%d", failedCount),
@@ -291,7 +305,7 @@ func (h *MFAHandler) handleMFAFailure(w http.ResponseWriter, r *http.Request, us
 		}
 		writeJSON(w, http.StatusTooManyRequests, map[string]interface{}{
 			"error":              "mfa_locked",
-			"message":            "Too many failed MFA attempts. Please log in again to retry.",
+			"message":            "Too many failed MFA attempts. Please try again later.",
 			"remaining_attempts": 0,
 		})
 		return
@@ -347,6 +361,21 @@ func (h *MFAHandler) Verify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Check if account is locked
+	if user.LockedUntil != nil && time.Now().Before(*user.LockedUntil) {
+		if h.auditRepo != nil {
+			logAuditError(r, h.auditRepo.Log(r.Context(), &user.ID, models.AuditActionMFALocked, nil, nil, map[string]string{
+				"reason": "account_locked",
+			}), "mfa_locked")
+		}
+		writeJSON(w, http.StatusTooManyRequests, map[string]interface{}{
+			"error":              "mfa_locked",
+			"message":            "Too many failed MFA attempts. Please try again later.",
+			"remaining_attempts": 0,
+		})
+		return
+	}
+
 	// Check if MFA attempts are already exhausted
 	if user.FailedMFAAttempts >= mfaLockoutThreshold {
 		if h.auditRepo != nil {
@@ -357,7 +386,7 @@ func (h *MFAHandler) Verify(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusTooManyRequests, map[string]interface{}{
 			"error":              "mfa_locked",
-			"message":            "Too many failed MFA attempts. Please log in again to retry.",
+			"message":            "Too many failed MFA attempts. Please try again later.",
 			"remaining_attempts": 0,
 		})
 		return
