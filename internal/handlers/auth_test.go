@@ -72,6 +72,15 @@ func testJWTAuth() *middleware.JWTAuth {
 	})
 }
 
+func getUserByEmail(t *testing.T, db *database.DB, email string) *models.User {
+	userRepo := database.NewUserRepository(db)
+	user, err := userRepo.GetByEmail(context.Background(), email)
+	if err != nil {
+		t.Fatalf("Failed to get user by email %s: %v", email, err)
+	}
+	return user
+}
+
 func TestAuthHandler_Register(t *testing.T) {
 	db := testDB(t)
 	userRepo := database.NewUserRepository(db)
@@ -1876,10 +1885,12 @@ func TestAuthHandler_Login_BlockedUser(t *testing.T) {
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
+	blockedLoginTestUser := getUserByEmail(t, db, "user@blockedlogintest.com")
+
 	// Block the user
 	_, _ = db.ExecContext(context.Background(),
 		"UPDATE users SET is_blocked = TRUE, blocked_at = NOW(), block_reason = 'test block' WHERE id = ?",
-		registerResp.UserID)
+		blockedLoginTestUser.ID)
 
 	t.Run("blocked user cannot login", func(t *testing.T) {
 		body := map[string]string{
@@ -1909,7 +1920,7 @@ func TestAuthHandler_Login_BlockedUser(t *testing.T) {
 		// Unblock the user
 		_, _ = db.ExecContext(context.Background(),
 			"UPDATE users SET is_blocked = FALSE, blocked_at = NULL, block_reason = NULL, mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?",
-			registerResp.UserID)
+			blockedLoginTestUser.ID)
 
 		body := map[string]string{
 			"email":    "user@blockedlogintest.com",
@@ -1929,7 +1940,7 @@ func TestAuthHandler_Login_BlockedUser(t *testing.T) {
 	})
 
 	// Cleanup blocked login test user
-	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", blockedLoginTestUser.ID)
 }
 
 // =============================================================================
@@ -1962,8 +1973,10 @@ func TestAuthHandler_VerifyEmail(t *testing.T) {
 	var verifyEmailResp models.RegisterResponse
 	_ = json.NewDecoder(registerRec.Body).Decode(&verifyEmailResp)
 
+	verifyEmailTestUser := getUserByEmail(t, db, "user@verifyemailtest.com")
+
 	// Ensure email is NOT verified
-	_, _ = db.ExecContext(context.Background(), "UPDATE users SET email_verified = FALSE WHERE id = ?", verifyEmailResp.UserID)
+	_, _ = db.ExecContext(context.Background(), "UPDATE users SET email_verified = FALSE WHERE id = ?", verifyEmailTestUser.ID)
 
 	t.Run("missing token returns 400", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/v1/auth/verify-email", nil)
@@ -2491,14 +2504,14 @@ func TestAuthHandler_Login_AccountLockout(t *testing.T) {
 		// Reset for cleanup
 		_, _ = db.ExecContext(context.Background(),
 			"UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?",
-			registerResp.UserID)
+			lockoutTestUser.ID)
 	})
 
 	t.Run("successful login resets lockout counter", func(t *testing.T) {
 		// Set some failed attempts (but below threshold)
 		_, _ = db.ExecContext(context.Background(),
 			"UPDATE users SET failed_login_attempts = 5, locked_until = NULL WHERE id = ?",
-			registerResp.UserID)
+			lockoutTestUser.ID)
 
 		loginBody := map[string]string{
 			"email":    "user@lockouttest.com",
@@ -2517,7 +2530,7 @@ func TestAuthHandler_Login_AccountLockout(t *testing.T) {
 		// Verify counter was reset
 		var failedAttempts int
 		err := db.QueryRowContext(context.Background(),
-			"SELECT failed_login_attempts FROM users WHERE id = ?", registerResp.UserID).Scan(&failedAttempts)
+			"SELECT failed_login_attempts FROM users WHERE id = ?", lockoutTestUser.ID).Scan(&failedAttempts)
 		if err != nil {
 			t.Fatalf("Failed to query failed_login_attempts: %v", err)
 		}
@@ -2640,13 +2653,15 @@ func TestAuthHandler_ChangePassword_InvalidJSON(t *testing.T) {
 
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
+
+	changeJsonTestUser := getUserByEmail(t, db, "user@changejsontest.com")
 	defer func() {
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", changeJsonTestUser.ID)
 	}()
 
 	_, _ = db.ExecContext(context.Background(),
 		"UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?",
-		registerResp.UserID)
+		changeJsonTestUser.ID)
 
 	// Login
 	loginBody := map[string]string{"email": "user@changejsontest.com", "password": "securepassword123"}
@@ -2716,13 +2731,15 @@ func TestAuthHandler_DeleteAccount_InvalidJSON(t *testing.T) {
 
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
+
+	delJsonTestUser := getUserByEmail(t, db, "user@deljsontest.com")
 	defer func() {
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", delJsonTestUser.ID)
 	}()
 
 	_, _ = db.ExecContext(context.Background(),
 		"UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?",
-		registerResp.UserID)
+		delJsonTestUser.ID)
 
 	// Login
 	loginBody := map[string]string{"email": "user@deljsontest.com", "password": "securepassword123"}
@@ -2775,25 +2792,27 @@ func TestAuthHandler_DeletionPreflight_SoleAdminWarning(t *testing.T) {
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
+	soleAdminTestUser := getUserByEmail(t, db, "user@soleadmintest.com")
+
 	// Create a region where this user is the sole admin
-	regionID := "test-sole-admin-" + registerResp.UserID[:8]
+	regionID := "test-sole-admin-" + soleAdminTestUser.ID[:8]
 	_, _ = db.ExecContext(context.Background(),
 		"INSERT INTO geographic_regions (id, name, region_type) VALUES (?, 'Sole Admin Test Region', 'city') ON DUPLICATE KEY UPDATE name=name",
 		regionID)
 	_, _ = db.ExecContext(context.Background(),
 		"INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status) VALUES (?, ?, ?, TRUE, 'verified')",
-		"ur-"+registerResp.UserID[:8], registerResp.UserID, regionID)
+		"ur-"+soleAdminTestUser.ID[:8], soleAdminTestUser.ID, regionID)
 
 	defer func() {
 		_, _ = db.ExecContext(context.Background(), "DELETE FROM user_regions WHERE region_id = ?", regionID)
 		_, _ = db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE id = ?", regionID)
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", soleAdminTestUser.ID)
 	}()
 
 	// Disable MFA and login
 	_, _ = db.ExecContext(context.Background(),
 		"UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?",
-		registerResp.UserID)
+		soleAdminTestUser.ID)
 
 	loginBody := map[string]string{"email": "user@soleadmintest.com", "password": "securepassword123"}
 	loginBytes, _ := json.Marshal(loginBody)
