@@ -1955,3 +1955,235 @@ func TestConnectionRepository_VoteOnChatProposal_ExpiredStatusPersists(t *testin
 		t.Errorf("Expected status=expired, got %s", status)
 	}
 }
+
+// =============================================================================
+// Security Tests: Block Re-checking
+// =============================================================================
+
+func TestConnectionRepository_FormationProposal_BlockAfterProposal(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+
+	userID := createConnectionTestUser(t, db, "block_after_propose1")
+	regionID := createConnectionTestRegion(t, db, "Block After Region")
+	groupAID := createConnectionTestGroup(t, db, "Block After A", userID, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Block After B", userID, regionID)
+
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{userID}, []string{regionID}, []string{})
+	})
+
+	// Propose A→B
+	proposal, err := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID},
+	})
+	if err != nil {
+		t.Fatalf("ProposeConnection failed: %v", err)
+	}
+
+	// Insert block B → A directly (without using BlockGroup to avoid declining the proposal)
+	blockID := uuid.New().String()
+	_, blockErr := db.ExecContext(ctx,
+		`INSERT INTO group_blocks (id, blocker_group_id, blocked_group_id) VALUES (?, ?, ?)`,
+		blockID, groupBID, groupAID,
+	)
+	if blockErr != nil {
+		t.Fatalf("Failed to insert block: %v", blockErr)
+	}
+
+	// B accepts the proposal — should fail with ErrConnectionBlocked
+	result, err := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	if !errors.Is(err, ErrConnectionBlocked) {
+		t.Errorf("Expected ErrConnectionBlocked, got %v", err)
+	}
+	if result != nil {
+		t.Errorf("Expected result=nil, got %v", result)
+	}
+
+	// Verify proposal is declined
+	var status string
+	var connectionID *string
+	dbErr := db.QueryRowContext(ctx, "SELECT status, connection_id FROM connection_proposals WHERE id = ?", proposal.ID).Scan(&status, &connectionID)
+	if dbErr != nil {
+		t.Fatalf("Failed to query proposal status: %v", dbErr)
+	}
+	if status != "declined" {
+		t.Errorf("Expected status=declined, got %s", status)
+	}
+	if connectionID != nil {
+		t.Errorf("Expected connection_id=NULL, got %s", *connectionID)
+	}
+}
+
+func TestConnectionRepository_FormationProposal_ReverseBlockAfterProposal(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+
+	userID := createConnectionTestUser(t, db, "block_after_propose2")
+	regionID := createConnectionTestRegion(t, db, "Block Reverse Region")
+	groupAID := createConnectionTestGroup(t, db, "Block Reverse A", userID, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Block Reverse B", userID, regionID)
+
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{userID}, []string{regionID}, []string{})
+	})
+
+	// Propose A→B
+	proposal, err := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID},
+	})
+	if err != nil {
+		t.Fatalf("ProposeConnection failed: %v", err)
+	}
+
+	// Insert block A → B directly (without using BlockGroup to avoid declining the proposal)
+	blockID := uuid.New().String()
+	_, blockErr := db.ExecContext(ctx,
+		`INSERT INTO group_blocks (id, blocker_group_id, blocked_group_id) VALUES (?, ?, ?)`,
+		blockID, groupAID, groupBID,
+	)
+	if blockErr != nil {
+		t.Fatalf("Failed to insert block: %v", blockErr)
+	}
+
+	// B accepts the proposal — should fail with ErrConnectionBlocked
+	result, err := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	if !errors.Is(err, ErrConnectionBlocked) {
+		t.Errorf("Expected ErrConnectionBlocked, got %v", err)
+	}
+	if result != nil {
+		t.Errorf("Expected result=nil, got %v", result)
+	}
+
+	// Verify proposal is declined
+	var status string
+	var connectionID *string
+	dbErr := db.QueryRowContext(ctx, "SELECT status, connection_id FROM connection_proposals WHERE id = ?", proposal.ID).Scan(&status, &connectionID)
+	if dbErr != nil {
+		t.Fatalf("Failed to query proposal status: %v", dbErr)
+	}
+	if status != "declined" {
+		t.Errorf("Expected status=declined, got %s", status)
+	}
+	if connectionID != nil {
+		t.Errorf("Expected connection_id=NULL, got %s", *connectionID)
+	}
+}
+
+func TestConnectionRepository_ThreePartyProposal_TargetsBlockEachOther(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	groupRepo := NewGroupRepository(db)
+	ctx := context.Background()
+
+	userID := createConnectionTestUser(t, db, "three_party_block1")
+	regionID := createConnectionTestRegion(t, db, "Three Party Block Region")
+	groupAID := createConnectionTestGroup(t, db, "Three Party A", userID, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Three Party B", userID, regionID)
+	groupCID := createConnectionTestGroup(t, db, "Three Party C", userID, regionID)
+
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID, groupCID}, []string{userID}, []string{regionID}, []string{})
+	})
+
+	// Block B → C before proposal
+	if err := groupRepo.BlockGroup(ctx, groupBID, groupCID); err != nil {
+		t.Fatalf("BlockGroup failed: %v", err)
+	}
+
+	// Propose A → B, C (targets block each other)
+	proposal, err := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID, groupCID},
+	})
+	if err != nil {
+		t.Fatalf("ProposeConnection failed: %v", err)
+	}
+
+	// B accepts
+	result, err := repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	if err != nil {
+		t.Fatalf("RespondToProposal by B failed: %v", err)
+	}
+	if result.Status != "pending" {
+		t.Errorf("Expected status=pending after B accepts, got %s", result.Status)
+	}
+
+	// C accepts — should fail with ErrConnectionBlocked because B and C block each other
+	result, err = repo.RespondToProposal(ctx, proposal.ID, groupCID, true)
+	if !errors.Is(err, ErrConnectionBlocked) {
+		t.Errorf("Expected ErrConnectionBlocked, got %v", err)
+	}
+	if result != nil {
+		t.Errorf("Expected result=nil, got %v", result)
+	}
+
+	// Verify proposal is declined
+	var status string
+	var connectionID *string
+	dbErr := db.QueryRowContext(ctx, "SELECT status, connection_id FROM connection_proposals WHERE id = ?", proposal.ID).Scan(&status, &connectionID)
+	if dbErr != nil {
+		t.Fatalf("Failed to query proposal status: %v", dbErr)
+	}
+	if status != "declined" {
+		t.Errorf("Expected status=declined, got %s", status)
+	}
+	if connectionID != nil {
+		t.Errorf("Expected connection_id=NULL, got %s", *connectionID)
+	}
+}
+
+func TestGroupRepository_BlockGroup_DeclineFormationProposal(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	groupRepo := NewGroupRepository(db)
+	ctx := context.Background()
+
+	userID := createConnectionTestUser(t, db, "decline_formation1")
+	regionID := createConnectionTestRegion(t, db, "Decline Formation Region")
+	groupAID := createConnectionTestGroup(t, db, "Decline Formation A", userID, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Decline Formation B", userID, regionID)
+
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{userID}, []string{regionID}, []string{})
+	})
+
+	// Propose A→B (formation proposal)
+	proposal, err := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID},
+	})
+	if err != nil {
+		t.Fatalf("ProposeConnection failed: %v", err)
+	}
+
+	// Verify proposal is pending
+	var status string
+	dbErr := db.QueryRowContext(ctx, "SELECT status FROM connection_proposals WHERE id = ?", proposal.ID).Scan(&status)
+	if dbErr != nil {
+		t.Fatalf("Failed to query proposal status: %v", dbErr)
+	}
+	if status != "pending" {
+		t.Errorf("Expected status=pending before block, got %s", status)
+	}
+
+	// Block B → A (should decline the pending formation proposal)
+	if err := groupRepo.BlockGroup(ctx, groupBID, groupAID); err != nil {
+		t.Fatalf("BlockGroup failed: %v", err)
+	}
+
+	// Verify proposal is declined
+	dbErr = db.QueryRowContext(ctx, "SELECT status FROM connection_proposals WHERE id = ?", proposal.ID).Scan(&status)
+	if dbErr != nil {
+		t.Fatalf("Failed to query proposal status: %v", dbErr)
+	}
+	if status != "declined" {
+		t.Errorf("Expected status=declined after block, got %s", status)
+	}
+
+	// Try to respond — should fail with ErrProposalNotPending
+	_, err = repo.RespondToProposal(ctx, proposal.ID, groupBID, true)
+	if !errors.Is(err, ErrProposalNotPending) {
+		t.Errorf("Expected ErrProposalNotPending, got %v", err)
+	}
+}

@@ -1645,3 +1645,107 @@ func TestConnectionHandler_VoteOnChatProposal_LimitReached(t *testing.T) {
 		t.Errorf("Expected error=limit_reached, got %q", errBody.Error)
 	}
 }
+
+// =============================================================================
+// Security Tests: Block Re-checking
+// =============================================================================
+
+func TestConnectionHandler_ProposeConnection_TargetToTargetBlocked(t *testing.T) {
+	s := setupConnectionTestSuite(t)
+	user := s.createTestUser("block_target_propose_user", 1, false)
+	user.VouchVerified = true
+	region := s.createTestRegion("Block Target Region", models.RegionTypeState, nil)
+	groupA := s.createTestGroup("Block Target A", user.ID, []string{region.ID})
+	groupB := s.createTestGroup("Block Target B", user.ID, []string{region.ID})
+	groupC := s.createTestGroup("Block Target C", user.ID, []string{region.ID})
+	defer s.cleanup([]string{user.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID, groupC.ID}, nil)
+
+	ctx := context.Background()
+
+	// Block B → C
+	if err := s.groupRepo.BlockGroup(ctx, groupB.ID, groupC.ID); err != nil {
+		t.Fatalf("BlockGroup failed: %v", err)
+	}
+
+	// Propose A → B, C (targets block each other)
+	body, _ := json.Marshal(models.ProposeConnectionRequest{
+		GroupIDs: []string{groupB.ID, groupC.ID},
+	})
+	req := httptest.NewRequest(http.MethodPost,
+		"/api/v1/connections?proposer_group_id="+groupA.ID, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(context.WithValue(req.Context(), middleware.UserContextKey, s.claimsForUser(user)))
+
+	rr := httptest.NewRecorder()
+	s.handler.ProposeConnection(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&errBody); err != nil {
+		t.Fatalf("Failed to decode response: %v", err)
+	}
+	if errBody.Error != "group_blocked" {
+		t.Errorf("Expected error=group_blocked, got %q", errBody.Error)
+	}
+}
+
+func TestConnectionHandler_RespondToProposal_FormationBlockedAtFinalize(t *testing.T) {
+	s := setupConnectionTestSuite(t)
+	user := s.createTestUser("block_finalize_user", 1, false)
+	user.VouchVerified = true
+	region := s.createTestRegion("Block Finalize Region", models.RegionTypeState, nil)
+	groupA := s.createTestGroup("Block Finalize A", user.ID, []string{region.ID})
+	groupB := s.createTestGroup("Block Finalize B", user.ID, []string{region.ID})
+	defer s.cleanup([]string{user.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID}, nil)
+
+	ctx := context.Background()
+
+	// Propose A → B
+	proposal, err := s.connectionRepo.ProposeConnection(ctx, groupA.ID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupB.ID},
+	})
+	if err != nil {
+		t.Fatalf("ProposeConnection failed: %v", err)
+	}
+
+	// Insert block B → A directly (without using BlockGroup to avoid declining the proposal)
+	blockID := uuid.New().String()
+	_, blockErr := s.db.ExecContext(ctx,
+		`INSERT INTO group_blocks (id, blocker_group_id, blocked_group_id) VALUES (?, ?, ?)`,
+		blockID, groupB.ID, groupA.ID,
+	)
+	if blockErr != nil {
+		t.Fatalf("Failed to insert block: %v", blockErr)
+	}
+
+	// B accepts the proposal — should fail with 409 group_blocked
+	body, _ := json.Marshal(map[string]interface{}{
+		"accept":   true,
+		"group_id": groupB.ID,
+	})
+	req := httptest.NewRequest(http.MethodPost,
+		"/api/v1/connection-proposals/"+proposal.ID+"/respond?id="+proposal.ID,
+		bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(context.WithValue(req.Context(), middleware.UserContextKey, s.claimsForUser(user)))
+
+	rr := httptest.NewRecorder()
+	s.handler.RespondToProposal(rr, req)
+
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("Expected 409, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&errBody); err != nil {
+		t.Fatalf("Failed to decode response: %v", err)
+	}
+	if errBody.Error != "group_blocked" {
+		t.Errorf("Expected error=group_blocked, got %q", errBody.Error)
+	}
+}

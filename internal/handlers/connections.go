@@ -109,6 +109,32 @@ func (h *ConnectionHandler) ProposeConnection(w http.ResponseWriter, r *http.Req
 		}
 	}
 
+	// Check for blocks between target groups (target-to-target)
+	for i, groupID1 := range req.GroupIDs {
+		for j := i + 1; j < len(req.GroupIDs); j++ {
+			groupID2 := req.GroupIDs[j]
+			blocked, blockErr := h.groupRepo.IsGroupBlocked(r.Context(), groupID1, groupID2)
+			if blockErr != nil {
+				writeServerError(w, r, blockErr, "Failed to check block status", "connection", "propose")
+				return
+			}
+			if blocked {
+				writeError(w, http.StatusForbidden, "group_blocked", "Cannot propose connection with target groups that have blocked each other")
+				return
+			}
+
+			blockedReverse, blockRevErr := h.groupRepo.IsGroupBlocked(r.Context(), groupID2, groupID1)
+			if blockRevErr != nil {
+				writeServerError(w, r, blockRevErr, "Failed to check block status", "connection", "propose")
+				return
+			}
+			if blockedReverse {
+				writeError(w, http.StatusForbidden, "group_blocked", "Cannot propose connection with target groups that have blocked each other")
+				return
+			}
+		}
+	}
+
 	proposal, err := h.connectionRepo.ProposeConnection(r.Context(), proposerGroupID, &req)
 	if err != nil {
 		writeServerError(w, r, err, "Failed to propose connection", "connection", "propose")
@@ -181,6 +207,10 @@ func (h *ConnectionHandler) RespondToProposal(w http.ResponseWriter, r *http.Req
 		}
 		if errors.Is(err, database.ErrAlreadyResponded) {
 			writeError(w, http.StatusConflict, "already_responded", "Group has already responded")
+			return
+		}
+		if errors.Is(err, database.ErrConnectionBlocked) {
+			writeError(w, http.StatusConflict, "group_blocked", "Connection cannot be formed due to group block")
 			return
 		}
 		if writeDeadlockRetry(w, err) {

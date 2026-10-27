@@ -17,6 +17,7 @@ import (
 var (
 	ErrConnectionNotFound         = errors.New("connection not found")
 	ErrConnectionProposalNotFound = errors.New("connection proposal not found")
+	ErrConnectionBlocked          = errors.New("connection blocked due to group block")
 	ErrNotConnectionMember        = errors.New("group is not a member of this connection")
 	ErrAlreadyConnected           = errors.New("group is already a member of this connection")
 	ErrAlreadyResponded           = errors.New("group has already responded to this proposal")
@@ -127,6 +128,7 @@ func (r *ConnectionRepository) ProposeConnection(ctx context.Context, proposerGr
 func (r *ConnectionRepository) RespondToProposal(ctx context.Context, proposalID, groupID string, accept bool) (*models.ConnectionProposalWithGroups, error) {
 	var result *models.ConnectionProposalWithGroups
 	var isExpired bool
+	var isBlocked bool
 
 	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
 		// Lock the proposal row for the duration of the transaction
@@ -235,9 +237,21 @@ func (r *ConnectionRepository) RespondToProposal(ctx context.Context, proposalID
 			if pendingCount == 0 {
 				// All accepted — form or expand the connection
 				if proposal.ProposalType == "formation" {
-					connectionID, formErr := r.formConnection(ctx, tx, proposalID, proposal.ProposerGroupID)
+					connectionID, blocked, formErr := r.formConnection(ctx, tx, proposalID, proposal.ProposerGroupID)
 					if formErr != nil {
 						return formErr
+					}
+					if blocked {
+						// Block found — decline proposal and return flag
+						_, declineErr := tx.ExecContext(ctx,
+							"UPDATE connection_proposals SET status = 'declined' WHERE id = ? AND status = 'pending'",
+							proposalID,
+						)
+						if declineErr != nil {
+							return fmt.Errorf("decline proposal: %w", declineErr)
+						}
+						isBlocked = true
+						return nil
 					}
 					proposal.ConnectionID = &connectionID
 				} else {
@@ -289,21 +303,74 @@ func (r *ConnectionRepository) RespondToProposal(ctx context.Context, proposalID
 		return nil, ErrProposalNotPending
 	}
 
+	// Return blocked sentinel after transaction succeeds
+	if isBlocked {
+		return nil, ErrConnectionBlocked
+	}
+
 	return result, nil
 }
 
 // formConnection creates a new connection from a fully-accepted formation proposal.
-func (r *ConnectionRepository) formConnection(ctx context.Context, tx *sql.Tx, proposalID, proposerGroupID string) (string, error) {
-	connectionID := uuid.New().String()
+// Returns (connectionID, blockedFlag, error). blockedFlag is true if a block was found.
+func (r *ConnectionRepository) formConnection(ctx context.Context, tx *sql.Tx, proposalID, proposerGroupID string) (string, bool, error) {
 	now := time.Now().UTC()
 
+	// Get all accepted groups with a locking read to prevent concurrent blocks from slipping in
+	rows, err := tx.QueryContext(ctx,
+		"SELECT group_id FROM connection_proposal_groups WHERE proposal_id = ? AND status = 'accepted' FOR UPDATE",
+		proposalID,
+	)
+	if err != nil {
+		return "", false, fmt.Errorf("get accepted groups: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var groupIDs []string
+	for rows.Next() {
+		var groupID string
+		if scanErr := rows.Scan(&groupID); scanErr != nil {
+			return "", false, fmt.Errorf("scan group id: %w", scanErr)
+		}
+		groupIDs = append(groupIDs, groupID)
+	}
+	if err = rows.Err(); err != nil {
+		return "", false, fmt.Errorf("iterate group ids: %w", err)
+	}
+
+	// Check for blocks between any two groups with locking read on group_blocks
+	for i := 0; i < len(groupIDs); i++ {
+		for j := i + 1; j < len(groupIDs); j++ {
+			groupID1 := groupIDs[i]
+			groupID2 := groupIDs[j]
+			// Check if either direction is blocked with a locking read (FOR UPDATE locks the rows)
+			var blockID *string
+			blockErr := tx.QueryRowContext(ctx, `
+				SELECT id FROM group_blocks
+				WHERE (blocker_group_id = ? AND blocked_group_id = ?)
+				   OR (blocker_group_id = ? AND blocked_group_id = ?)
+				LIMIT 1 FOR UPDATE`,
+				groupID1, groupID2, groupID2, groupID1,
+			).Scan(&blockID)
+			if blockErr != nil && blockErr != sql.ErrNoRows {
+				return "", false, fmt.Errorf("check block status: %w", blockErr)
+			}
+			if blockID != nil {
+				// Return flag to indicate block was found; caller will decline proposal
+				return "", true, nil
+			}
+		}
+	}
+
+	connectionID := uuid.New().String()
+
 	// Try to get the name from the proposer group's name (connection name is optional)
-	_, err := tx.ExecContext(ctx,
+	_, err = tx.ExecContext(ctx,
 		"INSERT INTO connections (id, name, created_at) VALUES (?, NULL, ?)",
 		connectionID, now,
 	)
 	if err != nil {
-		return "", fmt.Errorf("insert connection: %w", err)
+		return "", false, fmt.Errorf("insert connection: %w", err)
 	}
 
 	// Update the proposal with the new connection ID
@@ -312,31 +379,10 @@ func (r *ConnectionRepository) formConnection(ctx context.Context, tx *sql.Tx, p
 		connectionID, proposalID,
 	)
 	if err != nil {
-		return "", fmt.Errorf("update proposal connection_id: %w", err)
+		return "", false, fmt.Errorf("update proposal connection_id: %w", err)
 	}
 
 	// Add all accepted groups as members
-	rows, err := tx.QueryContext(ctx,
-		"SELECT group_id FROM connection_proposal_groups WHERE proposal_id = ? AND status = 'accepted'",
-		proposalID,
-	)
-	if err != nil {
-		return "", fmt.Errorf("get accepted groups: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var groupIDs []string
-	for rows.Next() {
-		var groupID string
-		if scanErr := rows.Scan(&groupID); scanErr != nil {
-			return "", fmt.Errorf("scan group id: %w", scanErr)
-		}
-		groupIDs = append(groupIDs, groupID)
-	}
-	if err = rows.Err(); err != nil {
-		return "", fmt.Errorf("iterate group ids: %w", err)
-	}
-
 	for _, groupID := range groupIDs {
 		memberID := uuid.New().String()
 		_, err = tx.ExecContext(ctx,
@@ -344,11 +390,11 @@ func (r *ConnectionRepository) formConnection(ctx context.Context, tx *sql.Tx, p
 			memberID, connectionID, groupID, now,
 		)
 		if err != nil {
-			return "", fmt.Errorf("insert connection member: %w", err)
+			return "", false, fmt.Errorf("insert connection member: %w", err)
 		}
 	}
 
-	return connectionID, nil
+	return connectionID, false, nil
 }
 
 // expandConnection adds new groups from an accepted expansion proposal to an existing connection.
