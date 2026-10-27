@@ -973,18 +973,39 @@ seed-fixtures: db-start
 audit-regions env="dev":
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "🔍 Running region audit..."
+    echo "🔍 Running region audit (environment: {{env}})..."
     go build -o bin/audit-regions ./cmd/audit-regions
 
-    # Set ENVIRONMENT based on env parameter
-    export ENVIRONMENT="{{env}}"
-
-    # Load local .env for DB credentials (Docker dev DB)
-    if [ -f .env ] && [ "{{env}}" = "dev" ]; then
-        set -a
-        source .env
-        set +a
-    fi
+    # Set DB credentials based on environment
+    case "{{env}}" in
+        test)
+            export DB_HOST="localhost"
+            export DB_PORT="3307"
+            export DB_USER="test"
+            export DB_PASSWORD="testpassword"
+            export DB_NAME="communityrapidresponse_test"
+            ;;
+        staging)
+            # Staging uses environment variables; ensure they're set
+            if [ -z "${STAGING_DB_HOST:-}" ]; then
+                echo "❌ STAGING_DB_HOST not set"
+                exit 1
+            fi
+            export DB_HOST="${STAGING_DB_HOST}"
+            export DB_PORT="${STAGING_DB_PORT:-3306}"
+            export DB_USER="${STAGING_DB_USER}"
+            export DB_PASSWORD="${STAGING_DB_PASSWORD}"
+            export DB_NAME="${STAGING_DB_NAME}"
+            ;;
+        *)
+            # dev: load from .env
+            if [ -f .env ]; then
+                set -a
+                source .env
+                set +a
+            fi
+            ;;
+    esac
 
     ./bin/audit-regions -env "{{env}}"
     echo "Audit completed!"
