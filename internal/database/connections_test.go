@@ -384,7 +384,7 @@ func TestConnectionRepository_LeaveConnection(t *testing.T) {
 	}
 	_, err = repo.ShareResource(ctx, connectionID, groupAID, &models.ShareResourceRequest{
 		ResourceID: resA.ID,
-		Visibility: "admin_only",
+		Visibility: "all_members",
 	})
 	if err != nil {
 		t.Fatalf("ShareResource A failed: %v", err)
@@ -401,7 +401,7 @@ func TestConnectionRepository_LeaveConnection(t *testing.T) {
 	}
 	_, err = repo.ShareResource(ctx, connectionID, groupBID, &models.ShareResourceRequest{
 		ResourceID: resB.ID,
-		Visibility: "admin_only",
+		Visibility: "all_members",
 	})
 	if err != nil {
 		t.Fatalf("ShareResource B failed: %v", err)
@@ -529,9 +529,13 @@ func TestConnectionRepository_LeaveConnection_WrappedKeyFiltering(t *testing.T) 
 
 	// Propose chat with wrapped keys for all three admins
 	// B proposes, so B auto-approves, A and C haven't voted yet
+	encryptedPayload := "mock_encrypted_payload_for_testing"
+	encryptionIV := "mock_encryption_iv_for_testing"
 	chatProposal, err := repo.ProposeSignalChat(ctx, connectionID, groupBID, &models.ProposeConnectionChatRequest{
-		GroupName:   "Filtered Keys Chat",
-		AccessLevel: "admin_only",
+		GroupName:        "Filtered Keys Chat",
+		AccessLevel:      "admin_only",
+		EncryptedPayload: &encryptedPayload,
+		EncryptionIV:     &encryptionIV,
 		WrappedKeys: []models.WrappedKeyEntry{
 			{UserID: adminA, WrappedDEK: "wrapped_key_for_admin_a"},
 			{UserID: adminB, WrappedDEK: "wrapped_key_for_admin_b"},
@@ -811,7 +815,7 @@ func TestGroupRepository_BlockGroup_EvictsSharedConnection(t *testing.T) {
 	}
 	_, err = connRepo.ShareResource(ctx, connectionID, groupC, &models.ShareResourceRequest{
 		ResourceID: resC.ID,
-		Visibility: "admin_only",
+		Visibility: "all_members",
 	})
 	if err != nil {
 		t.Fatalf("ShareResource C failed: %v", err)
@@ -828,7 +832,7 @@ func TestGroupRepository_BlockGroup_EvictsSharedConnection(t *testing.T) {
 	}
 	_, err = connRepo.ShareResource(ctx, connectionID, groupA, &models.ShareResourceRequest{
 		ResourceID: resA.ID,
-		Visibility: "admin_only",
+		Visibility: "all_members",
 	})
 	if err != nil {
 		t.Fatalf("ShareResource A failed: %v", err)
@@ -845,7 +849,7 @@ func TestGroupRepository_BlockGroup_EvictsSharedConnection(t *testing.T) {
 	}
 	_, err = connRepo.ShareResource(ctx, connectionID, groupB, &models.ShareResourceRequest{
 		ResourceID: resB.ID,
-		Visibility: "admin_only",
+		Visibility: "all_members",
 	})
 	if err != nil {
 		t.Fatalf("ShareResource B failed: %v", err)
