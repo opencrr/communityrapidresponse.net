@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -618,6 +619,124 @@ func TestConnectionRepository_LeaveConnection_WrappedKeyFiltering(t *testing.T) 
 	}
 	if countForAdminC == 0 {
 		t.Error("Expected wrapped key to exist for remaining admin C")
+	}
+}
+
+// TestConnectionRepository_DepartureSerializedWithChatFinalization holds a departure
+// transaction open while the final chat vote runs, and asserts the departed admin never
+// ends up with a wrapped key.
+func TestConnectionRepository_DepartureSerializedWithChatFinalization(t *testing.T) {
+	db := testDB(t)
+	repo := NewConnectionRepository(db)
+	ctx := context.Background()
+
+	adminA := createConnectionTestUser(t, db, "admin_a_race")
+	adminB := createConnectionTestUser(t, db, "admin_b_race")
+	adminC := createConnectionTestUser(t, db, "admin_c_race")
+	regionID := createConnectionTestRegion(t, db, "Race Region")
+	groupAID := createConnectionTestGroup(t, db, "Race A", adminA, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Race B", adminB, regionID)
+	groupCID := createConnectionTestGroup(t, db, "Race C", adminC, regionID)
+
+	proposal, err := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
+		GroupIDs: []string{groupBID, groupCID},
+	})
+	if err != nil {
+		t.Fatalf("ProposeConnection failed: %v", err)
+	}
+	if _, err = repo.RespondToProposal(ctx, proposal.ID, groupBID, true); err != nil {
+		t.Fatalf("RespondToProposal B failed: %v", err)
+	}
+	result, err := repo.RespondToProposal(ctx, proposal.ID, groupCID, true)
+	if err != nil {
+		t.Fatalf("RespondToProposal C failed: %v", err)
+	}
+	connectionID := *result.ConnectionID
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID, groupCID}, []string{adminA, adminB, adminC}, []string{regionID}, []string{connectionID})
+	})
+
+	payload := "mock_encrypted_payload"
+	iv := "AAAAAAAAAAAAAAAAAAAAAAAA"
+	chat, err := repo.ProposeSignalChat(ctx, connectionID, groupBID, &models.ProposeConnectionChatRequest{
+		GroupName:        "Race Chat",
+		AccessLevel:      "admin_only",
+		EncryptedPayload: &payload,
+		EncryptionIV:     &iv,
+		WrappedKeys: []models.WrappedKeyEntry{
+			{UserID: adminA, WrappedDEK: "wrapped_a"},
+			{UserID: adminB, WrappedDEK: "wrapped_b"},
+			{UserID: adminC, WrappedDEK: "wrapped_c"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ProposeSignalChat failed: %v", err)
+	}
+	if _, err = repo.VoteOnChatProposal(ctx, chat.ID, groupAID, true); err != nil {
+		t.Fatalf("VoteOnChatProposal A failed: %v", err)
+	}
+
+	// Start A's departure but do not commit yet.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx failed: %v", err)
+	}
+	if err = removeGroupFromConnectionTx(ctx, tx, db, connectionID, groupAID); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("removeGroupFromConnectionTx failed: %v", err)
+	}
+
+	// The final vote must block on the connection lock until the departure commits.
+	type voteResult struct {
+		res *models.ConnectionChatProposalWithVotes
+		err error
+	}
+	done := make(chan voteResult, 1)
+	go func() {
+		res, voteErr := repo.VoteOnChatProposal(ctx, chat.ID, groupCID, true)
+		done <- voteResult{res, voteErr}
+	}()
+
+	select {
+	case <-done:
+		_ = tx.Rollback()
+		t.Fatal("final vote completed while departure transaction was still open")
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	if err = tx.Commit(); err != nil {
+		t.Fatalf("Commit failed: %v", err)
+	}
+	vr := <-done
+	if vr.err != nil {
+		t.Fatalf("VoteOnChatProposal C failed: %v", vr.err)
+	}
+	if vr.res.Status != "approved" {
+		t.Fatalf("Expected approved, got %s", vr.res.Status)
+	}
+
+	signalGroups, err := repo.ListConnectionSignalGroups(ctx, connectionID)
+	if err != nil {
+		t.Fatalf("ListConnectionSignalGroups failed: %v", err)
+	}
+	if len(signalGroups) != 1 {
+		t.Fatalf("Expected 1 signal group, got %d", len(signalGroups))
+	}
+	countKeys := func(userID string) int {
+		var n int
+		if qErr := db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id IN (SELECT id FROM encrypted_secrets WHERE signal_group_id = ?) AND user_id = ?",
+			signalGroups[0].ID, userID,
+		).Scan(&n); qErr != nil {
+			t.Fatalf("count keys: %v", qErr)
+		}
+		return n
+	}
+	if n := countKeys(adminA); n != 0 {
+		t.Errorf("Expected no key for departed admin A, got %d", n)
+	}
+	if countKeys(adminB) == 0 || countKeys(adminC) == 0 {
+		t.Error("Expected keys for remaining admins B and C")
 	}
 }
 

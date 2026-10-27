@@ -703,6 +703,11 @@ func (r *ConnectionRepository) InviteToConnection(ctx context.Context, connectio
 // It revokes keys, deletes shared resources and pending chat proposals, and dissolves
 // the connection if it falls below 2 members.
 func removeGroupFromConnectionTx(ctx context.Context, tx *sql.Tx, db *DB, connectionID, groupID string) error {
+	// Serialize against chat finalization (VoteOnChatProposal takes this lock first too).
+	if _, err := tx.ExecContext(ctx, "SELECT id FROM connections WHERE id = ? FOR UPDATE", connectionID); err != nil {
+		return fmt.Errorf("lock connection: %w", err)
+	}
+
 	// Revoke secret keys for the departing group
 	secretRepo := NewEncryptedSecretRepository(db)
 	if err := secretRepo.RevokeConnectionSecretKeysForGroup(ctx, tx, connectionID, groupID); err != nil {
@@ -1151,6 +1156,24 @@ func (r *ConnectionRepository) VoteOnChatProposal(ctx context.Context, proposalI
 	var isExpired bool
 
 	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		// Lock order is connection -> proposal, matching removeGroupFromConnectionTx, so a
+		// departure and a finalization of the same connection are serialized.
+		var preConnectionID string
+		preErr := tx.QueryRowContext(ctx,
+			"SELECT connection_id FROM connection_chat_proposals WHERE id = ?", proposalID,
+		).Scan(&preConnectionID)
+		if preErr == sql.ErrNoRows {
+			return ErrChatProposalNotFound
+		}
+		if preErr != nil {
+			return fmt.Errorf("load chat proposal connection: %w", preErr)
+		}
+		if _, lockErr := tx.ExecContext(ctx,
+			"SELECT id FROM connections WHERE id = ? FOR UPDATE", preConnectionID,
+		); lockErr != nil {
+			return fmt.Errorf("lock connection: %w", lockErr)
+		}
+
 		// Lock the proposal row for the duration of the transaction
 		var proposal models.ConnectionChatProposal
 		var bundlePayload, bundleIV, bundleProposerUserID *string
@@ -1313,6 +1336,7 @@ func (r *ConnectionRepository) VoteOnChatProposal(ctx context.Context, proposalI
 					FROM group_members gm
 					INNER JOIN connection_members cm ON gm.group_id = cm.group_id
 					WHERE cm.connection_id = ? AND gm.is_admin = TRUE
+					LOCK IN SHARE MODE
 				`, proposal.ConnectionID)
 				if currentAdminsErr != nil {
 					return fmt.Errorf("get current admins: %w", currentAdminsErr)
