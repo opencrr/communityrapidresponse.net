@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,15 +16,17 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
 	"github.com/opencrr/communityrapidresponse.net/internal/mocks"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
+	"github.com/opencrr/communityrapidresponse.net/internal/services"
 )
 
 type RegionTestSuite struct {
-	t          *testing.T
-	db         *database.DB
-	regionRepo *database.RegionRepository
-	userRepo   *database.UserRepository
-	handler    *RegionHandler
-	jwtAuth    *middleware.JWTAuth
+	t              *testing.T
+	db             *database.DB
+	regionRepo     *database.RegionRepository
+	userRepo       *database.UserRepository
+	handler        *RegionHandler
+	jwtAuth        *middleware.JWTAuth
+	mapboxService  *mocks.MockMapboxService
 }
 
 func setupRegionTestSuite(t *testing.T) *RegionTestSuite {
@@ -76,12 +79,13 @@ func setupRegionTestSuite(t *testing.T) *RegionTestSuite {
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
 	suite := &RegionTestSuite{
-		t:          t,
-		db:         db,
-		regionRepo: regionRepo,
-		userRepo:   userRepo,
-		handler:    handler,
-		jwtAuth:    jwtAuth,
+		t:             t,
+		db:            db,
+		regionRepo:    regionRepo,
+		userRepo:      userRepo,
+		handler:       handler,
+		jwtAuth:       jwtAuth,
+		mapboxService: mockMapbox,
 	}
 
 	t.Cleanup(func() {
@@ -2956,6 +2960,146 @@ func TestIsUserAdmin_VouchRevocationClears(t *testing.T) {
 
 		if !isAdmin {
 			t.Error("Expected IsUserAdmin to return true after granting vouch verification")
+		}
+	})
+}
+
+func TestRegionHandler_Create_CountyNameDuplicationWithAutoParent(t *testing.T) {
+	suite := setupRegionTestSuite(t)
+
+	superuser, _ := suite.createTestUser("createcountydupsu", models.TierPostcard, true)
+
+	t.Run("same county name in different states creates distinct regions via auto-parent", func(t *testing.T) {
+		// Create two distinct states
+		state1 := suite.createTestRegion("StateDupTest1", models.RegionTypeState, nil)
+		state2 := suite.createTestRegion("StateDupTest2", models.RegionTypeState, nil)
+		defer suite.cleanup([]string{superuser.ID}, []string{state1.ID, state2.ID})
+
+		// Configure mapbox mock to return same county name for different coordinates
+		suite.mapboxService.Reset()
+		suite.mapboxService.GetCountyForCoordinatesFunc = func(ctx context.Context, lat, lng float64, stateName string) (*services.CountyBoundary, error) {
+			if lat == 40.0 && lng == -117.0 {
+				return &services.CountyBoundary{
+					Name:    "DupCountyName",
+					State:   "StateDupTest1",
+					GeoJSON: `{"type":"Polygon","coordinates":[[[-120,38],[-116,38],[-116,42],[-120,42],[-120,38]]]}`,
+				}, nil
+			}
+			if lat == 47.0 && lng == -120.0 {
+				return &services.CountyBoundary{
+					Name:    "DupCountyName",
+					State:   "StateDupTest2",
+					GeoJSON: `{"type":"Polygon","coordinates":[[[-121,46],[-119,46],[-119,48],[-121,48],[-121,46]]]}`,
+				}, nil
+			}
+			return nil, fmt.Errorf("unexpected coordinates: %f, %f", lat, lng)
+		}
+
+		// Create first county with auto-parent detection at coordinates (40.0, -117.0)
+		suite.mapboxService.DefaultLatitude = 40.0
+		suite.mapboxService.DefaultLongitude = -117.0
+
+		reqBody1 := map[string]interface{}{
+			"name": "DupCountyName",
+			"type": models.RegionTypeCounty,
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-120, 38}, {-116, 38}, {-116, 42}, {-120, 42}, {-120, 38}}},
+			},
+		}
+
+		bodyBytes1, _ := json.Marshal(reqBody1)
+		req1 := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes1))
+		req1.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           superuser.ID,
+			Email:            superuser.Email,
+			Username:         superuser.Username,
+			VerificationTier: superuser.VerificationTier,
+			IsSuperuser:      true,
+		}
+		ctx1 := middleware.ContextWithUser(req1.Context(), claims)
+		req1 = req1.WithContext(ctx1)
+
+		rec1 := httptest.NewRecorder()
+		suite.handler.Create(rec1, req1)
+
+		if rec1.Code != http.StatusCreated {
+			t.Fatalf("Expected status 201 for first county, got %d: %s", rec1.Code, rec1.Body.String())
+		}
+
+		var body1 map[string]string
+		_ = json.NewDecoder(rec1.Body).Decode(&body1)
+		countyID1 := body1["region_id"]
+		if countyID1 == "" {
+			t.Fatal("Expected region_id in first response")
+		}
+		defer suite.cleanup([]string{}, []string{countyID1})
+
+		// Verify first county is under state1
+		county1, err := suite.regionRepo.GetByID(context.Background(), countyID1)
+		if err != nil {
+			t.Fatalf("Failed to get first county: %v", err)
+		}
+		if county1.ParentRegionID == nil || *county1.ParentRegionID != state1.ID {
+			t.Errorf("Expected first county to be under state1 (ID: %s), but parent is %v", state1.ID, county1.ParentRegionID)
+		}
+
+		// Create second county with auto-parent detection at different coordinates (47.0, -120.0)
+		suite.mapboxService.DefaultLatitude = 47.0
+		suite.mapboxService.DefaultLongitude = -120.0
+
+		reqBody2 := map[string]interface{}{
+			"name": "DupCountyName",
+			"type": models.RegionTypeCounty,
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-121, 46}, {-119, 46}, {-119, 48}, {-121, 48}, {-121, 46}}},
+			},
+		}
+
+		bodyBytes2, _ := json.Marshal(reqBody2)
+		req2 := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes2))
+		req2.Header.Set("Content-Type", "application/json")
+
+		ctx2 := middleware.ContextWithUser(req2.Context(), claims)
+		req2 = req2.WithContext(ctx2)
+
+		rec2 := httptest.NewRecorder()
+		suite.handler.Create(rec2, req2)
+
+		if rec2.Code != http.StatusCreated {
+			t.Fatalf("Expected status 201 for second county, got %d: %s", rec2.Code, rec2.Body.String())
+		}
+
+		var body2 map[string]string
+		_ = json.NewDecoder(rec2.Body).Decode(&body2)
+		countyID2 := body2["region_id"]
+		if countyID2 == "" {
+			t.Fatal("Expected region_id in second response")
+		}
+		defer suite.cleanup([]string{}, []string{countyID2})
+
+		// Verify second county is under state2
+		county2, err := suite.regionRepo.GetByID(context.Background(), countyID2)
+		if err != nil {
+			t.Fatalf("Failed to get second county: %v", err)
+		}
+		if county2.ParentRegionID == nil || *county2.ParentRegionID != state2.ID {
+			t.Errorf("Expected second county to be under state2 (ID: %s), but parent is %v", state2.ID, county2.ParentRegionID)
+		}
+
+		// Verify the two counties are distinct
+		if countyID1 == countyID2 {
+			t.Errorf("Expected two distinct county regions, but got same ID: %s", countyID1)
+		}
+
+		// Verify they have different parent states
+		if county1.ParentRegionID != nil && county2.ParentRegionID != nil {
+			if *county1.ParentRegionID == *county2.ParentRegionID {
+				t.Errorf("Expected counties to have different parents, but both are under %s", *county1.ParentRegionID)
+			}
 		}
 	})
 }

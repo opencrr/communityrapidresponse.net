@@ -562,7 +562,12 @@ func (h *RegionHandler) autoCreateParentRegions(ctx context.Context, req models.
 
 	case models.RegionTypeCounty:
 		// County needs a State parent - detect state from location
-		stateName := req.StateName
+		// For non-superusers, always derive from geometry (ignore caller-supplied StateName)
+		stateName := ""
+		if isSuperuser {
+			stateName = req.StateName
+		}
+
 		if stateName == "" {
 			// Auto-detect state from coordinates using reverse geocoding
 			detectedState, err := h.detectStateFromCoordinates(ctx, lat, lng)
@@ -581,8 +586,13 @@ func (h *RegionHandler) autoCreateParentRegions(ctx context.Context, req models.
 
 	case models.RegionTypeCity:
 		// City needs County and State parents - detect both from location
-		stateName := req.StateName
-		countyName := req.CountyName
+		// For non-superusers, always derive from geometry (ignore caller-supplied StateName/CountyName)
+		stateName := ""
+		countyName := ""
+		if isSuperuser {
+			stateName = req.StateName
+			countyName = req.CountyName
+		}
 
 		if stateName == "" || countyName == "" {
 			// Auto-detect county and state from coordinates
@@ -679,8 +689,8 @@ func (h *RegionHandler) getOrCreateStateRegion(ctx context.Context, stateName st
 // getOrCreateCountyRegion finds an existing county region or creates a new one
 // Non-superusers must administer and geometrically fall inside a pre-existing state, and may not mint new states.
 func (h *RegionHandler) getOrCreateCountyRegion(ctx context.Context, countyName, stateName string, lat, lng float64, stateRegionID string, userID string, isSuperuser bool, geoJSON string) (string, error) {
-	// Check if county region already exists
-	existingCounty, err := h.regionRepo.GetByNameAndType(ctx, countyName, models.RegionTypeCounty)
+	// Check if county region already exists, scoped to state parent
+	existingCounty, err := h.regionRepo.GetByNameTypeAndParent(ctx, countyName, models.RegionTypeCounty, stateRegionID)
 	if err == nil && existingCounty != nil {
 		slog.Info("found existing county region", "name", countyName, "region_id", existingCounty.ID)
 		if !isSuperuser {

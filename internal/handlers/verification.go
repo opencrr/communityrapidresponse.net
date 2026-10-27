@@ -791,7 +791,7 @@ func (h *VerificationHandler) getOrCreateCountyRegion(ctx context.Context, state
 	countyName := countyBoundary.Name
 
 	// Quick check outside transaction
-	existingCounty, err := h.regionRepo.GetByNameAndType(ctx, countyName, models.RegionTypeCounty)
+	existingCounty, err := h.regionRepo.GetByNameTypeAndParent(ctx, countyName, models.RegionTypeCounty, stateRegionID)
 	if err == nil && existingCounty != nil {
 		slog.Info("found existing county region", "name", countyName, "region_id", existingCounty.ID)
 		return existingCounty.ID, nil
@@ -808,7 +808,7 @@ func (h *VerificationHandler) getOrCreateCountyRegion(ctx context.Context, state
 	if h.db != nil {
 		var resultID string
 		txErr := h.db.Transaction(ctx, func(tx *sql.Tx) error {
-			existing, err := h.regionRepo.GetByNameAndTypeForUpdate(ctx, tx, countyName, models.RegionTypeCounty)
+			existing, err := h.regionRepo.GetByNameTypeAndParentForUpdate(ctx, tx, countyName, models.RegionTypeCounty, stateRegionID)
 			if err == nil && existing != nil {
 				resultID = existing.ID
 				return nil
@@ -866,7 +866,7 @@ func (h *VerificationHandler) getOrCreateCityRegion(ctx context.Context, geocode
 	}
 
 	// Quick check outside transaction
-	existingCity, err := h.regionRepo.GetByNameAndType(ctx, cityName, models.RegionTypeCity)
+	existingCity, err := h.regionRepo.GetByNameTypeAndParent(ctx, cityName, models.RegionTypeCity, countyRegionID)
 	if err == nil && existingCity != nil {
 		slog.Info("found existing city region", "name", cityName, "region_id", existingCity.ID)
 		return existingCity.ID, nil
@@ -883,7 +883,7 @@ func (h *VerificationHandler) getOrCreateCityRegion(ctx context.Context, geocode
 	if h.db != nil {
 		var resultID string
 		txErr := h.db.Transaction(ctx, func(tx *sql.Tx) error {
-			existing, err := h.regionRepo.GetByNameAndTypeForUpdate(ctx, tx, cityName, models.RegionTypeCity)
+			existing, err := h.regionRepo.GetByNameTypeAndParentForUpdate(ctx, tx, cityName, models.RegionTypeCity, countyRegionID)
 			if err == nil && existing != nil {
 				resultID = existing.ID
 				return nil
