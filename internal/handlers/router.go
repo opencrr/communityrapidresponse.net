@@ -89,7 +89,7 @@ func (r *Router) Setup() http.Handler {
 	// Public routes
 	r.mux.HandleFunc("/api/v1/auth/register", r.methodHandler(http.MethodPost, r.auth.Register))
 	r.mux.HandleFunc("/api/v1/auth/login", r.methodHandler(http.MethodPost, r.auth.Login))
-	r.mux.HandleFunc("/api/v1/auth/logout", r.methodHandler(http.MethodPost, r.auth.Logout))
+	r.mux.HandleFunc("/api/v1/auth/logout", r.optionallyAuthenticated(r.methodHandler(http.MethodPost, r.auth.Logout)))
 	r.mux.HandleFunc("/api/v1/auth/verify-email", r.methodHandler(http.MethodGet, r.auth.VerifyEmail))
 
 	// Public password reset routes
@@ -231,6 +231,13 @@ func (r *Router) authenticatedPendingMFA(handler http.HandlerFunc) http.HandlerF
 func (r *Router) authenticatedEmailUnverified(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		r.jwtAuth.AuthenticateWithTypes(http.HandlerFunc(handler), middleware.TokenTypeEmailUnverified).ServeHTTP(w, req)
+	}
+}
+
+// optionallyAuthenticated wraps a handler with optional authentication middleware
+func (r *Router) optionallyAuthenticated(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		r.jwtAuth.OptionalAuthenticate(http.HandlerFunc(handler)).ServeHTTP(w, req)
 	}
 }
 
