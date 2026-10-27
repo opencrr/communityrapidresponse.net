@@ -3138,7 +3138,7 @@ func TestRegionHandler_Create_CountyNameDuplicationWithAutoParent(t *testing.T) 
 		_, _ = suite.db.ExecContext(ctx, "UPDATE users SET postcard_verified = TRUE, vouch_verified = TRUE WHERE id = ?", adminUser.ID)
 
 		// Create two states for our test
-		state1Geo := `{"type":"Polygon","coordinates":[[[-119,38],[-115,38],[-115,42],[-119,42],[-119,38]]]}`
+		state1Geo := `{"type":"Polygon","coordinates":[[[-119,38],[-114,38],[-114,42],[-119,42],[-119,38]]]}`
 		state1 := suite.createTestRegionWithGeometry("NonSuperState1", models.RegionTypeState, nil, state1Geo)
 
 		state2Geo := `{"type":"Polygon","coordinates":[[[-122,46],[-118,46],[-118,48],[-122,48],[-122,46]]]}`
@@ -3157,7 +3157,7 @@ func TestRegionHandler_Create_CountyNameDuplicationWithAutoParent(t *testing.T) 
 				return &services.CountyBoundary{
 					Name:    "NonSuperCounty",
 					State:   "NonSuperState1",
-					GeoJSON: `{"type":"Polygon","coordinates":[[[-120,38],[-116,38],[-116,42],[-120,42],[-120,38]]]}`,
+					GeoJSON: `{"type":"Polygon","coordinates":[[[-120,38],[-114,38],[-114,42],[-120,42],[-120,38]]]}`,
 				}, nil
 			}
 			return nil, fmt.Errorf("unexpected coordinates: %f, %f", lat, lng)
