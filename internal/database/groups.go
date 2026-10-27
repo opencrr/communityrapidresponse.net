@@ -1862,37 +1862,8 @@ func evictBlockedFromSharedConnectionsTx(ctx context.Context, tx *sql.Tx, blocke
 	_ = rows.Close()
 
 	for _, connectionID := range connectionIDs {
-		// Revoke secret keys for the evicted blocked group
-		secretRepo := NewEncryptedSecretRepository(db)
-		if err := secretRepo.RevokeConnectionSecretKeysForGroup(ctx, tx, connectionID, blockedGroupID); err != nil {
-			return err
-		}
-
-		if _, err := tx.ExecContext(ctx,
-			"DELETE FROM connection_members WHERE connection_id = ? AND group_id = ?",
-			connectionID, blockedGroupID,
-		); err != nil {
-			return fmt.Errorf("evict blocked group: %w", err)
-		}
-
-		var remaining int
-		if err := tx.QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM connection_members WHERE connection_id = ?",
-			connectionID,
-		).Scan(&remaining); err != nil {
-			return fmt.Errorf("count remaining after evict: %w", err)
-		}
-		if remaining <= 1 {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM connections WHERE id = ?", connectionID); err != nil {
-				return fmt.Errorf("dissolve connection after evict: %w", err)
-			}
-		} else {
-			if _, err := tx.ExecContext(ctx,
-				"DELETE FROM connection_proposals WHERE connection_id = ? AND status = 'pending'",
-				connectionID,
-			); err != nil {
-				return fmt.Errorf("cleanup pending proposals after evict: %w", err)
-			}
+		if err := removeGroupFromConnectionTx(ctx, tx, db, connectionID, blockedGroupID); err != nil {
+			return fmt.Errorf("remove blocked group from connection: %w", err)
 		}
 	}
 	return nil

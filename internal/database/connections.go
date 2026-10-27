@@ -699,9 +699,92 @@ func (r *ConnectionRepository) InviteToConnection(ctx context.Context, connectio
 	return proposal, nil
 }
 
+// removeGroupFromConnectionTx removes a group from a connection within a transaction.
+// It revokes keys, deletes shared resources and pending chat proposals, and dissolves
+// the connection if it falls below 2 members.
+func removeGroupFromConnectionTx(ctx context.Context, tx *sql.Tx, db *DB, connectionID, groupID string) error {
+	// Serialize against chat finalization (VoteOnChatProposal takes this lock first too).
+	if _, err := tx.ExecContext(ctx, "SELECT id FROM connections WHERE id = ? FOR UPDATE", connectionID); err != nil {
+		return fmt.Errorf("lock connection: %w", err)
+	}
+
+	// Revoke secret keys for the departing group
+	secretRepo := NewEncryptedSecretRepository(db)
+	if err := secretRepo.RevokeConnectionSecretKeysForGroup(ctx, tx, connectionID, groupID); err != nil {
+		return err
+	}
+
+	// Delete connection_shared_resources rows for the departing group in this connection
+	_, err := tx.ExecContext(ctx,
+		"DELETE FROM connection_shared_resources WHERE connection_id = ? AND shared_by_group_id = ?",
+		connectionID, groupID,
+	)
+	if err != nil {
+		return fmt.Errorf("delete shared resources: %w", err)
+	}
+
+	// Decline pending connection_chat_proposals where the departing group has a pending vote.
+	// This prevents the proposal from stalling. UPDATE is a current read, so it also sees
+	// proposals committed after this transaction's snapshot was taken.
+	_, err = tx.ExecContext(ctx, `
+		UPDATE connection_chat_proposals ccp
+		INNER JOIN connection_chat_proposal_votes ccpv ON ccpv.proposal_id = ccp.id
+		SET ccp.status = 'declined'
+		WHERE ccp.connection_id = ? AND ccp.status = 'pending'
+		AND ccpv.group_id = ? AND ccpv.status = 'pending'
+	`, connectionID, groupID)
+	if err != nil {
+		return fmt.Errorf("decline chat proposals: %w", err)
+	}
+
+	// Remove the member
+	_, err = tx.ExecContext(ctx,
+		"DELETE FROM connection_members WHERE connection_id = ? AND group_id = ?",
+		connectionID, groupID,
+	)
+	if err != nil {
+		return fmt.Errorf("delete member: %w", err)
+	}
+
+	// Count remaining members with a locking read so a concurrent departure that
+	// committed after this transaction's snapshot is counted as gone.
+	var remainingCount int
+	err = tx.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM connection_members WHERE connection_id = ? LOCK IN SHARE MODE",
+		connectionID,
+	).Scan(&remainingCount)
+	if err != nil {
+		return fmt.Errorf("count remaining: %w", err)
+	}
+
+	if remainingCount <= 1 {
+		// Delete the connection (CASCADE will clean up members and proposals)
+		_, err = tx.ExecContext(ctx, "DELETE FROM connections WHERE id = ?", connectionID)
+		if err != nil {
+			return fmt.Errorf("delete connection: %w", err)
+		}
+	} else {
+		// Clean up pending proposals for this connection
+		_, err = tx.ExecContext(ctx,
+			"DELETE FROM connection_proposals WHERE connection_id = ? AND status = 'pending'",
+			connectionID,
+		)
+		if err != nil {
+			return fmt.Errorf("cleanup pending proposals: %w", err)
+		}
+	}
+
+	return nil
+}
+
 // LeaveConnection removes a group from a connection. If only 1 or 0 remain, the connection is deleted.
 func (r *ConnectionRepository) LeaveConnection(ctx context.Context, connectionID, groupID string) error {
 	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		// Lock the connection before any plain read fixes the REPEATABLE READ snapshot.
+		if _, err := tx.ExecContext(ctx, "SELECT id FROM connections WHERE id = ? FOR UPDATE", connectionID); err != nil {
+			return fmt.Errorf("lock connection: %w", err)
+		}
+
 		// Verify membership
 		var memberCount int
 		err := tx.QueryRowContext(ctx,
@@ -715,49 +798,7 @@ func (r *ConnectionRepository) LeaveConnection(ctx context.Context, connectionID
 			return ErrNotConnectionMember
 		}
 
-		// Revoke secret keys for the leaving group
-		secretRepo := NewEncryptedSecretRepository(r.db)
-		if err := secretRepo.RevokeConnectionSecretKeysForGroup(ctx, tx, connectionID, groupID); err != nil {
-			return err
-		}
-
-		// Remove the member
-		_, err = tx.ExecContext(ctx,
-			"DELETE FROM connection_members WHERE connection_id = ? AND group_id = ?",
-			connectionID, groupID,
-		)
-		if err != nil {
-			return fmt.Errorf("delete member: %w", err)
-		}
-
-		// Count remaining members
-		var remainingCount int
-		err = tx.QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM connection_members WHERE connection_id = ?",
-			connectionID,
-		).Scan(&remainingCount)
-		if err != nil {
-			return fmt.Errorf("count remaining: %w", err)
-		}
-
-		if remainingCount <= 1 {
-			// Delete the connection (CASCADE will clean up members and proposals)
-			_, err = tx.ExecContext(ctx, "DELETE FROM connections WHERE id = ?", connectionID)
-			if err != nil {
-				return fmt.Errorf("delete connection: %w", err)
-			}
-		} else {
-			// Clean up pending proposals for this connection
-			_, err = tx.ExecContext(ctx,
-				"DELETE FROM connection_proposals WHERE connection_id = ? AND status = 'pending'",
-				connectionID,
-			)
-			if err != nil {
-				return fmt.Errorf("cleanup pending proposals: %w", err)
-			}
-		}
-
-		return nil
+		return removeGroupFromConnectionTx(ctx, tx, r.db, connectionID, groupID)
 	})
 }
 
@@ -919,16 +960,18 @@ func (r *ConnectionRepository) ProposeSignalChat(ctx context.Context, connection
 	var result *models.ConnectionChatProposalWithVotes
 
 	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
-		// Verify connection exists
-		var connExists bool
+		// Verify the connection exists and lock it, serializing proposal creation with
+		// departures (removeGroupFromConnectionTx takes the same lock). This is the first
+		// statement, so the later plain reads see any departure committed before it.
+		var lockedConnectionID string
 		checkErr := tx.QueryRowContext(ctx,
-			"SELECT EXISTS(SELECT 1 FROM connections WHERE id = ?)", connectionID,
-		).Scan(&connExists)
+			"SELECT id FROM connections WHERE id = ? FOR UPDATE", connectionID,
+		).Scan(&lockedConnectionID)
+		if checkErr == sql.ErrNoRows {
+			return ErrConnectionNotFound
+		}
 		if checkErr != nil {
 			return fmt.Errorf("check connection: %w", checkErr)
-		}
-		if !connExists {
-			return ErrConnectionNotFound
 		}
 
 		// Verify proposer is a member
@@ -1096,7 +1139,30 @@ func (r *ConnectionRepository) VoteOnChatProposal(ctx context.Context, proposalI
 	var result *models.ConnectionChatProposalWithVotes
 	var isExpired bool
 
+	// The connection id is immutable, so read it before the transaction begins: a plain
+	// read inside it would fix the REPEATABLE READ snapshot before the lock is acquired,
+	// and a read on r.db while the transaction holds a pooled connection would need a
+	// second connection and can starve the pool.
+	var preConnectionID string
+	preErr := r.db.QueryRowContext(ctx,
+		"SELECT connection_id FROM connection_chat_proposals WHERE id = ?", proposalID,
+	).Scan(&preConnectionID)
+	if preErr == sql.ErrNoRows {
+		return nil, ErrChatProposalNotFound
+	}
+	if preErr != nil {
+		return nil, fmt.Errorf("load chat proposal connection: %w", preErr)
+	}
+
 	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		// Lock order is connection -> proposal, matching removeGroupFromConnectionTx, so a
+		// departure and a finalization of the same connection are serialized.
+		if _, lockErr := tx.ExecContext(ctx,
+			"SELECT id FROM connections WHERE id = ? FOR UPDATE", preConnectionID,
+		); lockErr != nil {
+			return fmt.Errorf("lock connection: %w", lockErr)
+		}
+
 		// Lock the proposal row for the duration of the transaction
 		var proposal models.ConnectionChatProposal
 		var bundlePayload, bundleIV, bundleProposerUserID *string
@@ -1253,13 +1319,46 @@ func (r *ConnectionRepository) VoteOnChatProposal(ctx context.Context, proposalI
 					return fmt.Errorf("iterate wrapped keys: %w", rowsErr)
 				}
 
+				// Filter wrapped keys to only include admins of current member groups
+				currentAdminsRows, currentAdminsErr := tx.QueryContext(ctx, `
+					SELECT DISTINCT gm.user_id
+					FROM group_members gm
+					INNER JOIN connection_members cm ON gm.group_id = cm.group_id
+					WHERE cm.connection_id = ? AND gm.is_admin = TRUE
+					LOCK IN SHARE MODE
+				`, proposal.ConnectionID)
+				if currentAdminsErr != nil {
+					return fmt.Errorf("get current admins: %w", currentAdminsErr)
+				}
+				defer func() { _ = currentAdminsRows.Close() }()
+
+				currentAdminSet := make(map[string]bool)
+				for currentAdminsRows.Next() {
+					var userID string
+					if scanErr := currentAdminsRows.Scan(&userID); scanErr != nil {
+						return fmt.Errorf("scan current admin: %w", scanErr)
+					}
+					currentAdminSet[userID] = true
+				}
+				if rowsErr := currentAdminsRows.Err(); rowsErr != nil {
+					return fmt.Errorf("iterate current admins: %w", rowsErr)
+				}
+
+				// Filter wrappedKeys to only include current admins
+				var filteredWrappedKeys []models.WrappedKeyEntry
+				for _, wk := range wrappedKeys {
+					if currentAdminSet[wk.UserID] {
+						filteredWrappedKeys = append(filteredWrappedKeys, wk)
+					}
+				}
+
 				// All approved — create the signal group
 				req := &models.ProposeConnectionChatRequest{
 					GroupName:        proposal.GroupName,
 					AccessLevel:      proposal.AccessLevel,
 					EncryptedPayload: bundlePayload,
 					EncryptionIV:     bundleIV,
-					WrappedKeys:      wrappedKeys,
+					WrappedKeys:      filteredWrappedKeys,
 				}
 				if proposal.Description != nil {
 					req.Description = *proposal.Description
