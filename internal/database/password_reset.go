@@ -90,6 +90,28 @@ func (r *PasswordResetRepository) GetByTokenHash(ctx context.Context, tokenHash 
 	return token, nil
 }
 
+// ClaimToken claims a password reset token atomically (non-transactional).
+// Returns ErrResetTokenUsed if the token has already been used or is expired.
+func (r *PasswordResetRepository) ClaimToken(ctx context.Context, tokenID string) error {
+	query := `
+		UPDATE password_reset_tokens
+		SET used_at = ?
+		WHERE id = ? AND used_at IS NULL AND expires_at > ?
+	`
+	result, err := r.db.ExecContext(ctx, query, time.Now().UTC(), tokenID, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrResetTokenUsed
+	}
+	return nil
+}
+
 // MarkUsed sets the used_at timestamp for a token
 func (r *PasswordResetRepository) MarkUsed(ctx context.Context, tokenID string) error {
 	query := `UPDATE password_reset_tokens SET used_at = ? WHERE id = ?`
@@ -157,6 +179,29 @@ func (r *PasswordResetRepository) CreateTx(ctx context.Context, tx *sql.Tx, user
 	}
 
 	return token, nil
+}
+
+// ClaimTokenTx claims a password reset token atomically within a transaction.
+// Returns ErrResetTokenUsed if the token has already been used or is expired.
+func (r *PasswordResetRepository) ClaimTokenTx(ctx context.Context, tx *sql.Tx, tokenID string) error {
+	now := time.Now().UTC()
+	query := `
+		UPDATE password_reset_tokens
+		SET used_at = ?
+		WHERE id = ? AND used_at IS NULL AND expires_at > ?
+	`
+	result, err := tx.ExecContext(ctx, query, now, tokenID, now)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrResetTokenUsed
+	}
+	return nil
 }
 
 // MarkUsedTx sets the used_at timestamp for a token within a transaction

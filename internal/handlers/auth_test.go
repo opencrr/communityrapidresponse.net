@@ -1165,6 +1165,67 @@ func TestAuthHandler_ResetPassword(t *testing.T) {
 		}
 	})
 
+	t.Run("race condition: concurrent requests with same token produce one 200 and one 400", func(t *testing.T) {
+		rawToken := "race_condition_reset_token"
+		tokenHash := fmt.Sprintf("%x", sha256Of(rawToken))
+		_, err := passwordResetRepo.Create(context.Background(), resetRegisterResp.UserID, tokenHash, timeInFuture(1))
+		if err != nil {
+			t.Fatalf("Failed to create token: %v", err)
+		}
+
+		// Handler must have db set for transactional path
+		txHandler := NewAuthHandlerWithEmailService(
+			db, userRepo, jwtAuth, nil, "test_secret_key_at_least_32_characters_long",
+			false, false, nil, passwordResetRepo, nil, "http://localhost:3000", nil,
+		)
+
+		// Track results from both goroutines
+		type result struct {
+			statusCode int
+		}
+		results := make(chan result, 2)
+
+		// Launch two concurrent requests with the same token
+		for i := 0; i < 2; i++ {
+			go func() {
+				body := map[string]string{
+					"token":    rawToken,
+					"password": "newpasswordafter" + fmt.Sprintf("%d", time.Now().UnixNano()%10000),
+				}
+				bodyBytes, _ := json.Marshal(body)
+				req := httptest.NewRequest("POST", "/api/v1/auth/reset-password", bytes.NewReader(bodyBytes))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				txHandler.ResetPassword(rec, req)
+				results <- result{statusCode: rec.Code}
+			}()
+		}
+
+		// Collect results
+		status1 := <-results
+		status2 := <-results
+
+		// One should succeed (200), one should fail with 400
+		codes := []int{status1.statusCode, status2.statusCode}
+		successCount := 0
+		badRequestCount := 0
+		for _, code := range codes {
+			switch code {
+			case http.StatusOK:
+				successCount++
+			case http.StatusBadRequest:
+				badRequestCount++
+			}
+		}
+
+		if successCount != 1 {
+			t.Errorf("Expected exactly 1 success (200), got %d. Status codes: %v", successCount, codes)
+		}
+		if badRequestCount != 1 {
+			t.Errorf("Expected exactly 1 bad request (400), got %d. Status codes: %v", badRequestCount, codes)
+		}
+	})
+
 	// Cleanup
 	_, _ = db.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE user_id = ?", resetRegisterResp.UserID)
 	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", resetRegisterResp.UserID)
