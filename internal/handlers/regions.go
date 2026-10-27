@@ -979,4 +979,3 @@ func (h *RegionHandler) validateTypeParentHierarchy(r *http.Request, regionType 
 
 	return nil
 }
-

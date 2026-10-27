@@ -14,28 +14,28 @@ import (
 
 // Router handles HTTP routing
 type Router struct {
-	mux            *http.ServeMux
-	auth           *AuthHandler
-	mfa            *MFAHandler
-	regions        *RegionHandler
-	verification   *VerificationHandler
-	admin          *AdminHandler
-	schools        *SchoolHandler
-	encryption     *EncryptionHandler
-	groups         *GroupHandler
-	connections    *ConnectionHandler
-	jwtAuth        *middleware.JWTAuth
-	rateLimiter    services.RateLimiter
+	mux             *http.ServeMux
+	auth            *AuthHandler
+	mfa             *MFAHandler
+	regions         *RegionHandler
+	verification    *VerificationHandler
+	admin           *AdminHandler
+	schools         *SchoolHandler
+	encryption      *EncryptionHandler
+	groups          *GroupHandler
+	connections     *ConnectionHandler
+	jwtAuth         *middleware.JWTAuth
+	rateLimiter     services.RateLimiter
 	rateLimitConfig *RateLimitOptions
-	csrfConfig     *CSRFConfig
-	corsOrigins    []string
-	securityConfig *middleware.SecurityConfig
+	csrfConfig      *CSRFConfig
+	corsOrigins     []string
+	securityConfig  *middleware.SecurityConfig
 }
 
 // RateLimitOptions configures rate limiting for the router
 type RateLimitOptions struct {
-	Enabled  bool
-	Limit    int
+	Enabled    bool
+	Limit      int
 	WindowSecs int
 }
 
@@ -293,7 +293,6 @@ func (r *Router) handleRegionByID(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed")
 	}
 }
-
 
 // handleAdminUserByID handles /api/v1/admin/users/:id and /api/v1/admin/users/:id/grant-vouch, etc.
 func (r *Router) handleAdminUserByID(w http.ResponseWriter, req *http.Request) {

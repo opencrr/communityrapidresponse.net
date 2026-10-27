@@ -698,7 +698,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 		suite.postgridService.Reset()
 		suite.mapboxService.Reset()
 		// Set mock coordinates that are outside the test region
-		suite.mapboxService.DefaultLatitude = 40.7128  // New York
+		suite.mapboxService.DefaultLatitude = 40.7128 // New York
 		suite.mapboxService.DefaultLongitude = -74.006
 
 		body := map[string]interface{}{
@@ -762,7 +762,9 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 	t.Run("successful code verification", func(t *testing.T) {
 		verificationCode := "abc12345"
 		verReq := suite.createVerificationRequest(user.ID, region.ID, verificationCode, models.VerificationStatusMailed)
-		defer func() { _, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID) }()
+		defer func() {
+			_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID)
+		}()
 
 		body := map[string]interface{}{
 			"verification_code": verificationCode,
@@ -852,7 +854,9 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 
 		verificationCode := "other123"
 		verReq := suite.createVerificationRequest(otherUser.ID, region.ID, verificationCode, models.VerificationStatusMailed)
-		defer func() { _, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID) }()
+		defer func() {
+			_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID)
+		}()
 
 		body := map[string]interface{}{
 			"verification_code": verificationCode,
@@ -903,7 +907,9 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 		_, _ = suite.db.ExecContext(context.Background(), query,
 			verReq.ID, verReq.UserID, verReq.RegionID, verReq.VerificationCode, verReq.Status,
 			verReq.PostgridRequestID, verReq.BoundaryType, verReq.BoundaryName, verReq.BoundaryState, verReq.CreatedAt, verReq.ExpiresAt)
-		defer func() { _, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID) }()
+		defer func() {
+			_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID)
+		}()
 
 		body := map[string]interface{}{
 			"verification_code": verificationCode,
@@ -932,7 +938,9 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 	t.Run("already verified code fails", func(t *testing.T) {
 		verificationCode := "alreadyv"
 		verReq := suite.createVerificationRequest(user.ID, region.ID, verificationCode, models.VerificationStatusVerified)
-		defer func() { _, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID) }()
+		defer func() {
+			_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID)
+		}()
 
 		body := map[string]interface{}{
 			"verification_code": verificationCode,
@@ -1031,7 +1039,9 @@ func TestVerificationHandler_GetStatus(t *testing.T) {
 
 	t.Run("get status with pending request", func(t *testing.T) {
 		verReq := suite.createVerificationRequest(user.ID, region.ID, "pending12", models.VerificationStatusMailed)
-		defer func() { _, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID) }()
+		defer func() {
+			_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID)
+		}()
 
 		req := httptest.NewRequest("GET", "/api/v1/verification/status", nil)
 
@@ -1254,7 +1264,7 @@ func TestVerificationHandler_PostcardVerification_RegionAssignment(t *testing.T)
 		defer cleanupHierarchy()
 
 		// Query regions containing the test coordinates
-		lat := 40.0  // Within all three nested test regions (rural Nevada)
+		lat := 40.0 // Within all three nested test regions (rural Nevada)
 		lng := -117.0
 
 		regions, err := suite.regionRepo.GetRegionsContainingPoint(context.Background(), lat, lng)
@@ -1827,6 +1837,7 @@ func TestVerificationHandler_PostcardVerification_CountyNameDuplication(t *testi
 
 		suite.mapboxService.DefaultLatitude = 40.0
 		suite.mapboxService.DefaultLongitude = -117.0
+		suite.mapboxService.DefaultBoundaryState = "WashingtonTest State1"
 
 		// Request 1: Verify user for state1/county1
 		reqBody := map[string]interface{}{
@@ -1845,7 +1856,8 @@ func TestVerificationHandler_PostcardVerification_CountyNameDuplication(t *testi
 		claims := &middleware.Claims{
 			UserID:           user.ID,
 			Email:            user.Email,
-			VerificationTier: models.TierUnverified,
+			VerificationTier: models.TierVouched,
+			VouchVerified:    true,
 		}
 		ctx := middleware.ContextWithUser(req.Context(), claims)
 		req = req.WithContext(ctx)
@@ -1880,16 +1892,17 @@ func TestVerificationHandler_PostcardVerification_CountyNameDuplication(t *testi
 			Username:         "county_dupe_user2",
 			Email:            "county_dupe_user2@countydupetest.com",
 			PasswordHash:     "$2a$12$test.hash.for.testing.only",
-			VerificationTier: models.TierUnverified,
+			VerificationTier: models.TierVouched,
 		}
 		if err := suite.userRepo.Create(context.Background(), user2); err != nil {
 			t.Fatalf("Failed to create second test user: %v", err)
 		}
 		defer suite.cleanup(user2.ID)
 
-		// Change coordinates to map to state2
+		// Change coordinates and state to map to state2
 		suite.mapboxService.DefaultLatitude = 47.0
 		suite.mapboxService.DefaultLongitude = -120.0
+		suite.mapboxService.DefaultBoundaryState = "WashingtonTest State2"
 
 		req2Body := map[string]interface{}{
 			"address": map[string]string{
@@ -1907,7 +1920,8 @@ func TestVerificationHandler_PostcardVerification_CountyNameDuplication(t *testi
 		claims2 := &middleware.Claims{
 			UserID:           user2.ID,
 			Email:            user2.Email,
-			VerificationTier: models.TierUnverified,
+			VerificationTier: models.TierVouched,
+			VouchVerified:    true,
 		}
 		ctx2 := middleware.ContextWithUser(req2.Context(), claims2)
 		req2 = req2.WithContext(ctx2)
@@ -2409,4 +2423,3 @@ func TestVerificationHandler_RequestPostcardVerification_RegionNotFound(t *testi
 		}
 	})
 }
-

@@ -164,19 +164,19 @@ func (h *SchoolHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"id":            school.ID,
-		"nces_id":       school.NCESID,
-		"district_id":   school.DistrictID,
-		"name":          school.Name,
+		"id":             school.ID,
+		"nces_id":        school.NCESID,
+		"district_id":    school.DistrictID,
+		"name":           school.Name,
 		"street_address": school.StreetAddress,
-		"city":          school.City,
-		"state":         school.State,
-		"zip":           school.Zip,
-		"latitude":      school.Latitude,
-		"longitude":     school.Longitude,
-		"region_id":     school.RegionID,
-		"district_name": districtName,
-		"group_id":      groupID,
+		"city":           school.City,
+		"state":          school.State,
+		"zip":            school.Zip,
+		"latitude":       school.Latitude,
+		"longitude":      school.Longitude,
+		"region_id":      school.RegionID,
+		"district_name":  districtName,
+		"group_id":       groupID,
 	})
 }
 
@@ -341,15 +341,15 @@ func (h *SchoolHandler) ListMySchools(w http.ResponseWriter, r *http.Request) {
 
 	// Filter to only school-linked groups and enrich with school data
 	type MySchoolGroup struct {
-		GroupID     string                `json:"group_id"`
-		GroupName   string                `json:"group_name"`
-		SchoolID   string                `json:"school_id"`
-		SchoolName string                `json:"school_name"`
-		City       string                `json:"city,omitempty"`
-		State      string                `json:"state"`
-		IsAdmin    bool                  `json:"is_admin"`
-		MemberCount int                  `json:"member_count"`
-		Status     models.GroupStatus    `json:"status"`
+		GroupID     string             `json:"group_id"`
+		GroupName   string             `json:"group_name"`
+		SchoolID    string             `json:"school_id"`
+		SchoolName  string             `json:"school_name"`
+		City        string             `json:"city,omitempty"`
+		State       string             `json:"state"`
+		IsAdmin     bool               `json:"is_admin"`
+		MemberCount int                `json:"member_count"`
+		Status      models.GroupStatus `json:"status"`
 	}
 
 	var schoolGroups []MySchoolGroup

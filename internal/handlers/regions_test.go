@@ -20,13 +20,13 @@ import (
 )
 
 type RegionTestSuite struct {
-	t              *testing.T
-	db             *database.DB
-	regionRepo     *database.RegionRepository
-	userRepo       *database.UserRepository
-	handler        *RegionHandler
-	jwtAuth        *middleware.JWTAuth
-	mapboxService  *mocks.MockMapboxService
+	t             *testing.T
+	db            *database.DB
+	regionRepo    *database.RegionRepository
+	userRepo      *database.UserRepository
+	handler       *RegionHandler
+	jwtAuth       *middleware.JWTAuth
+	mapboxService *mocks.MockMapboxService
 }
 
 func setupRegionTestSuite(t *testing.T) *RegionTestSuite {
@@ -1963,8 +1963,8 @@ func TestRegionHandler_Create_RevokedAdminForbidden(t *testing.T) {
 		_ = suite.regionRepo.ClearAdminFromAllUserRegions(ctx, user.ID)
 
 		reqBody := map[string]interface{}{
-			"name": "New Region",
-			"type": models.RegionTypeCity,
+			"name":      "New Region",
+			"type":      models.RegionTypeCity,
 			"parent_id": region.ID,
 			"geometry": map[string]interface{}{
 				"type":        "Polygon",
@@ -2474,9 +2474,9 @@ func TestRegionHandler_Create_AutoCreateParentSecurityBypass(t *testing.T) {
 		// The geometry is inside user's admin region (neighborhood in State A)
 		// But the auto-created county will be under State B
 		reqBody := map[string]interface{}{
-			"name":       "Attack City",
-			"type":       models.RegionTypeCity,
-			"state_name": "State B", // Foreign existing state
+			"name":        "Attack City",
+			"type":        models.RegionTypeCity,
+			"state_name":  "State B", // Foreign existing state
 			"county_name": "New County Under B",
 			"geometry": map[string]interface{}{
 				"type":        "Polygon",
@@ -2557,6 +2557,16 @@ func TestRegionHandler_Create_AutoCreateParentSecurityBypass(t *testing.T) {
 		// The state doesn't exist in our DB, so it will be created during the request
 		// But we use a state name that would normally be in a foreign location
 		// Geometry inside user's admin region, but the auto-created state won't contain it
+		// For non-superusers, the state_name is ignored and reverse geocoding is used
+		suite.mapboxService.GetCountyForCoordinatesFunc = func(ctx context.Context, lat, lng float64, stateName string) (*services.CountyBoundary, error) {
+			// Return a county from a different state than the user's admin region
+			return &services.CountyBoundary{
+				Name:    "Remote County",
+				State:   "Remote State",
+				GeoJSON: `{"type":"Polygon","coordinates":[[[-123,37],[-121,37],[-121,39],[-123,39],[-123,37]]]}`,
+			}, nil
+		}
+
 		reqBody := map[string]interface{}{
 			"name":       "Attack County",
 			"type":       models.RegionTypeCounty,
@@ -2971,8 +2981,11 @@ func TestRegionHandler_Create_CountyNameDuplicationWithAutoParent(t *testing.T) 
 
 	t.Run("same county name in different states creates distinct regions via auto-parent", func(t *testing.T) {
 		// Create two distinct states
-		state1 := suite.createTestRegion("StateDupTest1", models.RegionTypeState, nil)
-		state2 := suite.createTestRegion("StateDupTest2", models.RegionTypeState, nil)
+		state1Geo := `{"type":"Polygon","coordinates":[[[-119,38],[-115,38],[-115,42],[-119,42],[-119,38]]]}`
+		state1 := suite.createTestRegionWithGeometry("StateDupTest1", models.RegionTypeState, nil, state1Geo)
+
+		state2Geo := `{"type":"Polygon","coordinates":[[[-122,46],[-118,46],[-118,48],[-122,48],[-122,46]]]}`
+		state2 := suite.createTestRegionWithGeometry("StateDupTest2", models.RegionTypeState, nil, state2Geo)
 		defer suite.cleanup([]string{superuser.ID}, []string{state1.ID, state2.ID})
 
 		// Configure mapbox mock to return same county name for different coordinates
@@ -2995,16 +3008,16 @@ func TestRegionHandler_Create_CountyNameDuplicationWithAutoParent(t *testing.T) 
 			return nil, fmt.Errorf("unexpected coordinates: %f, %f", lat, lng)
 		}
 
-		// Create first county with auto-parent detection at coordinates (40.0, -117.0)
-		suite.mapboxService.DefaultLatitude = 40.0
-		suite.mapboxService.DefaultLongitude = -117.0
-
+		// Create first city with auto-parent detection
+		// Geometry centroid must be (40, -117) to match the mock
+		// Rectangle vertices: [(-118, 39), (-116, 39), (-116, 41), (-118, 41)]
 		reqBody1 := map[string]interface{}{
-			"name": "DupCountyName",
-			"type": models.RegionTypeCounty,
+			"name":        "CityInCounty1",
+			"type":        models.RegionTypeCity,
+			"county_name": "DupCountyName",
 			"geometry": map[string]interface{}{
 				"type":        "Polygon",
-				"coordinates": [][][]float64{{{-120, 38}, {-116, 38}, {-116, 42}, {-120, 42}, {-120, 38}}},
+				"coordinates": [][][]float64{{{-118, 39}, {-116, 39}, {-116, 41}, {-118, 41}, {-118, 39}}},
 			},
 		}
 
@@ -3026,33 +3039,34 @@ func TestRegionHandler_Create_CountyNameDuplicationWithAutoParent(t *testing.T) 
 		suite.handler.Create(rec1, req1)
 
 		if rec1.Code != http.StatusCreated {
-			t.Fatalf("Expected status 201 for first county, got %d: %s", rec1.Code, rec1.Body.String())
+			t.Fatalf("Expected status 201 for first city, got %d: %s", rec1.Code, rec1.Body.String())
 		}
 
 		var body1 map[string]string
 		_ = json.NewDecoder(rec1.Body).Decode(&body1)
-		countyID1 := body1["region_id"]
-		if countyID1 == "" {
+		cityID1 := body1["region_id"]
+		if cityID1 == "" {
 			t.Fatal("Expected region_id in first response")
 		}
-		defer suite.cleanup([]string{}, []string{countyID1})
+		defer suite.cleanup([]string{}, []string{cityID1})
 
-		// Verify first county is under state1
-		county1, err := suite.regionRepo.GetByID(context.Background(), countyID1)
+		// Get the auto-created county for state1
+		county1, err := suite.regionRepo.GetByNameTypeAndParent(context.Background(), "DupCountyName", models.RegionTypeCounty, state1.ID)
 		if err != nil {
 			t.Fatalf("Failed to get first county: %v", err)
 		}
-		if county1.ParentRegionID == nil || *county1.ParentRegionID != state1.ID {
-			t.Errorf("Expected first county to be under state1 (ID: %s), but parent is %v", state1.ID, county1.ParentRegionID)
+		if county1 == nil {
+			t.Fatal("Expected to find DupCountyName scoped to state1")
 		}
+		defer suite.cleanup([]string{}, []string{county1.ID})
 
-		// Create second county with auto-parent detection at different coordinates (47.0, -120.0)
-		suite.mapboxService.DefaultLatitude = 47.0
-		suite.mapboxService.DefaultLongitude = -120.0
-
+		// Create second city with auto-parent detection
+		// Geometry centroid must be (47, -120) to match the mock
+		// Rectangle vertices: [(-121, 46), (-119, 46), (-119, 48), (-121, 48)]
 		reqBody2 := map[string]interface{}{
-			"name": "DupCountyName",
-			"type": models.RegionTypeCounty,
+			"name":        "CityInCounty2",
+			"type":        models.RegionTypeCity,
+			"county_name": "DupCountyName",
 			"geometry": map[string]interface{}{
 				"type":        "Polygon",
 				"coordinates": [][][]float64{{{-121, 46}, {-119, 46}, {-119, 48}, {-121, 48}, {-121, 46}}},
@@ -3070,29 +3084,30 @@ func TestRegionHandler_Create_CountyNameDuplicationWithAutoParent(t *testing.T) 
 		suite.handler.Create(rec2, req2)
 
 		if rec2.Code != http.StatusCreated {
-			t.Fatalf("Expected status 201 for second county, got %d: %s", rec2.Code, rec2.Body.String())
+			t.Fatalf("Expected status 201 for second city, got %d: %s", rec2.Code, rec2.Body.String())
 		}
 
 		var body2 map[string]string
 		_ = json.NewDecoder(rec2.Body).Decode(&body2)
-		countyID2 := body2["region_id"]
-		if countyID2 == "" {
+		cityID2 := body2["region_id"]
+		if cityID2 == "" {
 			t.Fatal("Expected region_id in second response")
 		}
-		defer suite.cleanup([]string{}, []string{countyID2})
+		defer suite.cleanup([]string{}, []string{cityID2})
 
-		// Verify second county is under state2
-		county2, err := suite.regionRepo.GetByID(context.Background(), countyID2)
+		// Get the auto-created county for state2
+		county2, err := suite.regionRepo.GetByNameTypeAndParent(context.Background(), "DupCountyName", models.RegionTypeCounty, state2.ID)
 		if err != nil {
 			t.Fatalf("Failed to get second county: %v", err)
 		}
-		if county2.ParentRegionID == nil || *county2.ParentRegionID != state2.ID {
-			t.Errorf("Expected second county to be under state2 (ID: %s), but parent is %v", state2.ID, county2.ParentRegionID)
+		if county2 == nil {
+			t.Fatal("Expected to find DupCountyName scoped to state2")
 		}
+		defer suite.cleanup([]string{}, []string{county2.ID})
 
 		// Verify the two counties are distinct
-		if countyID1 == countyID2 {
-			t.Errorf("Expected two distinct county regions, but got same ID: %s", countyID1)
+		if county1.ID == county2.ID {
+			t.Errorf("Expected two distinct county regions, but got same ID: %s", county1.ID)
 		}
 
 		// Verify they have different parent states
@@ -3100,6 +3115,14 @@ func TestRegionHandler_Create_CountyNameDuplicationWithAutoParent(t *testing.T) 
 			if *county1.ParentRegionID == *county2.ParentRegionID {
 				t.Errorf("Expected counties to have different parents, but both are under %s", *county1.ParentRegionID)
 			}
+		}
+
+		// Verify counties are under the correct states
+		if county1.ParentRegionID == nil || *county1.ParentRegionID != state1.ID {
+			t.Errorf("Expected first county to be under state1 (ID: %s), but parent is %v", state1.ID, county1.ParentRegionID)
+		}
+		if county2.ParentRegionID == nil || *county2.ParentRegionID != state2.ID {
+			t.Errorf("Expected second county to be under state2 (ID: %s), but parent is %v", state2.ID, county2.ParentRegionID)
 		}
 	})
 }
