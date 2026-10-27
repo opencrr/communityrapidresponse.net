@@ -3,12 +3,15 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
 	"github.com/opencrr/communityrapidresponse.net/internal/mocks"
@@ -1124,6 +1127,35 @@ func TestAdminHandler_GetAuditLogs(t *testing.T) {
 // ExportAuditLogs Tests
 // =============================================================================
 
+func TestNeutralizeCSVCell(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{"equals formula", "=HYPERLINK(...)", "'=HYPERLINK(...)"},
+		{"plus formula", "+1+2", "'+1+2"},
+		{"minus formula", "-5", "'-5"},
+		{"at formula", "@SUM(A1:A10)", "'@SUM(A1:A10)"},
+		{"tab", "\tdata", "'\tdata"},
+		{"carriage return", "\rdata", "'\rdata"},
+		{"normal string", "normal", "normal"},
+		{"starts with letter", "equals=sign", "equals=sign"},
+		{"empty string", "", ""},
+		{"whitespace", " =test", " =test"},
+		{"zero", "0", "0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := neutralizeCSVCell(tt.input)
+			if result != tt.expected {
+				t.Errorf("expected %q, got %q", tt.expected, result)
+			}
+		})
+	}
+}
+
 func TestAdminHandler_ExportAuditLogs(t *testing.T) {
 	suite := setupAdminTestSuite(t)
 
@@ -1210,6 +1242,65 @@ func TestAdminHandler_ExportAuditLogs(t *testing.T) {
 		csvBody := rec.Body.String()
 		if !strings.Contains(csvBody, "ID,User ID,Action") {
 			t.Error("Expected CSV header row with 'ID,User ID,Action'")
+		}
+	})
+
+	t.Run("CSV neutralizes formula injection in User-Agent", func(t *testing.T) {
+		// Create an audit log with a formula-like User-Agent by directly inserting into the database
+		formulaUA := "=HYPERLINK(\"https://evil.com\",\"click\")"
+		testID := uuid.New().String()
+		detailsJSON, _ := json.Marshal(map[string]interface{}{"query": "test"})
+		_, err := suite.db.ExecContext(context.Background(),
+			"INSERT INTO audit_log (id, user_id, action, resource_type, resource_id, details, ip_address, user_agent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			testID, &superuser.ID, models.AuditActionSuperuserUserSearch, nil, nil, detailsJSON, "192.168.1.1", &formulaUA, time.Now(),
+		)
+		if err != nil {
+			t.Fatalf("Failed to insert test audit row: %v", err)
+		}
+		defer suite.db.ExecContext(context.Background(), "DELETE FROM audit_log WHERE id = ?", testID)
+
+		req := httptest.NewRequest("GET", "/api/v1/admin/audit-logs/export?format=csv", nil)
+		claims := &middleware.Claims{
+			UserID:      superuser.ID,
+			Email:       superuser.Email,
+			IsSuperuser: true,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.ExportAuditLogs(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected status 200, got %d", rec.Code)
+		}
+
+		csvBody := rec.Body.String()
+		reader := csv.NewReader(strings.NewReader(csvBody))
+		records, err := reader.ReadAll()
+		if err != nil {
+			t.Fatalf("Failed to parse CSV: %v", err)
+		}
+		if len(records) < 2 {
+			t.Fatal("Expected CSV with header and at least one data row")
+		}
+
+		// Find the injected row by ID (column 0) and assert User-Agent column (index 7) is neutralized
+		var foundRow []string
+		for _, record := range records[1:] { // Skip header
+			if len(record) > 0 && record[0] == testID {
+				foundRow = record
+				break
+			}
+		}
+		if len(foundRow) == 0 {
+			t.Fatalf("Could not find injected audit row with ID %s in CSV", testID)
+		}
+		if len(foundRow) < 8 {
+			t.Fatalf("CSV row has fewer than 8 columns, got %d", len(foundRow))
+		}
+		if !strings.HasPrefix(foundRow[7], "'") {
+			t.Errorf("Expected User-Agent column to start with single quote, got: %s", foundRow[7])
 		}
 	})
 
