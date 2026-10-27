@@ -3162,6 +3162,15 @@ func TestRegionHandler_Create_CountyNameDuplicationWithAutoParent(t *testing.T) 
 			}
 			return nil, fmt.Errorf("unexpected coordinates: %f, %f", lat, lng)
 		}
+		// The auto-created county takes its stored geometry from GetCountyBoundary;
+		// it must strictly contain the city polygon and lie within state1.
+		suite.mapboxService.GetCountyBoundaryFunc = func(ctx context.Context, countyName, stateName string, lat, lng float64) (*services.CountyBoundary, error) {
+			return &services.CountyBoundary{
+				Name:    "NonSuperCounty",
+				State:   "NonSuperState1",
+				GeoJSON: `{"type":"Polygon","coordinates":[[[-118.5,38.5],[-115.5,38.5],[-115.5,41.5],[-118.5,41.5],[-118.5,38.5]]]}`,
+			}, nil
+		}
 
 		// Create city as non-superuser: try to trick it by supplying state2 name (which user is NOT admin of)
 		// But the geometry's centroid is in state1 (which user IS admin of)
