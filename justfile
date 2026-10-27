@@ -969,6 +969,26 @@ seed-fixtures: db-start
     ./bin/seed-fixtures
     echo "Fixtures seeded!"
 
+# Audit regions for data integrity issues (dev/test/staging)
+audit-regions env="dev":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "🔍 Running region audit..."
+    go build -o bin/audit-regions ./cmd/audit-regions
+
+    # Set ENVIRONMENT based on env parameter
+    export ENVIRONMENT="{{env}}"
+
+    # Load local .env for DB credentials (Docker dev DB)
+    if [ -f .env ] && [ "{{env}}" = "dev" ]; then
+        set -a
+        source .env
+        set +a
+    fi
+
+    ./bin/audit-regions -env "{{env}}"
+    echo "Audit completed!"
+
 # =============================================================================
 # Configuration
 # =============================================================================
