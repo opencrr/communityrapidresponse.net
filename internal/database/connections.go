@@ -1319,7 +1319,7 @@ func (r *ConnectionRepository) VoteOnChatProposal(ctx context.Context, proposalI
 				}
 				defer func() { _ = currentAdminsRows.Close() }()
 
-				var currentAdminSet map[string]bool = make(map[string]bool)
+				currentAdminSet := make(map[string]bool)
 				for currentAdminsRows.Next() {
 					var userID string
 					if scanErr := currentAdminsRows.Scan(&userID); scanErr != nil {
