@@ -438,7 +438,10 @@ func TestConnectionRepository_LeaveConnection(t *testing.T) {
 	}
 
 	// Check that A's shared resource is gone
-	resources, _ := repo.ListConnectionResources(ctx, connectionID, false)
+	resources, err := repo.ListConnectionResources(ctx, connectionID, true)
+	if err != nil {
+		t.Fatalf("ListConnectionResources failed: %v", err)
+	}
 	if len(resources) != 1 {
 		t.Errorf("Expected 1 remaining resource (B's), got %d", len(resources))
 	}
@@ -530,7 +533,7 @@ func TestConnectionRepository_LeaveConnection_WrappedKeyFiltering(t *testing.T) 
 	// Propose chat with wrapped keys for all three admins
 	// B proposes, so B auto-approves, A and C haven't voted yet
 	encryptedPayload := "mock_encrypted_payload_for_testing"
-	encryptionIV := "mock_encryption_iv_for_testing"
+	encryptionIV := "AAAAAAAAAAAAAAAAAAAAAAAA"
 	chatProposal, err := repo.ProposeSignalChat(ctx, connectionID, groupBID, &models.ProposeConnectionChatRequest{
 		GroupName:        "Filtered Keys Chat",
 		AccessLevel:      "admin_only",
@@ -749,7 +752,7 @@ func TestConnectionRepository_VoteOnChatProposal_Approve(t *testing.T) {
 	// Propose chat
 	chatProposal, _ := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
 		GroupName:   "Approved Chat",
-		AccessLevel: "admin_only",
+		AccessLevel: "all_members",
 	})
 
 	// B votes approve (should trigger creation since A auto-approved)
@@ -888,7 +891,10 @@ func TestGroupRepository_BlockGroup_EvictsSharedConnection(t *testing.T) {
 	}
 
 	// Check that C's shared resource is gone
-	resources, _ := connRepo.ListConnectionResources(ctx, connectionID, false)
+	resources, err := connRepo.ListConnectionResources(ctx, connectionID, true)
+	if err != nil {
+		t.Fatalf("ListConnectionResources failed: %v", err)
+	}
 	if len(resources) != 2 {
 		t.Errorf("Expected 2 remaining resources (A and B), got %d", len(resources))
 	}
