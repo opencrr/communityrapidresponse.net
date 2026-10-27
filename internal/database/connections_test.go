@@ -376,7 +376,7 @@ func TestConnectionRepository_LeaveConnection(t *testing.T) {
 	resAReq := &models.CreateResourceRequest{
 		Title:      "Resource A",
 		URL:        "https://example.com/a",
-		AccessTier: "member",
+		AccessTier: "admin_only",
 	}
 	resA, err := groupRepo.CreateResource(ctx, groupAID, userID, resAReq)
 	if err != nil {
@@ -384,7 +384,7 @@ func TestConnectionRepository_LeaveConnection(t *testing.T) {
 	}
 	_, err = repo.ShareResource(ctx, connectionID, groupAID, &models.ShareResourceRequest{
 		ResourceID: resA.ID,
-		Visibility: "member",
+		Visibility: "admin_only",
 	})
 	if err != nil {
 		t.Fatalf("ShareResource A failed: %v", err)
@@ -393,7 +393,7 @@ func TestConnectionRepository_LeaveConnection(t *testing.T) {
 	resBReq := &models.CreateResourceRequest{
 		Title:      "Resource B",
 		URL:        "https://example.com/b",
-		AccessTier: "member",
+		AccessTier: "admin_only",
 	}
 	resB, err := groupRepo.CreateResource(ctx, groupBID, userID, resBReq)
 	if err != nil {
@@ -401,7 +401,7 @@ func TestConnectionRepository_LeaveConnection(t *testing.T) {
 	}
 	_, err = repo.ShareResource(ctx, connectionID, groupBID, &models.ShareResourceRequest{
 		ResourceID: resB.ID,
-		Visibility: "member",
+		Visibility: "admin_only",
 	})
 	if err != nil {
 		t.Fatalf("ShareResource B failed: %v", err)
@@ -411,7 +411,7 @@ func TestConnectionRepository_LeaveConnection(t *testing.T) {
 	// B proposes so B auto-approves, but A's vote is still pending
 	chatProposal, err := repo.ProposeSignalChat(ctx, connectionID, groupBID, &models.ProposeConnectionChatRequest{
 		GroupName:   "Test Chat",
-		AccessLevel: "member",
+		AccessLevel: "admin_only",
 	})
 	if err != nil {
 		t.Fatalf("ProposeSignalChat failed: %v", err)
@@ -497,11 +497,14 @@ func TestConnectionRepository_LeaveConnection_WrappedKeyFiltering(t *testing.T) 
 	repo := NewConnectionRepository(db)
 	ctx := context.Background()
 
-	userID := createConnectionTestUser(t, db, "wrapped_key_filter1")
+	// Create distinct admins for each group
+	adminA := createConnectionTestUser(t, db, "admin_a_wrapped")
+	adminB := createConnectionTestUser(t, db, "admin_b_wrapped")
+	adminC := createConnectionTestUser(t, db, "admin_c_wrapped")
 	regionID := createConnectionTestRegion(t, db, "Wrapped Key Filter Region")
-	groupAID := createConnectionTestGroup(t, db, "Wrapped Key A", userID, regionID)
-	groupBID := createConnectionTestGroup(t, db, "Wrapped Key B", userID, regionID)
-	groupCID := createConnectionTestGroup(t, db, "Wrapped Key C", userID, regionID)
+	groupAID := createConnectionTestGroup(t, db, "Wrapped Key A", adminA, regionID)
+	groupBID := createConnectionTestGroup(t, db, "Wrapped Key B", adminB, regionID)
+	groupCID := createConnectionTestGroup(t, db, "Wrapped Key C", adminC, regionID)
 
 	// Form A+B+C connection
 	proposal, err := repo.ProposeConnection(ctx, groupAID, &models.ProposeConnectionRequest{
@@ -521,14 +524,19 @@ func TestConnectionRepository_LeaveConnection_WrappedKeyFiltering(t *testing.T) 
 	connectionID := *result.ConnectionID
 
 	t.Cleanup(func() {
-		cleanupConnectionTest(t, db, []string{groupAID, groupBID, groupCID}, []string{userID}, []string{regionID}, []string{connectionID})
+		cleanupConnectionTest(t, db, []string{groupAID, groupBID, groupCID}, []string{adminA, adminB, adminC}, []string{regionID}, []string{connectionID})
 	})
 
-	// Propose chat where A hasn't voted yet (approved will happen after)
+	// Propose chat with wrapped keys for all three admins
 	// B proposes, so B auto-approves, A and C haven't voted yet
 	chatProposal, err := repo.ProposeSignalChat(ctx, connectionID, groupBID, &models.ProposeConnectionChatRequest{
 		GroupName:   "Filtered Keys Chat",
-		AccessLevel: "member",
+		AccessLevel: "admin_only",
+		WrappedKeys: []models.WrappedKeyEntry{
+			{UserID: adminA, WrappedDEK: "wrapped_key_for_admin_a"},
+			{UserID: adminB, WrappedDEK: "wrapped_key_for_admin_b"},
+			{UserID: adminC, WrappedDEK: "wrapped_key_for_admin_c"},
+		},
 	})
 	if err != nil {
 		t.Fatalf("ProposeSignalChat failed: %v", err)
@@ -567,36 +575,42 @@ func TestConnectionRepository_LeaveConnection_WrappedKeyFiltering(t *testing.T) 
 		t.Fatalf("Expected 1 signal group, got %d", len(signalGroups))
 	}
 
-	// Verify that the created signal group has no wrapped keys for A's admins
-	// (A is not in the connection anymore)
-	var wrappedKeyCount int
+	// Verify that the created signal group has wrapped keys only for B and C admins, not A
+	var countForAdminA int
 	err = db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM encrypted_secrets WHERE signal_group_id = ?",
-		signalGroups[0].ID,
-	).Scan(&wrappedKeyCount)
+		"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id IN (SELECT id FROM encrypted_secrets WHERE signal_group_id = ?) AND user_id = ?",
+		signalGroups[0].ID, adminA,
+	).Scan(&countForAdminA)
 	if err != nil {
-		t.Fatalf("Failed to query encrypted_secrets: %v", err)
+		t.Fatalf("Failed to query encrypted_secret_keys for adminA: %v", err)
+	}
+	if countForAdminA != 0 {
+		t.Errorf("Expected no wrapped keys for departed admin A, got %d", countForAdminA)
 	}
 
-	// Should have encrypted secrets for B and C admins only, not A
-	if wrappedKeyCount == 0 {
-		t.Error("Expected some encrypted secrets to be created")
+	// Verify B and C admins have wrapped keys
+	var countForAdminB int
+	err = db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id IN (SELECT id FROM encrypted_secrets WHERE signal_group_id = ?) AND user_id = ?",
+		signalGroups[0].ID, adminB,
+	).Scan(&countForAdminB)
+	if err != nil {
+		t.Fatalf("Failed to query encrypted_secret_keys for adminB: %v", err)
+	}
+	if countForAdminB == 0 {
+		t.Error("Expected wrapped key to exist for remaining admin B")
 	}
 
-	// Verify no encrypted secret exists for the userID (the only admin in all groups)
-	// Actually, we need to verify through the relationship. Let's check the proposal votes
-	// to ensure only remaining groups' admins are in the wrapped keys.
-	// For now, verify the proposal was declined or finalized correctly
-	var proposalStatus string
+	var countForAdminC int
 	err = db.QueryRowContext(ctx,
-		"SELECT status FROM connection_chat_proposals WHERE id = ?",
-		chatProposal.ID,
-	).Scan(&proposalStatus)
+		"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id IN (SELECT id FROM encrypted_secrets WHERE signal_group_id = ?) AND user_id = ?",
+		signalGroups[0].ID, adminC,
+	).Scan(&countForAdminC)
 	if err != nil {
-		t.Fatalf("Failed to fetch proposal status: %v", err)
+		t.Fatalf("Failed to query encrypted_secret_keys for adminC: %v", err)
 	}
-	if proposalStatus != "approved" {
-		t.Errorf("Expected chat proposal to be approved, got status %s", proposalStatus)
+	if countForAdminC == 0 {
+		t.Error("Expected wrapped key to exist for remaining admin C")
 	}
 }
 
@@ -731,7 +745,7 @@ func TestConnectionRepository_VoteOnChatProposal_Approve(t *testing.T) {
 	// Propose chat
 	chatProposal, _ := repo.ProposeSignalChat(ctx, connectionID, groupAID, &models.ProposeConnectionChatRequest{
 		GroupName:   "Approved Chat",
-		AccessLevel: "member",
+		AccessLevel: "admin_only",
 	})
 
 	// B votes approve (should trigger creation since A auto-approved)
@@ -789,7 +803,7 @@ func TestGroupRepository_BlockGroup_EvictsSharedConnection(t *testing.T) {
 	resCReq := &models.CreateResourceRequest{
 		Title:      "Resource C",
 		URL:        "https://example.com/c",
-		AccessTier: "member",
+		AccessTier: "admin_only",
 	}
 	resC, err := groupRepo.CreateResource(ctx, groupC, userID, resCReq)
 	if err != nil {
@@ -797,7 +811,7 @@ func TestGroupRepository_BlockGroup_EvictsSharedConnection(t *testing.T) {
 	}
 	_, err = connRepo.ShareResource(ctx, connectionID, groupC, &models.ShareResourceRequest{
 		ResourceID: resC.ID,
-		Visibility: "member",
+		Visibility: "admin_only",
 	})
 	if err != nil {
 		t.Fatalf("ShareResource C failed: %v", err)
@@ -806,7 +820,7 @@ func TestGroupRepository_BlockGroup_EvictsSharedConnection(t *testing.T) {
 	resAReq := &models.CreateResourceRequest{
 		Title:      "Resource A",
 		URL:        "https://example.com/a",
-		AccessTier: "member",
+		AccessTier: "admin_only",
 	}
 	resA, err := groupRepo.CreateResource(ctx, groupA, userID, resAReq)
 	if err != nil {
@@ -814,7 +828,7 @@ func TestGroupRepository_BlockGroup_EvictsSharedConnection(t *testing.T) {
 	}
 	_, err = connRepo.ShareResource(ctx, connectionID, groupA, &models.ShareResourceRequest{
 		ResourceID: resA.ID,
-		Visibility: "member",
+		Visibility: "admin_only",
 	})
 	if err != nil {
 		t.Fatalf("ShareResource A failed: %v", err)
@@ -823,7 +837,7 @@ func TestGroupRepository_BlockGroup_EvictsSharedConnection(t *testing.T) {
 	resBReq := &models.CreateResourceRequest{
 		Title:      "Resource B",
 		URL:        "https://example.com/b",
-		AccessTier: "member",
+		AccessTier: "admin_only",
 	}
 	resB, err := groupRepo.CreateResource(ctx, groupB, userID, resBReq)
 	if err != nil {
@@ -831,7 +845,7 @@ func TestGroupRepository_BlockGroup_EvictsSharedConnection(t *testing.T) {
 	}
 	_, err = connRepo.ShareResource(ctx, connectionID, groupB, &models.ShareResourceRequest{
 		ResourceID: resB.ID,
-		Visibility: "member",
+		Visibility: "admin_only",
 	})
 	if err != nil {
 		t.Fatalf("ShareResource B failed: %v", err)
@@ -840,7 +854,7 @@ func TestGroupRepository_BlockGroup_EvictsSharedConnection(t *testing.T) {
 	// Propose chat where C hasn't voted yet (pending)
 	chatProposal, err := connRepo.ProposeSignalChat(ctx, connectionID, groupA, &models.ProposeConnectionChatRequest{
 		GroupName:   "Test Chat",
-		AccessLevel: "member",
+		AccessLevel: "admin_only",
 	})
 	if err != nil {
 		t.Fatalf("ProposeSignalChat failed: %v", err)
