@@ -27,14 +27,14 @@ const (
 // GroupHandler handles group endpoints.
 type GroupHandler struct {
 	db                    *database.DB
-	groupRepo             *database.GroupRepository
-	signalGroupRepo       *database.SignalGroupRepository
+	groupRepo            *database.GroupRepository
+	signalGroupRepo      *database.SignalGroupRepository
 	meshtasticChannelRepo *database.MeshtasticChannelRepository
-	regionRepo            *database.RegionRepository
-	userRepo              *database.UserRepository
-	auditRepo             *database.AuditRepository
-	encryptedSecretRepo   *database.EncryptedSecretRepository
-	rateLimiter           services.RateLimiter
+	regionRepo           *database.RegionRepository
+	userRepo             *database.UserRepository
+	auditRepo            *database.AuditRepository
+	encryptedSecretRepo  *database.EncryptedSecretRepository
+	rateLimiter          services.RateLimiter
 }
 
 // NewGroupHandler creates a new group handler.
@@ -50,13 +50,13 @@ func NewGroupHandler(
 ) *GroupHandler {
 	return &GroupHandler{
 		db:                    db,
-		groupRepo:             groupRepo,
-		signalGroupRepo:       signalGroupRepo,
+		groupRepo:            groupRepo,
+		signalGroupRepo:      signalGroupRepo,
 		meshtasticChannelRepo: meshtasticChannelRepo,
-		regionRepo:            regionRepo,
-		userRepo:              userRepo,
-		auditRepo:             auditRepo,
-		encryptedSecretRepo:   encryptedSecretRepo,
+		regionRepo:           regionRepo,
+		userRepo:             userRepo,
+		auditRepo:            auditRepo,
+		encryptedSecretRepo:  encryptedSecretRepo,
 	}
 }
 
@@ -1156,9 +1156,9 @@ func (h *GroupHandler) GetTrustVouchStatus(w http.ResponseWriter, r *http.Reques
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"vouch_count": vouchCount,
-		"trust_level": trustLevel,
-		"threshold":   group.TrustedVouchThreshold,
+		"vouch_count":  vouchCount,
+		"trust_level":  trustLevel,
+		"threshold":    group.TrustedVouchThreshold,
 	})
 }
 
@@ -1390,12 +1390,12 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]interface{}{
-		"id":                    signalGroup.ID,
-		"group_name":            signalGroup.GroupName,
-		"access_tier":           string(signalGroup.AccessTier),
-		"owner_group_id":        groupID,
+		"id":                   signalGroup.ID,
+		"group_name":           signalGroup.GroupName,
+		"access_tier":          string(signalGroup.AccessTier),
+		"owner_group_id":       groupID,
 		"plaintext_invite_link": signalGroup.PlaintextInviteLink,
-		"created_at":            signalGroup.CreatedAt,
+		"created_at":           signalGroup.CreatedAt,
 	})
 }
 
@@ -1463,7 +1463,7 @@ func (h *GroupHandler) ListSignalGroups(w http.ResponseWriter, r *http.Request) 
 		if isSuperuser || database.UserMeetsAccessTier(sg.AccessTier, true, isVerifiedResident, memberInfo) {
 			publicGroup := models.SignalGroupPublic{
 				ID:                 sg.ID,
-				OwnerGroupID:       sg.OwnerGroupID,
+				OwnerGroupID:      sg.OwnerGroupID,
 				Name:               sg.GroupName,
 				Description:        sg.Description,
 				AccessTier:         string(sg.AccessTier),
@@ -1670,9 +1670,9 @@ func (h *GroupHandler) CreateResource(w http.ResponseWriter, r *http.Request) {
 	if h.auditRepo != nil {
 		resourceType := "group"
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionGroupResourceCreated, &resourceType, &groupID, map[string]interface{}{
-			"resource_id":    resource.ID,
+			"resource_id":   resource.ID,
 			"resource_title": resource.Title,
-			"access_tier":    string(resource.AccessTier),
+			"access_tier":   string(resource.AccessTier),
 		}), "group_resource_created")
 	}
 

@@ -2991,14 +2991,19 @@ func TestRegionHandler_Create_CountyNameDuplicationWithAutoParent(t *testing.T) 
 		// Configure mapbox mock to return same county name for different coordinates
 		suite.mapboxService.Reset()
 		suite.mapboxService.GetCountyForCoordinatesFunc = func(ctx context.Context, lat, lng float64, stateName string) (*services.CountyBoundary, error) {
-			if lat == 40.0 && lng == -117.0 {
+			// calculateGeometryCentroid averages all vertices including the closing point
+			// For polygon [(-118, 39), (-116, 39), (-116, 41), (-118, 41), (-118, 39)]:
+			// centroid = ((39+39+41+41+39)/5, (-118-116-116-118-118)/5) = (39.8, -117.2)
+			if lat == 39.8 && lng == -117.2 {
 				return &services.CountyBoundary{
 					Name:    "DupCountyName",
 					State:   "StateDupTest1",
 					GeoJSON: `{"type":"Polygon","coordinates":[[[-120,38],[-116,38],[-116,42],[-120,42],[-120,38]]]}`,
 				}, nil
 			}
-			if lat == 47.0 && lng == -120.0 {
+			// For polygon [(-121, 46), (-119, 46), (-119, 48), (-121, 48), (-121, 46)]:
+			// centroid = ((46+46+48+48+46)/5, (-121-119-119-121-121)/5) = (46.8, -120.2)
+			if lat == 46.8 && lng == -120.2 {
 				return &services.CountyBoundary{
 					Name:    "DupCountyName",
 					State:   "StateDupTest2",
@@ -3123,6 +3128,101 @@ func TestRegionHandler_Create_CountyNameDuplicationWithAutoParent(t *testing.T) 
 		}
 		if county2.ParentRegionID == nil || *county2.ParentRegionID != state2.ID {
 			t.Errorf("Expected second county to be under state2 (ID: %s), but parent is %v", state2.ID, county2.ParentRegionID)
+		}
+	})
+
+	t.Run("non-superuser caller-supplied state/county names are ignored in auto-parent city creation", func(t *testing.T) {
+		// Create a non-superuser admin
+		adminUser, _ := suite.createTestUser("nonsupercountytest", models.TierPostcard, false)
+		ctx := context.Background()
+		_, _ = suite.db.ExecContext(ctx, "UPDATE users SET postcard_verified = TRUE, vouch_verified = TRUE WHERE id = ?", adminUser.ID)
+
+		// Create two states for our test
+		state1Geo := `{"type":"Polygon","coordinates":[[[-119,38],[-115,38],[-115,42],[-119,42],[-119,38]]]}`
+		state1 := suite.createTestRegionWithGeometry("NonSuperState1", models.RegionTypeState, nil, state1Geo)
+
+		state2Geo := `{"type":"Polygon","coordinates":[[[-122,46],[-118,46],[-118,48],[-122,48],[-122,46]]]}`
+		state2 := suite.createTestRegionWithGeometry("NonSuperState2", models.RegionTypeState, nil, state2Geo)
+
+		// Add the non-superuser as admin of state1 only
+		_ = suite.regionRepo.AddUserToRegion(ctx, adminUser.ID, state1.ID, true)
+		defer suite.cleanup([]string{adminUser.ID}, []string{state1.ID, state2.ID})
+
+		// Reset and configure mock: call the API with state1's centroid but claim it's in state2
+		suite.mapboxService.Reset()
+		suite.mapboxService.GetCountyForCoordinatesFunc = func(ctx context.Context, lat, lng float64, stateName string) (*services.CountyBoundary, error) {
+			// Regardless of what caller says, return the geocoded state and county
+			// For centroid (39.8, -117.2), return a county from state1
+			if lat == 39.8 && lng == -117.2 {
+				return &services.CountyBoundary{
+					Name:    "NonSuperCounty",
+					State:   "NonSuperState1",
+					GeoJSON: `{"type":"Polygon","coordinates":[[[-120,38],[-116,38],[-116,42],[-120,42],[-120,38]]]}`,
+				}, nil
+			}
+			return nil, fmt.Errorf("unexpected coordinates: %f, %f", lat, lng)
+		}
+
+		// Create city as non-superuser: try to trick it by supplying state2 name (which user is NOT admin of)
+		// But the geometry's centroid is in state1 (which user IS admin of)
+		// Expected: geocoder wins, city is created under state1/county found from coordinates
+		reqBody := map[string]interface{}{
+			"name":        "CityNonSuper",
+			"type":        models.RegionTypeCity,
+			"state_name":  "NonSuperState2", // Caller tries to use state2 (not admin)
+			"county_name": "FakeDupCounty",  // Caller provides fake name
+			"geometry": map[string]interface{}{
+				"type":        "Polygon",
+				"coordinates": [][][]float64{{{-118, 39}, {-116, 39}, {-116, 41}, {-118, 41}, {-118, 39}}},
+			},
+		}
+
+		bodyBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest("POST", "/regions", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           adminUser.ID,
+			Email:            adminUser.Email,
+			Username:         adminUser.Username,
+			VerificationTier: adminUser.VerificationTier,
+			PostcardVerified: true,
+			VouchVerified:    true,
+			IsSuperuser:      false,
+		}
+		ctx = middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.Create(rec, req)
+
+		// Request should succeed: geocoder-derived state/county are used (state1, NonSuperCounty)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("Expected status 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var body map[string]string
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+		cityID := body["region_id"]
+		if cityID == "" {
+			t.Fatal("Expected region_id in response")
+		}
+		defer suite.cleanup([]string{}, []string{cityID})
+
+		// Verify county was created under state1 (geocoder result), not state2 (caller's attempt)
+		county, err := suite.regionRepo.GetByNameTypeAndParent(ctx, "NonSuperCounty", models.RegionTypeCounty, state1.ID)
+		if err != nil {
+			t.Fatalf("Failed to get county: %v", err)
+		}
+		if county == nil {
+			t.Fatal("Expected to find NonSuperCounty scoped to state1 (geocoder result)")
+		}
+		defer suite.cleanup([]string{}, []string{county.ID})
+
+		// Verify there is NO county under state2 with this name (caller's attempt was ignored)
+		countyState2, _ := suite.regionRepo.GetByNameTypeAndParent(ctx, "NonSuperCounty", models.RegionTypeCounty, state2.ID)
+		if countyState2 != nil {
+			t.Errorf("Expected NO county under state2, but found one: %s", countyState2.ID)
 		}
 	})
 }

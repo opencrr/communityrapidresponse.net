@@ -2829,7 +2829,7 @@ func TestGroupHandler_Browse_UnverifiedUserSeesOnlyDiscoverable(t *testing.T) {
 	// Add an open-tier signal group
 	sg := &models.SignalGroup{
 		OwnerGroupID: &discoverableGroup.ID,
-		GroupName:    "Open Chat",
+		GroupName:     "Open Chat",
 		AccessTier:   models.AccessTierOpen,
 		CreatedBy:    &admin.ID,
 	}
