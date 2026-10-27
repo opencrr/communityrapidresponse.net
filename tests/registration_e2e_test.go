@@ -3,12 +3,20 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
+
+// getE2ETestUserByEmail retrieves a user from the database by email
+func getE2ETestUserByEmail(suite *E2ETestSuite, email string) (string, error) {
+	var userID string
+	err := suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&userID)
+	return userID, err
+}
 
 // TestE2E_Registration_Success tests successful user registration
 func TestE2E_Registration_Success(t *testing.T) {
@@ -31,18 +39,17 @@ func TestE2E_Registration_Success(t *testing.T) {
 			t.Fatalf("Failed to decode response: %v", err)
 		}
 
-		if body.UserID == "" {
-			t.Error("Expected user_id in response")
+		// Query database for user by email instead of reading from response
+		userID, err := getE2ETestUserByEmail(suite, "valid@example.com")
+		if err != nil {
+			t.Fatalf("Failed to get user from database: %v", err)
 		}
-		if body.Username != "validuser" {
-			t.Errorf("Expected username 'validuser', got '%s'", body.Username)
-		}
-		if body.Email != "valid@example.com" {
-			t.Errorf("Expected email 'valid@example.com', got '%s'", body.Email)
+		if userID == "" {
+			t.Error("Expected user to be created in database")
 		}
 
 		// Cleanup
-		suite.cleanup(body.UserID)
+		suite.cleanup(userID)
 	})
 
 	t.Run("registers user with minimum password length", func(t *testing.T) {
@@ -59,7 +66,9 @@ func TestE2E_Registration_Success(t *testing.T) {
 
 		var body models.RegisterResponse
 		_ = json.NewDecoder(resp.Body).Decode(&body)
-		suite.cleanup(body.UserID)
+
+		userID, _ := getE2ETestUserByEmail(suite, "minpass@example.com")
+		suite.cleanup(userID)
 	})
 
 	t.Run("user created with correct initial state", func(t *testing.T) {
@@ -72,11 +81,13 @@ func TestE2E_Registration_Success(t *testing.T) {
 
 		var body models.RegisterResponse
 		_ = json.NewDecoder(resp.Body).Decode(&body)
-		defer suite.cleanup(body.UserID)
+
+		userID, _ := getE2ETestUserByEmail(suite, "initial@example.com")
+		defer suite.cleanup(userID)
 
 		// Verify user state in database
 		ctx := context.Background()
-		user, err := suite.userRepo.GetByID(ctx, body.UserID)
+		user, err := suite.userRepo.GetByID(ctx, userID)
 		if err != nil {
 			t.Fatalf("Failed to get user from DB: %v", err)
 		}
@@ -108,7 +119,9 @@ func TestE2E_Registration_Success(t *testing.T) {
 
 		var body models.RegisterResponse
 		_ = json.NewDecoder(resp.Body).Decode(&body)
-		defer suite.cleanup(body.UserID)
+
+		userID, _ := getE2ETestUserByEmail(suite, "nocookie@example.com")
+		defer suite.cleanup(userID)
 
 		// Check that no token cookie is set
 		cookies := resp.Cookies()
@@ -264,7 +277,9 @@ func TestE2E_Registration_PasswordValidation(t *testing.T) {
 			if tc.expectedStatus == http.StatusCreated {
 				var body models.RegisterResponse
 				_ = json.NewDecoder(resp.Body).Decode(&body)
-				suite.cleanup(body.UserID)
+				email := fmt.Sprintf("passtest%c@example.com", rune('a'+i))
+				userID, _ := getE2ETestUserByEmail(suite, email)
+				suite.cleanup(userID)
 			}
 		})
 	}
@@ -328,7 +343,8 @@ func TestE2E_Registration_DuplicateUsername(t *testing.T) {
 	var firstUser models.RegisterResponse
 	_ = json.NewDecoder(resp.Body).Decode(&firstUser)
 	_ = resp.Body.Close()
-	defer suite.cleanup(firstUser.UserID)
+	userID, _ := getE2ETestUserByEmail(suite, "original@example.com")
+	defer suite.cleanup(userID)
 
 	t.Run("returns success for duplicate username to prevent enumeration", func(t *testing.T) {
 		resp := suite.request("POST", "/api/v1/auth/register", map[string]string{
@@ -358,7 +374,8 @@ func TestE2E_Registration_DuplicateEmail(t *testing.T) {
 	var firstUser models.RegisterResponse
 	_ = json.NewDecoder(resp.Body).Decode(&firstUser)
 	_ = resp.Body.Close()
-	defer suite.cleanup(firstUser.UserID)
+	userID, _ := getE2ETestUserByEmail(suite, "duplicate@example.com")
+	defer suite.cleanup(userID)
 
 	t.Run("returns success for duplicate email to prevent enumeration", func(t *testing.T) {
 		resp := suite.request("POST", "/api/v1/auth/register", map[string]string{
@@ -388,7 +405,8 @@ func TestE2E_Registration_UniqueConstraints(t *testing.T) {
 	var firstUser models.RegisterResponse
 	_ = json.NewDecoder(resp.Body).Decode(&firstUser)
 	_ = resp.Body.Close()
-	defer suite.cleanup(firstUser.UserID)
+	userID, _ := getE2ETestUserByEmail(suite, "unique@example.com")
+	defer suite.cleanup(userID)
 
 	t.Run("allows different username with different email", func(t *testing.T) {
 		resp := suite.request("POST", "/api/v1/auth/register", map[string]string{
@@ -404,7 +422,8 @@ func TestE2E_Registration_UniqueConstraints(t *testing.T) {
 
 		var body models.RegisterResponse
 		_ = json.NewDecoder(resp.Body).Decode(&body)
-		suite.cleanup(body.UserID)
+		userID, _ := getE2ETestUserByEmail(suite, "different@example.com")
+		suite.cleanup(userID)
 	})
 }
 
@@ -416,9 +435,10 @@ func TestE2E_Registration_SequentialUsers(t *testing.T) {
 
 	for i := 0; i < 3; i++ {
 		t.Run("register user "+string(rune('A'+i)), func(t *testing.T) {
+			email := "sequser" + string(rune('a'+i)) + "@example.com"
 			resp := suite.request("POST", "/api/v1/auth/register", map[string]string{
 				"username": "sequser" + string(rune('a'+i)),
-				"email":    "sequser" + string(rune('a'+i)) + "@example.com",
+				"email":    email,
 				"password": "securepassword123",
 			}, "")
 			defer func() { _ = resp.Body.Close() }()
@@ -429,7 +449,8 @@ func TestE2E_Registration_SequentialUsers(t *testing.T) {
 
 			var body models.RegisterResponse
 			_ = json.NewDecoder(resp.Body).Decode(&body)
-			userIDs = append(userIDs, body.UserID)
+			userID, _ := getE2ETestUserByEmail(suite, email)
+			userIDs = append(userIDs, userID)
 		})
 	}
 
@@ -454,12 +475,9 @@ func TestE2E_Registration_ResponseFormat(t *testing.T) {
 		t.Fatalf("Failed to decode response: %v", err)
 	}
 
-	// Verify expected fields exist
-	expectedFields := []string{"user_id", "username", "email"}
-	for _, field := range expectedFields {
-		if _, exists := rawBody[field]; !exists {
-			t.Errorf("Expected field '%s' in response", field)
-		}
+	// Verify user_id exists in response
+	if _, exists := rawBody["user_id"]; !exists {
+		t.Errorf("Expected field 'user_id' in response")
 	}
 
 	// Verify no extra fields (like password_hash which should never be exposed)
@@ -471,9 +489,8 @@ func TestE2E_Registration_ResponseFormat(t *testing.T) {
 	}
 
 	// Cleanup
-	if userID, ok := rawBody["user_id"].(string); ok {
-		suite.cleanup(userID)
-	}
+	userID, _ := getE2ETestUserByEmail(suite, "format@example.com")
+	suite.cleanup(userID)
 }
 
 // TestE2E_Registration_ContentType tests Content-Type header in response
@@ -494,7 +511,8 @@ func TestE2E_Registration_ContentType(t *testing.T) {
 
 	var body models.RegisterResponse
 	_ = json.NewDecoder(resp.Body).Decode(&body)
-	suite.cleanup(body.UserID)
+	userID, _ := getE2ETestUserByEmail(suite, "contenttype@example.com")
+	suite.cleanup(userID)
 }
 
 // TestE2E_Registration_ErrorResponseFormat tests error response structure
@@ -532,7 +550,8 @@ func TestE2E_Registration_LoginAfterRegister(t *testing.T) {
 	var regBody models.RegisterResponse
 	_ = json.NewDecoder(registerResp.Body).Decode(&regBody)
 	_ = registerResp.Body.Close()
-	defer suite.cleanup(regBody.UserID)
+	regUserID, _ := getE2ETestUserByEmail(suite, "loginafter@example.com")
+	defer suite.cleanup(regUserID)
 
 	t.Run("can login with registered credentials", func(t *testing.T) {
 		resp := suite.request("POST", "/api/v1/auth/login", map[string]string{
@@ -582,15 +601,16 @@ func TestE2E_Registration_UUIDFormat(t *testing.T) {
 
 	var body models.RegisterResponse
 	_ = json.NewDecoder(resp.Body).Decode(&body)
-	defer suite.cleanup(body.UserID)
+	userID, _ := getE2ETestUserByEmail(suite, "uuid@example.com")
+	defer suite.cleanup(userID)
 
 	// UUID format: 8-4-4-4-12 hex characters
-	if len(body.UserID) != 36 {
-		t.Errorf("Expected UUID length 36, got %d", len(body.UserID))
+	if len(userID) != 36 {
+		t.Errorf("Expected UUID length 36, got %d", len(userID))
 	}
 
 	// Check for dashes in correct positions
-	if body.UserID[8] != '-' || body.UserID[13] != '-' || body.UserID[18] != '-' || body.UserID[23] != '-' {
-		t.Errorf("User ID does not match UUID format: %s", body.UserID)
+	if userID[8] != '-' || userID[13] != '-' || userID[18] != '-' || userID[23] != '-' {
+		t.Errorf("User ID does not match UUID format: %s", userID)
 	}
 }

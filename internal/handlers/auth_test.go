@@ -1988,7 +1988,7 @@ func TestAuthHandler_VerifyEmail(t *testing.T) {
 	})
 
 	t.Run("valid token verifies email", func(t *testing.T) {
-		verificationToken, err := handler.generateEmailVerificationToken(verifyEmailResp.UserID, "user@verifyemailtest.com")
+		verificationToken, err := handler.generateEmailVerificationToken(verifyEmailTestUser.ID, "user@verifyemailtest.com")
 		if err != nil {
 			t.Fatalf("Failed to generate verification token: %v", err)
 		}
@@ -2010,7 +2010,7 @@ func TestAuthHandler_VerifyEmail(t *testing.T) {
 		}
 
 		// Verify user's email_verified flag is now true
-		user, err := userRepo.GetByID(context.Background(), verifyEmailResp.UserID)
+		user, err := userRepo.GetByID(context.Background(), verifyEmailTestUser.ID)
 		if err != nil {
 			t.Fatalf("Failed to get user: %v", err)
 		}
@@ -2020,7 +2020,7 @@ func TestAuthHandler_VerifyEmail(t *testing.T) {
 	})
 
 	t.Run("already verified email returns success", func(t *testing.T) {
-		verificationToken, err := handler.generateEmailVerificationToken(verifyEmailResp.UserID, "user@verifyemailtest.com")
+		verificationToken, err := handler.generateEmailVerificationToken(verifyEmailTestUser.ID, "user@verifyemailtest.com")
 		if err != nil {
 			t.Fatalf("Failed to generate verification token: %v", err)
 		}
@@ -2059,7 +2059,7 @@ func TestAuthHandler_VerifyEmail(t *testing.T) {
 	})
 
 	// Cleanup verify email test user
-	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", verifyEmailResp.UserID)
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", verifyEmailTestUser.ID)
 }
 
 // =============================================================================
@@ -2109,12 +2109,14 @@ func TestAuthHandler_ResendVerificationEmail(t *testing.T) {
 		var resendRegisterResp models.RegisterResponse
 		_ = json.NewDecoder(registerRec.Body).Decode(&resendRegisterResp)
 
+		resendTestUser := getUserByEmail(t, db, "user@resendverifytest.com")
+
 		// Mark email as verified
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET email_verified = TRUE WHERE id = ?", resendRegisterResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET email_verified = TRUE WHERE id = ?", resendTestUser.ID)
 
 		req := httptest.NewRequest("POST", "/api/v1/auth/resend-verification", nil)
 		claims := &middleware.Claims{
-			UserID: resendRegisterResp.UserID,
+			UserID: resendTestUser.ID,
 			Email:  "user@resendverifytest.com",
 		}
 		ctx := middleware.ContextWithUser(req.Context(), claims)
@@ -2133,7 +2135,7 @@ func TestAuthHandler_ResendVerificationEmail(t *testing.T) {
 			t.Errorf("Expected error 'already_verified', got %v", resp["error"])
 		}
 
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", resendRegisterResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", resendTestUser.ID)
 	})
 
 	t.Run("no email service returns 503", func(t *testing.T) {
@@ -2157,11 +2159,13 @@ func TestAuthHandler_ResendVerificationEmail(t *testing.T) {
 		var resendRegisterResp2 models.RegisterResponse
 		_ = json.NewDecoder(registerRec.Body).Decode(&resendRegisterResp2)
 
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET email_verified = FALSE WHERE id = ?", resendRegisterResp2.UserID)
+		resendTestUser2 := getUserByEmail(t, db, "user@resendverifytest2.com")
+
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET email_verified = FALSE WHERE id = ?", resendTestUser2.ID)
 
 		req := httptest.NewRequest("POST", "/api/v1/auth/resend-verification", nil)
 		claims := &middleware.Claims{
-			UserID: resendRegisterResp2.UserID,
+			UserID: resendTestUser2.ID,
 			Email:  "user@resendverifytest2.com",
 		}
 		ctx := middleware.ContextWithUser(req.Context(), claims)
@@ -2174,7 +2178,7 @@ func TestAuthHandler_ResendVerificationEmail(t *testing.T) {
 			t.Errorf("Expected status 503, got %d: %s", rec.Code, rec.Body.String())
 		}
 
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", resendRegisterResp2.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", resendTestUser2.ID)
 	})
 
 	t.Run("successful resend with mock email service", func(t *testing.T) {
@@ -2204,11 +2208,13 @@ func TestAuthHandler_ResendVerificationEmail(t *testing.T) {
 		var resendRegisterResp3 models.RegisterResponse
 		_ = json.NewDecoder(registerRec.Body).Decode(&resendRegisterResp3)
 
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET email_verified = FALSE WHERE id = ?", resendRegisterResp3.UserID)
+		resendTestUser3 := getUserByEmail(t, db, "user@resendverifytest3.com")
+
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET email_verified = FALSE WHERE id = ?", resendTestUser3.ID)
 
 		req := httptest.NewRequest("POST", "/api/v1/auth/resend-verification", nil)
 		claims := &middleware.Claims{
-			UserID: resendRegisterResp3.UserID,
+			UserID: resendTestUser3.ID,
 			Email:  "user@resendverifytest3.com",
 		}
 		ctx := middleware.ContextWithUser(req.Context(), claims)
@@ -2227,7 +2233,7 @@ func TestAuthHandler_ResendVerificationEmail(t *testing.T) {
 			t.Errorf("Expected 'Verification email sent', got %v", resp["message"])
 		}
 
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", resendRegisterResp3.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", resendTestUser3.ID)
 	})
 }
 
@@ -2440,20 +2446,22 @@ func TestAuthHandler_Login_AccountLockout(t *testing.T) {
 
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
+
+	lockoutTestUser := getUserByEmail(t, db, "user@lockouttest.com")
 	defer func() {
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", lockoutTestUser.ID)
 	}()
 
 	// Disable MFA
 	_, _ = db.ExecContext(context.Background(),
 		"UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?",
-		registerResp.UserID)
+		lockoutTestUser.ID)
 
 	t.Run("locks account after threshold failed attempts", func(t *testing.T) {
 		// Simulate failed_login_attempts at threshold by setting it directly
 		_, _ = db.ExecContext(context.Background(),
 			"UPDATE users SET failed_login_attempts = ?, locked_until = NULL WHERE id = ?",
-			9, registerResp.UserID) // one below threshold
+			9, lockoutTestUser.ID) // one below threshold
 
 		// This attempt (the 10th) should trigger lockout
 		loginBody := map[string]string{
@@ -2585,8 +2593,10 @@ func TestAuthHandler_Register_DuplicateEmail(t *testing.T) {
 
 	var firstResp models.RegisterResponse
 	_ = json.NewDecoder(rec1.Body).Decode(&firstResp)
+
+	firstUser := getUserByEmail(t, db, "user@dupeemailtest.com")
 	defer func() {
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", firstResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", firstUser.ID)
 	}()
 
 	// Second registration with same email, different username

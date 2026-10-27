@@ -314,10 +314,10 @@ func TestE2E_Registration_SendsVerificationEmail(t *testing.T) {
 		t.Error("Expected verification token to be sent")
 	}
 
-	// Cleanup
-	if userID, ok := body["user_id"].(string); ok {
-		suite.cleanup(userID)
-	}
+	// Cleanup - get user by email from database
+	var userID string
+	_ = suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", "emailtest1@example.com").Scan(&userID)
+	suite.cleanup(userID)
 }
 
 func TestE2E_Registration_RejectsPlusAlias(t *testing.T) {
@@ -504,7 +504,9 @@ func TestE2E_Login_UnverifiedUser_GetsRestrictedToken(t *testing.T) {
 
 	var regBody map[string]interface{}
 	_ = json.NewDecoder(regResp.Body).Decode(&regBody)
-	userID := regBody["user_id"].(string)
+	// Get user from database by email instead of response
+	var userID string
+	_ = suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", "unverified@example.com").Scan(&userID)
 
 	// Try to login
 	loginReq := map[string]string{
@@ -552,7 +554,9 @@ func TestE2E_Login_VerifiedUser_GetsFullToken(t *testing.T) {
 
 	var regBody map[string]interface{}
 	_ = json.NewDecoder(regResp.Body).Decode(&regBody)
-	userID := regBody["user_id"].(string)
+	// Get user from database by email instead of response
+	var userID string
+	_ = suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", "verifiedlogin@example.com").Scan(&userID)
 
 	// Manually verify the user
 	_ = suite.userRepo.SetEmailVerified(context.Background(), userID, true)
@@ -608,7 +612,9 @@ func TestE2E_VerifyEmail_Success(t *testing.T) {
 
 	var regBody map[string]interface{}
 	_ = json.NewDecoder(regResp.Body).Decode(&regBody)
-	userID := regBody["user_id"].(string)
+	// Get user from database by email instead of response
+	var userID string
+	_ = suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", "verifytest@example.com").Scan(&userID)
 
 	// Get the verification token from the mock
 	if len(suite.emailService.SentEmails) != 1 {
@@ -663,7 +669,9 @@ func TestE2E_VerifyEmail_AlreadyVerified(t *testing.T) {
 
 	var regBody map[string]interface{}
 	_ = json.NewDecoder(regResp.Body).Decode(&regBody)
-	userID := regBody["user_id"].(string)
+	// Get user from database by email instead of response
+	var userID string
+	_ = suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", "alreadyverified@example.com").Scan(&userID)
 
 	// Get the verification token
 	verificationToken := suite.emailService.SentEmails[0].Token
@@ -786,7 +794,9 @@ func TestE2E_ResendVerification_Success(t *testing.T) {
 
 	var regBody map[string]interface{}
 	_ = json.NewDecoder(regResp.Body).Decode(&regBody)
-	userID := regBody["user_id"].(string)
+	// Get user from database by email instead of response
+	var userID string
+	_ = suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", "resendtest@example.com").Scan(&userID)
 
 	// Record initial email count
 	initialEmailCount := len(suite.emailService.SentEmails)
@@ -846,7 +856,9 @@ func TestE2E_ResendVerification_AlreadyVerified(t *testing.T) {
 
 	var regBody map[string]interface{}
 	_ = json.NewDecoder(regResp.Body).Decode(&regBody)
-	userID := regBody["user_id"].(string)
+	// Get user from database by email instead of response
+	var userID string
+	_ = suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", "resendverified@example.com").Scan(&userID)
 
 	// Get unverified token first
 	loginReq := map[string]string{
@@ -958,7 +970,9 @@ func TestE2E_ProtectedRoute_BlocksUnverifiedUser(t *testing.T) {
 
 	var regBody map[string]interface{}
 	_ = json.NewDecoder(regResp.Body).Decode(&regBody)
-	userID := regBody["user_id"].(string)
+	// Get user from database by email instead of response
+	var userID string
+	_ = suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", "blockedtest@example.com").Scan(&userID)
 
 	// Login to get an email_unverified token
 	loginReq := map[string]string{
@@ -1018,7 +1032,9 @@ func TestE2E_ProtectedRoute_AllowsVerifiedUser(t *testing.T) {
 
 	var regBody map[string]interface{}
 	_ = json.NewDecoder(regResp.Body).Decode(&regBody)
-	userID := regBody["user_id"].(string)
+	// Get user from database by email instead of response
+	var userID string
+	_ = suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", "allowedtest@example.com").Scan(&userID)
 
 	// Verify the user's email
 	_ = suite.userRepo.SetEmailVerified(context.Background(), userID, true)
@@ -1068,7 +1084,9 @@ func TestE2E_SecurityEmailVerificationTokenCannotActAsSessionToken(t *testing.T)
 
 	var regBody map[string]interface{}
 	_ = json.NewDecoder(regResp.Body).Decode(&regBody)
-	userID := regBody["user_id"].(string)
+	// Get user from database by email instead of response
+	var userID string
+	_ = suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", "securitytest@example.com").Scan(&userID)
 
 	// Capture the verification token from the sent email
 	if len(suite.emailService.SentEmails) == 0 {
