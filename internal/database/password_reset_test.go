@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -291,4 +292,79 @@ func TestPasswordResetRepository_CleanupExpired(t *testing.T) {
 	if count != 0 {
 		t.Error("Expected token to be deleted by cleanup")
 	}
+}
+
+func TestPasswordResetRepository_ClaimTokenTx(t *testing.T) {
+	db := testPasswordResetDB(t)
+	repo := NewPasswordResetRepository(db)
+	userID := createTestUserForReset(t, db, "claim@resettest.com")
+
+	t.Run("claims token successfully on first attempt", func(t *testing.T) {
+		tokenHash := hashToken("claim_token_1")
+		expiresAt := time.Now().UTC().Add(1 * time.Hour)
+
+		created, err := repo.Create(context.Background(), userID, tokenHash, expiresAt)
+		if err != nil {
+			t.Fatalf("Failed to create token: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE id = ?", created.ID)
+		})
+
+		err = db.Transaction(context.Background(), func(tx *sql.Tx) error {
+			return repo.ClaimTokenTx(context.Background(), tx, created.ID)
+		})
+		if err != nil {
+			t.Fatalf("Expected no error on first claim, got: %v", err)
+		}
+	})
+
+	t.Run("returns ErrResetTokenUsed on second claim", func(t *testing.T) {
+		tokenHash := hashToken("claim_token_2")
+		expiresAt := time.Now().UTC().Add(1 * time.Hour)
+
+		created, err := repo.Create(context.Background(), userID, tokenHash, expiresAt)
+		if err != nil {
+			t.Fatalf("Failed to create token: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE id = ?", created.ID)
+		})
+
+		// First claim should succeed
+		err = db.Transaction(context.Background(), func(tx *sql.Tx) error {
+			return repo.ClaimTokenTx(context.Background(), tx, created.ID)
+		})
+		if err != nil {
+			t.Fatalf("Expected no error on first claim, got: %v", err)
+		}
+
+		// Second claim should fail with ErrResetTokenUsed
+		err = db.Transaction(context.Background(), func(tx *sql.Tx) error {
+			return repo.ClaimTokenTx(context.Background(), tx, created.ID)
+		})
+		if err != ErrResetTokenUsed {
+			t.Errorf("Expected ErrResetTokenUsed on second claim, got: %v", err)
+		}
+	})
+
+	t.Run("returns ErrResetTokenUsed for expired token", func(t *testing.T) {
+		tokenHash := hashToken("claim_token_expired")
+		expiresAt := time.Now().UTC().Add(-1 * time.Hour) // Already expired
+
+		created, err := repo.Create(context.Background(), userID, tokenHash, expiresAt)
+		if err != nil {
+			t.Fatalf("Failed to create token: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE id = ?", created.ID)
+		})
+
+		err = db.Transaction(context.Background(), func(tx *sql.Tx) error {
+			return repo.ClaimTokenTx(context.Background(), tx, created.ID)
+		})
+		if err != ErrResetTokenUsed {
+			t.Errorf("Expected ErrResetTokenUsed for expired token, got: %v", err)
+		}
+	})
 }
