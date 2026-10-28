@@ -358,16 +358,35 @@ func fixMemberships(ctx context.Context, tx *sql.Tx, cityID, oldCountyID, oldSta
 		if err != nil {
 			return 0, err
 		}
+		// The county is decided first: a kept county row is itself evidence
+		// that the user still needs the old state row as its ancestor.
 		for _, stale := range []struct {
 			regionID string
-			keep     bool
-		}{{oldCountyID, keepCounty}, {oldStateID, keepState}} {
-			if stale.keep {
+			isState  bool
+		}{{oldCountyID, false}, {oldStateID, true}} {
+			if stale.isState {
+				if keepState {
+					continue
+				}
+				var countyKept bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM user_regions WHERE user_id = ? AND region_id = ?)`, m.userID, oldCountyID).Scan(&countyKept); err != nil {
+					return 0, fmt.Errorf("failed to check kept county membership: %w", err)
+				}
+				if countyKept {
+					continue
+				}
+			} else if keepCounty {
 				continue
 			}
+			// Rows for regions the user created are direct (creator-admin)
+			// memberships, never generated ancestors.
 			res, err := tx.ExecContext(ctx, `
 				DELETE FROM user_regions
 				WHERE user_id = ? AND region_id = ? AND is_admin = ? AND verification_status = ?
+				AND NOT EXISTS (
+					SELECT 1 FROM geographic_regions g
+					WHERE g.id = user_regions.region_id AND g.created_by = user_regions.user_id
+				)
 			`, m.userID, stale.regionID, m.isAdmin, m.status)
 			if err != nil {
 				return 0, fmt.Errorf("failed to delete stale membership: %w", err)

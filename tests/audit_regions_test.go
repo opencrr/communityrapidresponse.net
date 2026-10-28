@@ -473,8 +473,11 @@ func TestIntegrationAuditRepairMisparentedCity(t *testing.T) {
 	// u5: city member with an independent pending county row that differs from the city row.
 	u4 := testutil.CreateTestUser(t, db, models.TierPostcard)
 	u5 := testutil.CreateTestUser(t, db, models.TierPostcard)
+	// u6: admin city member who created the old county -> creator-admin county row kept.
+	u6 := testutil.CreateTestUser(t, db, models.TierPostcard)
 	t.Cleanup(func() {
-		for _, u := range []*models.User{u1, u2, u3, u4, u5} {
+		_, _ = db.ExecContext(ctx, "UPDATE geographic_regions SET created_by = NULL WHERE id = ?", f.countyWrong.ID)
+		for _, u := range []*models.User{u1, u2, u3, u4, u5, u6} {
 			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", u.ID)
 		}
 	})
@@ -483,6 +486,13 @@ func TestIntegrationAuditRepairMisparentedCity(t *testing.T) {
 	addMembership(t, db, u4.ID, f.stateWrong.ID, true)
 	addMembership(t, db, u5.ID, f.city.ID, false)
 	addMembershipStatus(t, db, u5.ID, f.countyWrong.ID, false, "pending")
+	addMembershipStatus(t, db, u5.ID, f.stateWrong.ID, false, "pending")
+	addMembership(t, db, u6.ID, f.city.ID, true)
+	addMembership(t, db, u6.ID, f.countyWrong.ID, true)
+	addMembership(t, db, u6.ID, f.stateWrong.ID, true)
+	if _, err := db.ExecContext(ctx, "UPDATE geographic_regions SET created_by = ? WHERE id = ?", u6.ID, f.countyWrong.ID); err != nil {
+		t.Fatalf("Failed to set county creator: %v", err)
+	}
 	for _, u := range []*models.User{u1, u2, u3} {
 		addMembership(t, db, u.ID, f.city.ID, false)
 		addMembership(t, db, u.ID, f.countyWrong.ID, u == u3)
@@ -581,14 +591,20 @@ func TestIntegrationAuditRepairMisparentedCity(t *testing.T) {
 		if !hasMembership(t, db, u3.ID, f.countyWrong.ID) {
 			t.Error("u3 independent admin county membership was removed")
 		}
-		if hasMembership(t, db, u3.ID, f.stateWrong.ID) {
-			t.Error("u3 stale state row was not removed")
+		if !hasMembership(t, db, u3.ID, f.stateWrong.ID) {
+			t.Error("u3 state row was removed while its kept county row still needs it as ancestor")
 		}
 		if hasMembership(t, db, u4.ID, f.countyWrong.ID) || hasMembership(t, db, u4.ID, f.stateWrong.ID) {
 			t.Error("u4 stale admin ancestor rows were not removed")
 		}
 		if !hasMembership(t, db, u5.ID, f.countyWrong.ID) {
 			t.Error("u5 independent differing county row was removed")
+		}
+		if !hasMembership(t, db, u5.ID, f.stateWrong.ID) {
+			t.Error("u5 state row was removed while its kept county row still needs it as ancestor")
+		}
+		if !hasMembership(t, db, u6.ID, f.countyWrong.ID) || !hasMembership(t, db, u6.ID, f.stateWrong.ID) {
+			t.Error("u6 creator-admin county membership (or its state ancestor) was removed")
 		}
 		if !isAdminMember(t, db, u4.ID, countyID) || !isAdminMember(t, db, u4.ID, f.stateRight.ID) {
 			t.Error("u4 new ancestor rows did not propagate admin flag")
