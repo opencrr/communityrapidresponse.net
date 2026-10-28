@@ -3,6 +3,7 @@ package handlers
 import (
 	"crypto/rsa"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 
 // EncryptionHandler handles encryption key management endpoints
 type EncryptionHandler struct {
+	db                  *database.DB
 	encryptionKeyRepo   *database.EncryptionKeyRepository
 	encryptedSecretRepo *database.EncryptedSecretRepository
 	regionRepo          *database.RegionRepository
@@ -31,6 +33,7 @@ type EncryptionHandler struct {
 
 // NewEncryptionHandler creates a new encryption handler
 func NewEncryptionHandler(
+	db *database.DB,
 	encryptionKeyRepo *database.EncryptionKeyRepository,
 	encryptedSecretRepo *database.EncryptedSecretRepository,
 	regionRepo *database.RegionRepository,
@@ -42,6 +45,7 @@ func NewEncryptionHandler(
 	auditRepo *database.AuditRepository,
 ) *EncryptionHandler {
 	return &EncryptionHandler{
+		db:                  db,
 		encryptionKeyRepo:   encryptionKeyRepo,
 		encryptedSecretRepo: encryptedSecretRepo,
 		regionRepo:          regionRepo,
@@ -139,6 +143,22 @@ func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 	if err := h.encryptionKeyRepo.Create(r.Context(), key); err != nil {
 		writeServerError(w, r, err, "Failed to store encryption keys", "encryption", "upload_keys")
 		return
+	}
+
+	// Create placeholders for all groups the user is a member of
+	userGroups, err := h.groupRepo.GetUserGroups(r.Context(), claims.UserID)
+	if err != nil {
+		writeServerError(w, r, err, "Failed to get user groups", "encryption", "upload_keys")
+		return
+	}
+
+	for _, group := range userGroups {
+		if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
+			return h.encryptedSecretRepo.InsertMembershipPlaceholders(r.Context(), tx, claims.UserID, group.ID)
+		}); err != nil {
+			writeServerError(w, r, err, "Failed to create membership placeholders", "encryption", "upload_keys")
+			return
+		}
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]interface{}{

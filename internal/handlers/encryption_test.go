@@ -122,7 +122,8 @@ func setupEncryptionTestSuite(t *testing.T) *encryptionTestSuite {
 
 	userRepo := database.NewUserRepository(&database.DB{DB: keyDB})
 	auditRepo := database.NewAuditRepository(&database.DB{DB: keyDB})
-	handler := NewEncryptionHandler(keyRepo, secretRepo, regionRepo, schoolRepo, userRepo, groupRepo, signalGroupRepo, connectionRepo, auditRepo)
+	dbInstance := &database.DB{DB: keyDB}
+	handler := NewEncryptionHandler(dbInstance, keyRepo, secretRepo, regionRepo, schoolRepo, userRepo, groupRepo, signalGroupRepo, connectionRepo, auditRepo)
 
 	return &encryptionTestSuite{
 		handler:    handler,
@@ -145,7 +146,8 @@ func setupEncryptionTestSuiteNoSecretRepo(t *testing.T) *encryptionTestSuite {
 	t.Cleanup(func() { _ = keyDB.Close() })
 
 	keyRepo := database.NewEncryptionKeyRepository(&database.DB{DB: keyDB})
-	handler := NewEncryptionHandler(keyRepo, nil, nil, nil, nil, nil, nil, nil, nil)
+	dbInstance := &database.DB{DB: keyDB}
+	handler := NewEncryptionHandler(dbInstance, keyRepo, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	return &encryptionTestSuite{
 		handler: handler,
@@ -3103,6 +3105,70 @@ func TestEncryptionHandler_UploadKeys_LargeWrappedPrivateKey(t *testing.T) {
 	if recorder.Code != http.StatusCreated {
 		t.Errorf("expected status %d, got %d: %s", http.StatusCreated, recorder.Code, recorder.Body.String())
 	}
+	body := parseResponseBody(t, recorder)
+	if stored, ok := body["stored"].(bool); !ok || !stored {
+		t.Errorf("expected stored=true, got %v", body["stored"])
+	}
+}
+
+func TestEncryptionHandler_UploadKeys_CreatesPlaceholdersForExistingGroups(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+	validPublicKey := generateTestRSA2048PublicKey(t)
+
+	// Mock the key creation
+	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
+		WithArgs(
+			"user-123",
+			validPublicKey,
+			"test-wrapped-private-key",
+			"test-salt",
+			"test-iv",
+			sqlmock.AnyArg(), // created_at
+			sqlmock.AnyArg(), // rotated_at
+		).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	// Mock GetUserGroups to return groups that the user belongs to
+	suite.keyMock.ExpectQuery("SELECT.*FROM `groups` g.*INNER JOIN group_members gm ON g.id = gm.group_id").
+		WithArgs("user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "description", "status", "visibility", "founding_threshold", "created_by", "created_at", "updated_at", "graduated_at"}).
+			AddRow("group-1", "Test Group 1", "Test Description 1", "active", "unlisted", nil, "admin-1", time.Now(), time.Now(), nil).
+			AddRow("group-2", "Test Group 2", "Test Description 2", "active", "unlisted", nil, "admin-1", time.Now(), time.Now(), nil))
+
+	// Mock InsertMembershipPlaceholders calls for each group
+	// These are called within db.Transaction, so we need to mock the queries it makes
+	for i := 1; i <= 2; i++ {
+		// Mock the user_encryption_keys check in InsertMembershipPlaceholders
+		suite.keyMock.ExpectQuery("SELECT 1 FROM user_encryption_keys WHERE user_id = ?").
+			WithArgs("user-123").
+			WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+
+		// Mock the INSERT IGNORE for placeholder creation
+		suite.keyMock.ExpectExec("INSERT IGNORE INTO encrypted_secret_keys").
+			WithArgs(
+				sqlmock.AnyArg(), // wrapped_dek placeholder
+				sqlmock.AnyArg(), // rekey_needed
+				sqlmock.AnyArg(), // created_at
+			).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+
+	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
+		PublicKey:         validPublicKey,
+		WrappedPrivateKey: "test-wrapped-private-key",
+		KeySalt:           "test-salt",
+		KeyIV:             "test-iv",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/keys", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.UploadKeys(recorder, req)
+
+	if recorder.Code != http.StatusCreated {
+		t.Errorf("expected status %d, got %d: %s", http.StatusCreated, recorder.Code, recorder.Body.String())
+	}
+
 	body := parseResponseBody(t, recorder)
 	if stored, ok := body["stored"].(bool); !ok || !stored {
 		t.Errorf("expected stored=true, got %v", body["stored"])

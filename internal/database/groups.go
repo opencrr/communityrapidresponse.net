@@ -1488,6 +1488,38 @@ func (r *GroupRepository) GetMember(ctx context.Context, groupID, userID string)
 	return member, nil
 }
 
+// GetUserGroups returns all groups the user is a member of
+func (r *GroupRepository) GetUserGroups(ctx context.Context, userID string) ([]*models.Group, error) {
+	query := `
+		SELECT g.id, g.name, g.description, g.status, g.visibility, g.founding_threshold, g.created_by, g.created_at, g.updated_at, g.graduated_at
+		FROM ` + "`groups`" + ` g
+		INNER JOIN group_members gm ON g.id = gm.group_id
+		WHERE gm.user_id = ?
+	`
+
+	rows, err := r.db.QueryContext(ctx, query, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var groups []*models.Group
+	for rows.Next() {
+		group := &models.Group{}
+		err := rows.Scan(
+			&group.ID, &group.Name, &group.Description,
+			&group.Status, &group.Visibility, &group.FoundingThreshold,
+			&group.CreatedBy, &group.CreatedAt, &group.UpdatedAt, &group.GraduatedAt,
+		)
+		if err != nil {
+			return nil, err
+		}
+		groups = append(groups, group)
+	}
+
+	return groups, rows.Err()
+}
+
 // =============================================================================
 // Trust Vouches
 // =============================================================================

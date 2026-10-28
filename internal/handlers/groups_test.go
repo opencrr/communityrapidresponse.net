@@ -4993,6 +4993,118 @@ func TestGroupHandler_GetSignalGroupSecret_SuperuserBypass(t *testing.T) {
 	}
 }
 
+func TestGroupHandler_GetSignalGroupSecret_KeyPendingPlaceholder(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	admin := suite.createTestUser("grpsg_secret_keyping_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	member := suite.createTestUser("grpsg_secret_keyping_member", models.TierVouched, false)
+	member.VouchVerified = true
+	region := suite.createTestRegion("GrpSGSecretKeyPingRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, true)
+	_ = suite.regionRepo.AddUserToRegion(ctx, member.ID, region.ID, false)
+
+	groupID := suite.createActiveGroupForSignalTests(admin, region)
+	_ = suite.groupRepo.AddMember(ctx, groupID, member.ID, false, false)
+
+	sg, secret := suite.createSignalGroupWithEncryptedSecret(groupID, admin.ID, models.AccessTierMember)
+
+	// Add placeholder wrapped DEK for member (empty wrapped_dek, rekey_needed=TRUE)
+	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at) VALUES (?, ?, ?, ?, ?)",
+		secret.ID, member.ID, "", true, time.Now().UTC())
+
+	defer suite.cleanup([]string{admin.ID, member.ID}, []string{region.ID}, []string{groupID})
+
+	claims := suite.claimsForUser(member)
+	httpReq := httptest.NewRequest("GET", "/api/v1/groups/"+groupID+"/signal-groups/"+sg.ID+"/secret", nil)
+	q := httpReq.URL.Query()
+	q.Set("id", sg.ID)
+	httpReq.URL.RawQuery = q.Encode()
+	ctx = middleware.ContextWithUser(httpReq.Context(), claims)
+	httpReq = httpReq.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.GetSignalGroupSecret(rec, httpReq)
+
+	if rec.Code != http.StatusConflict {
+		t.Errorf("Expected 409 for key_pending placeholder, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var errResp map[string]interface{}
+	_ = json.NewDecoder(rec.Body).Decode(&errResp)
+	if errResp["error"] != "key_pending" {
+		t.Errorf("Expected error code 'key_pending', got %v", errResp["error"])
+	}
+}
+
+func TestGroupHandler_GetSignalGroupSecret_KeyPendingAfterRekey(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	admin := suite.createTestUser("grpsg_secret_rekey_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	member := suite.createTestUser("grpsg_secret_rekey_member", models.TierVouched, false)
+	member.VouchVerified = true
+	region := suite.createTestRegion("GrpSGSecretRekeyRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, true)
+	_ = suite.regionRepo.AddUserToRegion(ctx, member.ID, region.ID, false)
+
+	groupID := suite.createActiveGroupForSignalTests(admin, region)
+	_ = suite.groupRepo.AddMember(ctx, groupID, member.ID, false, false)
+
+	sg, secret := suite.createSignalGroupWithEncryptedSecret(groupID, admin.ID, models.AccessTierMember)
+
+	// Add placeholder wrapped DEK for member
+	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at) VALUES (?, ?, ?, ?, ?)",
+		secret.ID, member.ID, "", true, time.Now().UTC())
+
+	defer suite.cleanup([]string{admin.ID, member.ID}, []string{region.ID}, []string{groupID})
+
+	// First request: should get 409 key_pending
+	claims := suite.claimsForUser(member)
+	httpReq := httptest.NewRequest("GET", "/api/v1/groups/"+groupID+"/signal-groups/"+sg.ID+"/secret", nil)
+	q := httpReq.URL.Query()
+	q.Set("id", sg.ID)
+	httpReq.URL.RawQuery = q.Encode()
+	ctx = middleware.ContextWithUser(httpReq.Context(), claims)
+	httpReq = httpReq.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.GetSignalGroupSecret(rec, httpReq)
+
+	if rec.Code != http.StatusConflict {
+		t.Errorf("Expected 409 before rekey, got %d", rec.Code)
+	}
+
+	// Perform rekey (simulate filling placeholder with actual wrapped DEK)
+	_, _ = suite.db.ExecContext(ctx, "UPDATE encrypted_secret_keys SET wrapped_dek = ?, rekey_needed = FALSE WHERE secret_id = ? AND user_id = ?",
+		"test_wrapped_dek_after_rekey", secret.ID, member.ID)
+
+	// Second request: should now succeed
+	httpReq2 := httptest.NewRequest("GET", "/api/v1/groups/"+groupID+"/signal-groups/"+sg.ID+"/secret", nil)
+	q2 := httpReq2.URL.Query()
+	q2.Set("id", sg.ID)
+	httpReq2.URL.RawQuery = q2.Encode()
+	ctx2 := middleware.ContextWithUser(httpReq2.Context(), claims)
+	httpReq2 = httpReq2.WithContext(ctx2)
+
+	rec2 := httptest.NewRecorder()
+	suite.handler.GetSignalGroupSecret(rec2, httpReq2)
+
+	if rec2.Code != http.StatusOK {
+		t.Errorf("Expected 200 after rekey, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+
+	var result models.EncryptedSecretResponse
+	_ = json.NewDecoder(rec2.Body).Decode(&result)
+	if result.WrappedDEK != "test_wrapped_dek_after_rekey" {
+		t.Errorf("Expected wrapped DEK after rekey, got %s", result.WrappedDEK)
+	}
+}
+
 func TestGroupHandler_CreateResource_RejectsURLWithProblems(t *testing.T) {
 	suite := setupGroupTestSuite(t)
 

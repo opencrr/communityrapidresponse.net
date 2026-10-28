@@ -1604,14 +1604,20 @@ func (h *GroupHandler) GetSignalGroupSecret(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Get caller's wrapped DEK
-	wrappedDEK, err := h.encryptedSecretRepo.GetWrappedDEK(r.Context(), secret.ID, claims.UserID)
+	// Get caller's wrapped DEK and check for pending rekey
+	wrappedDEK, rekeyNeeded, err := h.encryptedSecretRepo.GetWrappedDEKStatus(r.Context(), secret.ID, claims.UserID)
 	if errors.Is(err, database.ErrEncryptedSecretNotFound) {
 		writeError(w, http.StatusForbidden, "forbidden", "You do not have access to decrypt this chat")
 		return
 	}
 	if err != nil {
 		writeServerError(w, r, err, "Failed to get wrapped DEK", "group", "get_signal_group_secret")
+		return
+	}
+
+	// If rekey is pending, return 409 Conflict with key_pending error
+	if rekeyNeeded {
+		writeError(w, http.StatusConflict, "key_pending", "Encryption key setup is pending; please try again shortly")
 		return
 	}
 
