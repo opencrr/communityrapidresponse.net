@@ -265,6 +265,43 @@ Same shape as Signal groups, with three-way XOR ownership.
 | GET    | `/api/v1/admin/audit-logs`                            | `full` | List audit log entries             |
 | GET    | `/api/v1/admin/audit-logs/export`                     | `full` | Export audit log as CSV/JSON       |
 
+## Endpoint Details
+
+### POST /api/v1/auth/register
+
+Registers a new account. Returns an identical response for both new accounts and duplicate 
+email/username to prevent account enumeration attacks.
+
+**Request:**
+```json
+{
+    "username": "string (3-50 chars)",
+    "email": "string (valid email)",
+    "password": "string (min 12 chars)"
+}
+```
+
+**Response: 201**
+```json
+{
+    "email_verification_sent": boolean,
+    "message": "string"
+}
+```
+
+**Anti-Enumeration Behavior:**
+- The response is byte-identical and uses the same 201 status code for both new accounts and 
+  duplicate email/username attempts.
+- `email_verification_sent` reflects whether email verification is enabled in the system, not 
+  the success of the account creation.
+- Attackers cannot determine from the response whether an email or username already exists.
+
+**Residual Enumeration Vectors (Accepted):**
+- If email delivery fails, the client receives `email_verification_sent: false` vs. success case's `true`, 
+  which can reveal a new account was created. No send-failure email is sent (decision D7).
+- Response time may vary slightly between new and duplicate account registration due to password hashing, 
+  but this is acceptable trade-off for stronger security.
+
 ## Errors
 
 Errors are returned as JSON of the shape:
