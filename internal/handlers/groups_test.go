@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -2372,7 +2373,7 @@ func TestGroupHandler_CreateSignalGroup_RestrictedTierWithValidBundle(t *testing
 	payload := "encrypted_payload_data"
 	iv := "encryption_iv_data"
 	wrappedKeys := []models.WrappedKeyEntry{
-		{UserID: user.ID, WrappedDEK: "wrapped_dek_value"},
+		{UserID: user.ID, WrappedDEK: generateTestWrappedDEK()},
 	}
 
 	claims := suite.claimsForUser(user)
@@ -2426,6 +2427,50 @@ func TestGroupHandler_CreateSignalGroup_RestrictedTierWithValidBundle(t *testing
 	}
 	if wrappedDEK != wrappedKeys[0].WrappedDEK {
 		t.Errorf("Expected wrapped_dek %q, got %q", wrappedKeys[0].WrappedDEK, wrappedDEK)
+	}
+}
+
+func TestGroupHandler_CreateSignalGroup_RestrictedTierWrongLengthWrappedKey(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	user := suite.createTestUser("grpsg_rest_badlen", models.TierVouched, false)
+	user.VouchVerified = true
+	region := suite.createTestRegion("GrpSGRestrictedBadLenRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, user.ID, region.ID, true)
+
+	groupID := suite.createActiveGroupForSignalTests(user, region)
+	defer suite.cleanup([]string{user.ID}, []string{region.ID}, []string{groupID})
+
+	payload := "encrypted_payload_data"
+	iv := "encryption_iv_data"
+	wrappedKeys := []models.WrappedKeyEntry{
+		{UserID: user.ID, WrappedDEK: "wrapped_dek_value"},
+	}
+
+	claims := suite.claimsForUser(user)
+	body := models.CreateGroupSignalGroupRequest{
+		GroupName:        "Trusted Chat",
+		AccessTier:       "trusted",
+		EncryptedPayload: &payload,
+		EncryptionIV:     &iv,
+		WrappedKeys:      wrappedKeys,
+	}
+	bodyBytes, _ := json.Marshal(body)
+
+	req := httptest.NewRequest("POST", "/api/v1/groups/"+groupID+"/signal-groups", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	q := req.URL.Query()
+	q.Set("id", groupID)
+	req.URL.RawQuery = q.Encode()
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+
+	rec := httptest.NewRecorder()
+	suite.handler.CreateSignalGroup(rec, req)
+
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_wrapped_key") {
+		t.Fatalf("Expected 400 invalid_wrapped_key, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -2533,7 +2578,7 @@ func TestGroupHandler_CreateSignalGroup_OpenTierWithBundleRejected(t *testing.T)
 	payload := "encrypted_payload_data"
 	iv := "encryption_iv_data"
 	wrappedKeys := []models.WrappedKeyEntry{
-		{UserID: user.ID, WrappedDEK: "wrapped_dek_value"},
+		{UserID: user.ID, WrappedDEK: generateTestWrappedDEK()},
 	}
 
 	claims := suite.claimsForUser(user)

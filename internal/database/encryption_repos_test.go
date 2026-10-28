@@ -2761,3 +2761,208 @@ func TestRevokeGroupSecretKeysForUser_ConnectionChat(t *testing.T) {
 		}
 	}
 }
+
+// TestFlagRekeyForCaller tests that FlagRekeyForCaller sets rekey_needed=TRUE only for the caller's row
+func TestFlagRekeyForCaller(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	repo := NewEncryptedSecretRepository(db)
+
+	user1 := encCreateUser(t, db, "flagrekey_u1")
+	user2 := encCreateUser(t, db, "flagrekey_u2")
+	region := encCreateRegion(t, db, user1.ID, "test region for flag rekey")
+	group := encCreateSignalGroup(t, db, region.ID, user1.ID)
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", user1.ID, user2.ID)
+	}()
+
+	// Create a secret with a signal group owner
+	secret := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(group.ID),
+		EncryptedPayload: "payload",
+		EncryptionIV:     "iv",
+		UpdatedBy:        user1.ID,
+	}
+	wrappedKeys := []models.WrappedKeyEntry{
+		{UserID: user1.ID, WrappedDEK: "dek_u1"},
+		{UserID: user2.ID, WrappedDEK: "dek_u2"},
+	}
+	if err := repo.Create(ctx, secret, wrappedKeys); err != nil {
+		t.Fatalf("Failed to create secret: %v", err)
+	}
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id = ?", secret.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id = ?", secret.ID)
+	}()
+
+	// Flag rekey for user1 only
+	if err := repo.FlagRekeyForCaller(ctx, secret.ID, user1.ID); err != nil {
+		t.Fatalf("FlagRekeyForCaller failed: %v", err)
+	}
+
+	// Verify user1's flag is set
+	var user1Flag bool
+	if err := db.QueryRowContext(ctx, `
+		SELECT rekey_needed FROM encrypted_secret_keys
+		WHERE secret_id = ? AND user_id = ?
+	`, secret.ID, user1.ID).Scan(&user1Flag); err != nil {
+		t.Fatalf("Failed to check user1 rekey_needed: %v", err)
+	}
+	if !user1Flag {
+		t.Errorf("expected user1 rekey_needed=TRUE, got FALSE")
+	}
+
+	// Verify user2's flag is NOT set
+	var user2Flag bool
+	if err := db.QueryRowContext(ctx, `
+		SELECT rekey_needed FROM encrypted_secret_keys
+		WHERE secret_id = ? AND user_id = ?
+	`, secret.ID, user2.ID).Scan(&user2Flag); err != nil {
+		t.Fatalf("Failed to check user2 rekey_needed: %v", err)
+	}
+	if user2Flag {
+		t.Errorf("expected user2 rekey_needed=FALSE, got TRUE")
+	}
+}
+
+// TestFlagRekeyForCaller_NotFound tests that FlagRekeyForCaller returns error when secret/user pair doesn't exist
+func TestFlagRekeyForCaller_NotFound(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	repo := NewEncryptedSecretRepository(db)
+
+	// Try to flag rekey for a non-existent secret/user pair
+	err := repo.FlagRekeyForCaller(ctx, "nonexistent-secret", "nonexistent-user")
+	if err != ErrEncryptedSecretNotFound {
+		t.Errorf("expected ErrEncryptedSecretNotFound, got %v", err)
+	}
+}
+
+// TestFlagRekeyForCaller_Idempotent tests that FlagRekeyForCaller is idempotent
+func TestFlagRekeyForCaller_Idempotent(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	repo := NewEncryptedSecretRepository(db)
+
+	user1 := encCreateUser(t, db, "flagrekey_idem")
+	region := encCreateRegion(t, db, user1.ID, "test region for flag rekey idem")
+	group := encCreateSignalGroup(t, db, region.ID, user1.ID)
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user1.ID)
+	}()
+
+	// Create a secret with a signal group owner
+	secret := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(group.ID),
+		EncryptedPayload: "payload",
+		EncryptionIV:     "iv",
+		UpdatedBy:        user1.ID,
+	}
+	wrappedKeys := []models.WrappedKeyEntry{
+		{UserID: user1.ID, WrappedDEK: "dek_u1"},
+	}
+	if err := repo.Create(ctx, secret, wrappedKeys); err != nil {
+		t.Fatalf("Failed to create secret: %v", err)
+	}
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id = ?", secret.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id = ?", secret.ID)
+	}()
+
+	// Flag rekey twice
+	if err := repo.FlagRekeyForCaller(ctx, secret.ID, user1.ID); err != nil {
+		t.Fatalf("First FlagRekeyForCaller failed: %v", err)
+	}
+	if err := repo.FlagRekeyForCaller(ctx, secret.ID, user1.ID); err != nil {
+		t.Fatalf("Second FlagRekeyForCaller (idempotent) failed: %v", err)
+	}
+
+	// Verify flag is still set
+	var flag bool
+	if err := db.QueryRowContext(ctx, `
+		SELECT rekey_needed FROM encrypted_secret_keys
+		WHERE secret_id = ? AND user_id = ?
+	`, secret.ID, user1.ID).Scan(&flag); err != nil {
+		t.Fatalf("Failed to check rekey_needed: %v", err)
+	}
+	if !flag {
+		t.Errorf("expected rekey_needed=TRUE after idempotent calls, got FALSE")
+	}
+}
+
+// TestFlagRekeyForCaller_AppearsInPendingRekeys tests that a flagged row appears in another recipient's pending rekeys
+func TestFlagRekeyForCaller_AppearsInPendingRekeys(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	repo := NewEncryptedSecretRepository(db)
+	ekRepo := NewEncryptionKeyRepository(db)
+
+	user1 := encCreateUser(t, db, "pending_u1")
+	user2 := encCreateUser(t, db, "pending_u2")
+	region := encCreateRegion(t, db, user1.ID, "test region for pending rekeys")
+	group := encCreateSignalGroup(t, db, region.ID, user1.ID)
+
+	// Create encryption keys for both users (required for GetPendingRekeys INNER JOIN)
+	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
+		UserID: user1.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv1",
+		KeySalt: "salt1_12345678901234", KeyIV: "iv1_123456789012",
+	})
+	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
+		UserID: user2.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv2",
+		KeySalt: "salt2_12345678901234", KeyIV: "iv2_123456789012",
+	})
+
+	// Create a secret with both users having keys
+	secret := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(group.ID),
+		EncryptedPayload: "payload",
+		EncryptionIV:     "iv",
+		UpdatedBy:        user1.ID,
+	}
+	wrappedKeys := []models.WrappedKeyEntry{
+		{UserID: user1.ID, WrappedDEK: "dek_u1"},
+		{UserID: user2.ID, WrappedDEK: "dek_u2"},
+	}
+	if err := repo.Create(ctx, secret, wrappedKeys); err != nil {
+		t.Fatalf("Failed to create secret: %v", err)
+	}
+
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id = ?", secret.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id = ?", secret.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", user1.ID, user2.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", user1.ID, user2.ID)
+	}()
+
+	// Flag rekey for user1
+	if err := repo.FlagRekeyForCaller(ctx, secret.ID, user1.ID); err != nil {
+		t.Fatalf("FlagRekeyForCaller failed: %v", err)
+	}
+
+	// Get pending rekeys for user2 - should show user1 needing a rekey
+	pendingRekeys, err := repo.GetPendingRekeys(ctx, user2.ID)
+	if err != nil {
+		t.Fatalf("GetPendingRekeys failed: %v", err)
+	}
+
+	// Find the rekey entry we just flagged
+	found := false
+	for _, pr := range pendingRekeys {
+		if pr.SecretID == secret.ID && pr.TargetUserID == user1.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("expected flagged rekey (secret=%s, user=%s) to appear in user2's pending rekeys, but it did not", secret.ID, user1.ID)
+	}
+}

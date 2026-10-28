@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,11 @@ func generateTestRSA1024PublicKey(t *testing.T) string {
 		t.Fatalf("failed to marshal public key: %v", err)
 	}
 	return base64.StdEncoding.EncodeToString(publicKeyDER)
+}
+
+// generateTestWrappedDEK generates a valid base64-encoded 256-byte wrapped DEK
+func generateTestWrappedDEK() string {
+	return base64.StdEncoding.EncodeToString(make([]byte, 256))
 }
 
 // generateTestECPublicKey generates an EC (P-256) public key in PKIX/SPKI format, base64-encoded
@@ -115,7 +121,8 @@ func setupEncryptionTestSuite(t *testing.T) *encryptionTestSuite {
 	connectionRepo := database.NewConnectionRepository(&database.DB{DB: keyDB})
 
 	userRepo := database.NewUserRepository(&database.DB{DB: keyDB})
-	handler := NewEncryptionHandler(keyRepo, secretRepo, regionRepo, schoolRepo, userRepo, groupRepo, signalGroupRepo, connectionRepo)
+	auditRepo := database.NewAuditRepository(&database.DB{DB: keyDB})
+	handler := NewEncryptionHandler(keyRepo, secretRepo, regionRepo, schoolRepo, userRepo, groupRepo, signalGroupRepo, connectionRepo, auditRepo)
 
 	return &encryptionTestSuite{
 		handler:    handler,
@@ -138,7 +145,7 @@ func setupEncryptionTestSuiteNoSecretRepo(t *testing.T) *encryptionTestSuite {
 	t.Cleanup(func() { _ = keyDB.Close() })
 
 	keyRepo := database.NewEncryptionKeyRepository(&database.DB{DB: keyDB})
-	handler := NewEncryptionHandler(keyRepo, nil, nil, nil, nil, nil, nil, nil)
+	handler := NewEncryptionHandler(keyRepo, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	return &encryptionTestSuite{
 		handler: handler,
@@ -1152,6 +1159,9 @@ func TestEncryptionHandler_GetPendingRekeys_NilSecretRepo(t *testing.T) {
 func TestEncryptionHandler_SubmitRekeys_Success(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)
 
+	dek1 := generateTestWrappedDEK()
+	dek2 := generateTestWrappedDEK()
+
 	// The handler authorizes each entry against the caller's advertised
 	// pending-rekey set (GetPendingRekeys), loaded once up front.
 	suite.secretMock.ExpectQuery("SELECT DISTINCT esk_need.secret_id").
@@ -1161,11 +1171,20 @@ func TestEncryptionHandler_SubmitRekeys_Success(t *testing.T) {
 			AddRow("secret-2", "target-user-2", "pub-2", "caller-dek-2", "group-2", "Group 2", nil))
 
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs("new-wrapped-dek-1", sqlmock.AnyArg(), "secret-1", "target-user-1").
+		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-user-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs("new-wrapped-dek-2", sqlmock.AnyArg(), "secret-2", "target-user-2").
+		WithArgs(dek2, sqlmock.AnyArg(), "secret-2", "target-user-2").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	// Audit log expectations for the two rekey submissions
+	suite.keyMock.ExpectExec("INSERT INTO audit_log").
+		WithArgs(sqlmock.AnyArg(), "user-123", models.AuditActionRekeySubmit, nil, "secret-1", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	suite.keyMock.ExpectExec("INSERT INTO audit_log").
+		WithArgs(sqlmock.AnyArg(), "user-123", models.AuditActionRekeySubmit, nil, "secret-2", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
@@ -1173,12 +1192,12 @@ func TestEncryptionHandler_SubmitRekeys_Success(t *testing.T) {
 			{
 				SecretID:     "secret-1",
 				TargetUserID: "target-user-1",
-				WrappedDEK:   "new-wrapped-dek-1",
+				WrappedDEK:   dek1,
 			},
 			{
 				SecretID:     "secret-2",
 				TargetUserID: "target-user-2",
-				WrappedDEK:   "new-wrapped-dek-2",
+				WrappedDEK:   dek2,
 			},
 		},
 	})
@@ -1202,7 +1221,10 @@ func TestEncryptionHandler_SubmitRekeys_Success(t *testing.T) {
 	}
 
 	if err := suite.secretMock.ExpectationsWereMet(); err != nil {
-		t.Errorf("unmet mock expectations: %v", err)
+		t.Errorf("unmet secret mock expectations: %v", err)
+	}
+	if err := suite.keyMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet key mock expectations: %v", err)
 	}
 }
 
@@ -1220,7 +1242,7 @@ func TestEncryptionHandler_SubmitRekeys_RejectsForgedTarget(t *testing.T) {
 	// caller's pending set, so the forged blob is rejected (key-injection guard).
 	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
 		Rekeys: []models.RekeyEntry{
-			{SecretID: "secret-1", TargetUserID: "other-user", WrappedDEK: "forged-blob"},
+			{SecretID: "secret-1", TargetUserID: "other-user", WrappedDEK: generateTestWrappedDEK()},
 		},
 	})
 
@@ -1266,6 +1288,9 @@ func TestEncryptionHandler_SubmitRekeys_EmptyArray(t *testing.T) {
 func TestEncryptionHandler_SubmitRekeys_PartialFailures(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)
 
+	dek1 := generateTestWrappedDEK()
+	dek3 := generateTestWrappedDEK()
+
 	// Pending set advertised to the caller: secret-1/target-1 and secret-3/target-3
 	suite.secretMock.ExpectQuery("SELECT DISTINCT esk_need.secret_id").
 		WithArgs("user-123").
@@ -1275,33 +1300,38 @@ func TestEncryptionHandler_SubmitRekeys_PartialFailures(t *testing.T) {
 
 	// First entry: in pending set, succeeds
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs("dek-1", sqlmock.AnyArg(), "secret-1", "target-1").
+		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Second entry: skipped (empty SecretID) — no UPDATE
 
 	// Third entry: in pending set, but DB returns error on update
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs("dek-3", sqlmock.AnyArg(), "secret-3", "target-3").
+		WithArgs(dek3, sqlmock.AnyArg(), "secret-3", "target-3").
 		WillReturnError(context.DeadlineExceeded)
+
+	// Audit log expectation only for the first (successful) entry
+	suite.keyMock.ExpectExec("INSERT INTO audit_log").
+		WithArgs(sqlmock.AnyArg(), "user-123", models.AuditActionRekeySubmit, nil, "secret-1", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
 		Rekeys: []models.RekeyEntry{
 			{
 				SecretID:     "secret-1",
 				TargetUserID: "target-1",
-				WrappedDEK:   "dek-1",
+				WrappedDEK:   dek1,
 			},
 			{
 				// Invalid entry: missing required fields — skipped without DB call
 				SecretID:     "",
 				TargetUserID: "target-2",
-				WrappedDEK:   "dek-2",
+				WrappedDEK:   generateTestWrappedDEK(),
 			},
 			{
 				SecretID:     "secret-3",
 				TargetUserID: "target-3",
-				WrappedDEK:   "dek-3",
+				WrappedDEK:   dek3,
 			},
 		},
 	})
@@ -1326,7 +1356,10 @@ func TestEncryptionHandler_SubmitRekeys_PartialFailures(t *testing.T) {
 	}
 
 	if err := suite.secretMock.ExpectationsWereMet(); err != nil {
-		t.Errorf("unmet mock expectations: %v", err)
+		t.Errorf("unmet secret mock expectations: %v", err)
+	}
+	if err := suite.keyMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet key mock expectations: %v", err)
 	}
 }
 
@@ -2533,7 +2566,7 @@ func TestEncryptionHandler_SubmitRekeys_RejectsPairNotInPendingSet(t *testing.T)
 			{
 				SecretID:     "secret-1",
 				TargetUserID: "target-1",
-				WrappedDEK:   "new-dek-1",
+				WrappedDEK:   generateTestWrappedDEK(),
 			},
 		},
 	})
@@ -2600,9 +2633,8 @@ func TestEncryptionHandler_SubmitRekeys_SkipsEntriesWithMissingFields(t *testing
 	// All entries have missing required fields — none should hit an UPDATE
 	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
 		Rekeys: []models.RekeyEntry{
-			{SecretID: "", TargetUserID: "u1", WrappedDEK: "d1"},
-			{SecretID: "s2", TargetUserID: "", WrappedDEK: "d2"},
-			{SecretID: "s3", TargetUserID: "u3", WrappedDEK: ""},
+			{SecretID: "", TargetUserID: "u1", WrappedDEK: generateTestWrappedDEK()},
+			{SecretID: "s2", TargetUserID: "", WrappedDEK: generateTestWrappedDEK()},
 		},
 	})
 
@@ -2627,6 +2659,25 @@ func TestEncryptionHandler_SubmitRekeys_SkipsEntriesWithMissingFields(t *testing
 	// No DB calls should have been made for the secret mock
 	if err := suite.secretMock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unmet mock expectations: %v", err)
+	}
+}
+
+func TestEncryptionHandler_SubmitRekeys_EmptyWrappedDEKRejected(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
+		Rekeys: []models.RekeyEntry{{SecretID: "s1", TargetUserID: "u1", WrappedDEK: ""}},
+	})
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/rekey", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.SubmitRekeys(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected status 400, got %d", recorder.Code)
+	}
+	if !strings.Contains(recorder.Body.String(), "invalid_wrapped_key") {
+		t.Errorf("expected invalid_wrapped_key, got %s", recorder.Body.String())
 	}
 }
 
@@ -2764,6 +2815,9 @@ func TestEncryptionHandler_GetPendingGroupRotations_NilSecretRepo(t *testing.T) 
 func TestEncryptionHandler_SubmitGroupRotation_Success(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)
 
+	callerWrapped := generateTestWrappedDEK()
+	otherWrapped := generateTestWrappedDEK()
+
 	// SubmitGroupRotation runs everything in one transaction: COUNT (caller pending),
 	// SELECT current recipients (authoritative set), then UPDATE + DELETE + INSERT keys.
 	suite.secretMock.ExpectBegin()
@@ -2780,10 +2834,10 @@ func TestEncryptionHandler_SubmitGroupRotation_Success(t *testing.T) {
 		WithArgs("secret-1").
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	suite.secretMock.ExpectExec("INSERT INTO encrypted_secret_keys").
-		WithArgs("secret-1", "user-123", "caller-wrapped", sqlmock.AnyArg()).
+		WithArgs("secret-1", "user-123", callerWrapped, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	suite.secretMock.ExpectExec("INSERT INTO encrypted_secret_keys").
-		WithArgs("secret-1", "other-user", "other-wrapped", sqlmock.AnyArg()).
+		WithArgs("secret-1", "other-user", otherWrapped, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	suite.secretMock.ExpectCommit()
 
@@ -2792,8 +2846,8 @@ func TestEncryptionHandler_SubmitGroupRotation_Success(t *testing.T) {
 		EncryptedPayload: "new-payload",
 		EncryptionIV:     "new-iv",
 		WrappedKeys: []models.WrappedKeyEntry{
-			{UserID: "user-123", WrappedDEK: "caller-wrapped"},
-			{UserID: "other-user", WrappedDEK: "other-wrapped"},
+			{UserID: "user-123", WrappedDEK: callerWrapped},
+			{UserID: "other-user", WrappedDEK: otherWrapped},
 		},
 	})
 
@@ -2824,7 +2878,7 @@ func TestEncryptionHandler_SubmitGroupRotation_CallerNotInWrappedKeys(t *testing
 		EncryptionIV:     "new-iv",
 		WrappedKeys: []models.WrappedKeyEntry{
 			// Caller (user-123) not included — should be rejected
-			{UserID: "other-user", WrappedDEK: "other-wrapped"},
+			{UserID: "other-user", WrappedDEK: generateTestWrappedDEK()},
 		},
 	})
 
@@ -2861,7 +2915,7 @@ func TestEncryptionHandler_SubmitGroupRotation_NotPending(t *testing.T) {
 		EncryptedPayload: "new-payload",
 		EncryptionIV:     "new-iv",
 		WrappedKeys: []models.WrappedKeyEntry{
-			{UserID: "user-123", WrappedDEK: "caller-wrapped"},
+			{UserID: "user-123", WrappedDEK: generateTestWrappedDEK()},
 		},
 	})
 
@@ -2899,7 +2953,7 @@ func TestEncryptionHandler_SubmitGroupRotation_DropsSurvivor(t *testing.T) {
 		EncryptionIV:     "new-iv",
 		WrappedKeys: []models.WrappedKeyEntry{
 			// Only the caller — other-user (a survivor) is dropped.
-			{UserID: "user-123", WrappedDEK: "caller-wrapped"},
+			{UserID: "user-123", WrappedDEK: generateTestWrappedDEK()},
 		},
 	})
 
@@ -2940,9 +2994,9 @@ func TestEncryptionHandler_SubmitGroupRotation_ForgedRecipient(t *testing.T) {
 		EncryptedPayload: "new-payload",
 		EncryptionIV:     "new-iv",
 		WrappedKeys: []models.WrappedKeyEntry{
-			{UserID: "user-123", WrappedDEK: "caller-wrapped"},
+			{UserID: "user-123", WrappedDEK: generateTestWrappedDEK()},
 			// removed-user is not a current recipient.
-			{UserID: "removed-user", WrappedDEK: "forged-wrapped"},
+			{UserID: "removed-user", WrappedDEK: generateTestWrappedDEK()},
 		},
 	})
 
@@ -2974,5 +3028,269 @@ func TestEncryptionHandler_SubmitGroupRotation_MissingAuth(t *testing.T) {
 
 	if recorder.Code != http.StatusUnauthorized {
 		t.Errorf("expected status %d, got %d", http.StatusUnauthorized, recorder.Code)
+	}
+}
+
+// =============================================================================
+// Wrapped DEK Validation Tests
+// =============================================================================
+
+func TestEncryptionHandler_SubmitRekeys_WrongLengthWrappedKey(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	// Generate a wrapped key that's not exactly 256 bytes after base64 decoding
+	wrongLengthKey := base64.StdEncoding.EncodeToString(make([]byte, 200)) // 200 bytes, not 256
+
+	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
+		Rekeys: []models.RekeyEntry{
+			{
+				SecretID:     "secret-1",
+				TargetUserID: "user-456",
+				WrappedDEK:   wrongLengthKey,
+			},
+		},
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/rekey", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.SubmitRekeys(recorder, req)
+
+	// Should reject with 400 invalid_wrapped_key
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d: %s", http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	}
+
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "invalid_wrapped_key" {
+		t.Errorf("expected invalid_wrapped_key error, got %v", body["error"])
+	}
+}
+
+func TestEncryptionHandler_UploadKeys_LargeWrappedPrivateKey(t *testing.T) {
+	// WrappedPrivateKey is an AES-GCM wrapped PKCS8 private key (not RSA-2048 wrapped DEK).
+	// It can be arbitrary size and should not be validated to 256 bytes.
+	suite := setupEncryptionTestSuite(t)
+	validPublicKey := generateTestRSA2048PublicKey(t)
+
+	// Simulate a large PKCS8 backup (~1.2 KB)
+	largeWrappedKey := base64.StdEncoding.EncodeToString(make([]byte, 1200))
+
+	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
+		WithArgs(
+			"user-123",
+			validPublicKey,
+			largeWrappedKey,
+			"test-salt",
+			"test-iv",
+			sqlmock.AnyArg(), // created_at
+			sqlmock.AnyArg(), // rotated_at
+		).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
+		PublicKey:         validPublicKey,
+		WrappedPrivateKey: largeWrappedKey,
+		KeySalt:           "test-salt",
+		KeyIV:             "test-iv",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/keys", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.UploadKeys(recorder, req)
+
+	if recorder.Code != http.StatusCreated {
+		t.Errorf("expected status %d, got %d: %s", http.StatusCreated, recorder.Code, recorder.Body.String())
+	}
+	body := parseResponseBody(t, recorder)
+	if stored, ok := body["stored"].(bool); !ok || !stored {
+		t.Errorf("expected stored=true, got %v", body["stored"])
+	}
+}
+
+func TestEncryptionHandler_SubmitGroupRotation_InvalidWrappedKeyLength(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	// Create wrapped keys with wrong lengths
+	validWrappedKey := base64.StdEncoding.EncodeToString(make([]byte, 256))
+	invalidWrappedKey := base64.StdEncoding.EncodeToString(make([]byte, 200))
+
+	requestBody, _ := json.Marshal(models.SubmitGroupRotationRequest{
+		SecretID:         "secret-1",
+		EncryptedPayload: "new-payload",
+		EncryptionIV:     "new-iv",
+		WrappedKeys: []models.WrappedKeyEntry{
+			{UserID: "user-123", WrappedDEK: validWrappedKey},
+			{UserID: "user-456", WrappedDEK: invalidWrappedKey},
+		},
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/group-rekey", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.SubmitGroupRotation(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d: %s", http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	}
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "invalid_wrapped_key" {
+		t.Errorf("expected invalid_wrapped_key error, got %v", body["error"])
+	}
+}
+
+// =============================================================================
+// ReportUndecryptable Tests
+// =============================================================================
+
+func TestEncryptionHandler_ReportUndecryptable_Success(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	// FlagRekeyForCaller first checks existence via SELECT
+	suite.secretMock.ExpectQuery("SELECT 1 FROM encrypted_secret_keys").
+		WithArgs("secret-1", "user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+
+	// Then updates the row
+	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
+		WithArgs("secret-1", "user-123").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	requestBody, _ := json.Marshal(map[string]string{
+		"secret_id": "secret-1",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/report-undecryptable", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.ReportUndecryptable(recorder, req)
+
+	if recorder.Code != http.StatusOK {
+		t.Errorf("expected status %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+	body := parseResponseBody(t, recorder)
+	if body["flagged"] != true {
+		t.Errorf("expected flagged=true, got %v", body["flagged"])
+	}
+}
+
+func TestEncryptionHandler_ReportUndecryptable_NotFound(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	// FlagRekeyForCaller checks existence first, returns no rows
+	suite.secretMock.ExpectQuery("SELECT 1 FROM encrypted_secret_keys").
+		WithArgs("secret-1", "user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	requestBody, _ := json.Marshal(map[string]string{
+		"secret_id": "secret-1",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/report-undecryptable", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.ReportUndecryptable(recorder, req)
+
+	if recorder.Code != http.StatusNotFound {
+		t.Errorf("expected status %d, got %d: %s", http.StatusNotFound, recorder.Code, recorder.Body.String())
+	}
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "not_found" {
+		t.Errorf("expected not_found error, got %v", body["error"])
+	}
+}
+
+func TestEncryptionHandler_ReportUndecryptable_MissingSecretID(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	requestBody, _ := json.Marshal(map[string]string{})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/report-undecryptable", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.ReportUndecryptable(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d: %s", http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	}
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "validation_error" {
+		t.Errorf("expected validation_error, got %v", body["error"])
+	}
+}
+
+func TestEncryptionHandler_ReportUndecryptable_AppearsPendingRekeys(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	// FlagRekeyForCaller first checks existence via SELECT
+	suite.secretMock.ExpectQuery("SELECT 1 FROM encrypted_secret_keys").
+		WithArgs("secret-1", "user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+
+	// User reports undecryptable, sets rekey_needed = TRUE on their row
+	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
+		WithArgs("secret-1", "user-123").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	requestBody, _ := json.Marshal(map[string]string{
+		"secret_id": "secret-1",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/report-undecryptable", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.ReportUndecryptable(recorder, req)
+
+	if recorder.Code != http.StatusOK {
+		t.Errorf("expected status %d, got %d", http.StatusOK, recorder.Code)
+	}
+
+	// Now another recipient (user-456) should see this secret in their pending rekeys
+	columns := []string{"secret_id", "target_user_id", "target_public_key", "caller_wrapped_dek", "group_id", "group_name", "connection_id"}
+	suite.secretMock.ExpectQuery("SELECT DISTINCT esk_need.secret_id").
+		WithArgs("user-456").
+		WillReturnRows(
+			sqlmock.NewRows(columns).
+				AddRow("secret-1", "user-123", "target-pub-key", "caller-dek", "group-1", "Test Group", nil),
+		)
+
+	otherUserClaims := &middleware.Claims{
+		UserID:           "user-456",
+		Username:         "other-user",
+		Email:            "other@example.com",
+		VerificationTier: models.TierPostcard,
+		IsSuperuser:      false,
+		TokenType:        middleware.TokenTypeFull,
+	}
+	req2 := authenticatedRequest(http.MethodGet, "/api/v1/encryption/pending-rekeys", nil, otherUserClaims)
+	recorder2 := httptest.NewRecorder()
+
+	suite.handler.GetPendingRekeys(recorder2, req2)
+
+	if recorder2.Code != http.StatusOK {
+		t.Errorf("expected status %d, got %d", http.StatusOK, recorder2.Code)
+	}
+
+	body := parseResponseBody(t, recorder2)
+	pendingRekeys, ok := body["pending_rekeys"].([]interface{})
+	if !ok {
+		t.Fatalf("expected pending_rekeys to be an array, got %T", body["pending_rekeys"])
+	}
+	if len(pendingRekeys) != 1 {
+		t.Errorf("expected 1 pending rekey, got %d", len(pendingRekeys))
+	}
+
+	// Verify the flagged entry is for the reported secret
+	firstEntry := pendingRekeys[0].(map[string]interface{})
+	if firstEntry["secret_id"] != "secret-1" {
+		t.Errorf("expected secret_id 'secret-1', got %v", firstEntry["secret_id"])
+	}
+	if firstEntry["target_user_id"] != "user-123" {
+		t.Errorf("expected target_user_id 'user-123', got %v", firstEntry["target_user_id"])
+	}
+
+	if err := suite.secretMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet mock expectations: %v", err)
 	}
 }
