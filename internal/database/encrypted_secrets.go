@@ -321,26 +321,38 @@ func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Con
 		return fmt.Errorf("check user encryption keys: %w", err)
 	}
 
-	// Build a single INSERT...SELECT that covers all tiers the user meets by applying GroupTierMembershipPredicate
-	query := `
+	// Build WHERE clause dynamically using GroupTierMembershipPredicate for each tier
+	tiers := []models.AccessTier{
+		models.AccessTierMember,
+		models.AccessTierResident,
+		models.AccessTierTrusted,
+		models.AccessTierAdminOnly,
+	}
+
+	var conditions []string
+	for _, tier := range tiers {
+		pred, predErr := GroupTierMembershipPredicate(tier)
+		if predErr != nil {
+			return fmt.Errorf("get predicate for tier %s: %w", tier, predErr)
+		}
+		conditions = append(conditions, fmt.Sprintf("(sg.access_tier = '%s' AND %s)", tier, pred))
+	}
+
+	whereClause := strings.Join(conditions, " OR ")
+
+	query := fmt.Sprintf(`
 		INSERT IGNORE INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at)
 		SELECT es.id, ?, '', TRUE, NOW()
 		FROM encrypted_secrets es
 		INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
 		INNER JOIN group_members gm ON gm.group_id = sg.owner_group_id AND gm.user_id = ?
-		INNER JOIN users u ON u.id = gm.user_id
-		WHERE sg.owner_group_id = ?
-		  AND (
-		    (sg.access_tier = 'member' AND gm.user_id IS NOT NULL)
-		    OR (sg.access_tier = 'resident' AND u.postcard_verified = TRUE)
-		    OR (sg.access_tier = 'trusted' AND (gm.trust_level = 'trusted' OR gm.is_admin = TRUE))
-		    OR (sg.access_tier = 'admin_only' AND gm.is_admin = TRUE)
-		  )
-	`
+		LEFT JOIN users u ON u.id = gm.user_id
+		WHERE sg.owner_group_id = ? AND (%s)
+	`, whereClause)
 
-	_, err := tx.ExecContext(ctx, query, userID, userID, groupID)
-	if err != nil {
-		return fmt.Errorf("insert membership placeholders: %w", err)
+	_, execErr := tx.ExecContext(ctx, query, userID, userID, groupID)
+	if execErr != nil {
+		return fmt.Errorf("insert membership placeholders: %w", execErr)
 	}
 
 	return nil
