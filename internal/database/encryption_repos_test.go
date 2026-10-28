@@ -2567,3 +2567,197 @@ func TestEncryptionKeyRepository_GetPublicKeysForRegion_SkipsInvalidKeys(t *test
 		t.Errorf("Expected valid user's key, got user %s", keys[0].UserID)
 	}
 }
+
+func TestRevokeGroupSecretKeysForUser_ConnectionChat(t *testing.T) {
+	db := testDB(t)
+	secretRepo := NewEncryptedSecretRepository(db)
+	ctx := context.Background()
+
+	user1 := encCreateUser(t, db, "conn_revoke_u1")
+	user2 := encCreateUser(t, db, "conn_revoke_u2")
+	user3 := encCreateUser(t, db, "conn_revoke_u3")
+
+	connID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, "INSERT INTO connections (id, name) VALUES (?, ?)", connID, "test_connection"); err != nil {
+		t.Fatalf("Failed to insert connection: %v", err)
+	}
+
+	groupAID := uuid.New().String()
+	groupBID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, `INSERT INTO `+"`groups`"+` (id, name, status) VALUES (?, ?, 'active')`, groupAID, "conn_revoke_group_a"); err != nil {
+		t.Fatalf("Failed to insert group A: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO `+"`groups`"+` (id, name, status) VALUES (?, ?, 'active')`, groupBID, "conn_revoke_group_b"); err != nil {
+		t.Fatalf("Failed to insert group B: %v", err)
+	}
+
+	connMemberAID := uuid.New().String()
+	connMemberBID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id) VALUES (?, ?, ?)", connMemberAID, connID, groupAID); err != nil {
+		t.Fatalf("Failed to insert connection member A: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id) VALUES (?, ?, ?)", connMemberBID, connID, groupBID); err != nil {
+		t.Fatalf("Failed to insert connection member B: %v", err)
+	}
+
+	// user1 is admin of group A (and will be removed)
+	gmUser1AID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, TRUE)", gmUser1AID, groupAID, user1.ID); err != nil {
+		t.Fatalf("Failed to insert group member user1: %v", err)
+	}
+	// user2 is admin of group B (survivor in connection)
+	gmUser2BID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, TRUE)", gmUser2BID, groupBID, user2.ID); err != nil {
+		t.Fatalf("Failed to insert group member user2: %v", err)
+	}
+	// user3 is member of group B (survivor in connection)
+	gmUser3BID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, FALSE)", gmUser3BID, groupBID, user3.ID); err != nil {
+		t.Fatalf("Failed to insert group member user3: %v", err)
+	}
+
+	// Create connection chat signal group
+	sigGroupID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, `INSERT INTO signal_groups (id, connection_id, group_name, created_by, created_at, is_active)
+		VALUES (?, ?, 'test_conn_chat', ?, NOW(), TRUE)`, sigGroupID, connID, user1.ID); err != nil {
+		t.Fatalf("Failed to insert signal group: %v", err)
+	}
+
+	defer func() {
+		if _, err := db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", sigGroupID); err != nil {
+			t.Logf("Failed to cleanup signal group: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, "DELETE FROM group_members WHERE group_id IN (?, ?)", groupAID, groupBID); err != nil {
+			t.Logf("Failed to cleanup group members: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, "DELETE FROM `groups` WHERE id IN (?, ?)", groupAID, groupBID); err != nil {
+			t.Logf("Failed to cleanup groups: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, "DELETE FROM connection_members WHERE id IN (?, ?)", connMemberAID, connMemberBID); err != nil {
+			t.Logf("Failed to cleanup connection members: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, "DELETE FROM connections WHERE id = ?", connID); err != nil {
+			t.Logf("Failed to cleanup connection: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?, ?)", user1.ID, user2.ID, user3.ID); err != nil {
+			t.Logf("Failed to cleanup users: %v", err)
+		}
+	}()
+
+	// Create secret for connection chat with all three users having keys
+	secret := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(sigGroupID),
+		EncryptedPayload: "conn_revoke_payload",
+		EncryptionIV:     "conn_revoke_iv_123456",
+		UpdatedBy:        user1.ID,
+	}
+	wrappedKeys := []models.WrappedKeyEntry{
+		{UserID: user1.ID, WrappedDEK: "dek_u1"},
+		{UserID: user2.ID, WrappedDEK: "dek_u2"},
+		{UserID: user3.ID, WrappedDEK: "dek_u3"},
+	}
+	if err := secretRepo.Create(ctx, secret, wrappedKeys); err != nil {
+		t.Fatalf("Failed to create secret: %v", err)
+	}
+
+	// Test case 1: Remove user1 from group A → user1's key should be deleted
+	err := db.Transaction(ctx, func(tx *sql.Tx) error {
+		return secretRepo.RevokeGroupSecretKeysForUser(ctx, tx, groupAID, user1.ID)
+	})
+	if err != nil {
+		t.Fatalf("RevokeGroupSecretKeysForUser failed: %v", err)
+	}
+
+	// Verify user1's key is deleted (no longer entitled through any other group)
+	_, err = secretRepo.GetWrappedDEK(ctx, secret.ID, user1.ID)
+	if err == nil {
+		t.Error("user1 (removed from group A) key should be deleted")
+	}
+
+	// Verify user2's key is still present (entitled through group B as admin)
+	dek2, err := secretRepo.GetWrappedDEK(ctx, secret.ID, user2.ID)
+	if err != nil {
+		t.Fatalf("Failed to get user2 DEK: %v", err)
+	}
+	if dek2 != "dek_u2" {
+		t.Errorf("user2 (survivor) key should be unchanged, got '%s'", dek2)
+	}
+
+	// Verify user3's key is still present (member of group B)
+	dek3, err := secretRepo.GetWrappedDEK(ctx, secret.ID, user3.ID)
+	if err != nil {
+		t.Fatalf("Failed to get user3 DEK: %v", err)
+	}
+	if dek3 != "dek_u3" {
+		t.Errorf("user3 (survivor) key should be unchanged, got '%s'", dek3)
+	}
+
+	// Verify survivors are flagged for rotation
+	for _, uid := range []string{user2.ID, user3.ID} {
+		var groupRotationPending bool
+		if err := db.QueryRowContext(ctx, `
+			SELECT group_rotation_pending FROM encrypted_secret_keys
+			WHERE secret_id = ? AND user_id = ?
+		`, secret.ID, uid).Scan(&groupRotationPending); err != nil {
+			t.Fatalf("Failed to query group_rotation_pending for %s: %v", uid, err)
+		}
+		if !groupRotationPending {
+			t.Errorf("user %s (survivor) should have group_rotation_pending=true", uid)
+		}
+	}
+
+	// Test case 2: User1 also admin of group B → should keep key
+	// Add user1 as admin to group B
+	if _, err := db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, TRUE)", uuid.New().String(), groupBID, user1.ID); err != nil {
+		t.Fatalf("Failed to add user1 as admin of group B: %v", err)
+	}
+
+	// Create new secret for another connection chat
+	secret2 := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(sigGroupID),
+		EncryptedPayload: "conn_revoke_payload_2",
+		EncryptionIV:     "conn_revoke_iv_123457",
+		UpdatedBy:        user1.ID,
+	}
+	wrappedKeys2 := []models.WrappedKeyEntry{
+		{UserID: user1.ID, WrappedDEK: "dek_u1_v2"},
+		{UserID: user2.ID, WrappedDEK: "dek_u2_v2"},
+		{UserID: user3.ID, WrappedDEK: "dek_u3_v2"},
+	}
+	if err := secretRepo.Create(ctx, secret2, wrappedKeys2); err != nil {
+		t.Fatalf("Failed to create second secret: %v", err)
+	}
+
+	// Remove user1 from group A again
+	err = db.Transaction(ctx, func(tx *sql.Tx) error {
+		return secretRepo.RevokeGroupSecretKeysForUser(ctx, tx, groupAID, user1.ID)
+	})
+	if err != nil {
+		t.Fatalf("RevokeGroupSecretKeysForUser failed on second call: %v", err)
+	}
+
+	// Verify user1's key is NOT deleted (still entitled through group B as admin)
+	dek1_v2, err := secretRepo.GetWrappedDEK(ctx, secret2.ID, user1.ID)
+	if err != nil {
+		t.Fatalf("user1 (still admin of group B) key should be present: %v", err)
+	}
+	if dek1_v2 != "dek_u1_v2" {
+		t.Errorf("user1 (survivor) key should be unchanged, got '%s'", dek1_v2)
+	}
+
+	// Verify no survivors are flagged in case 2 (no keys were deleted for user1)
+	for _, uid := range []string{user2.ID, user3.ID} {
+		var groupRotationPending bool
+		if err := db.QueryRowContext(ctx, `
+			SELECT group_rotation_pending FROM encrypted_secret_keys
+			WHERE secret_id = ? AND user_id = ?
+		`, secret2.ID, uid).Scan(&groupRotationPending); err != nil {
+			t.Fatalf("Failed to query group_rotation_pending for case 2, user %s: %v", uid, err)
+		}
+		if groupRotationPending {
+			t.Errorf("case 2: user %s should NOT have group_rotation_pending=true (no keys deleted)", uid)
+		}
+	}
+}
