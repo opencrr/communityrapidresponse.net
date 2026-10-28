@@ -110,3 +110,12 @@ export async function getPendingGroupRotations() {
 export async function submitGroupRotation(data) {
     return post('/encryption/group-rekey', data);
 }
+
+/**
+ * Report an undecryptable key to trigger re-wrapping by peers
+ * POST /api/v1/encryption/report-undecryptable
+ * @param {string} secretId - the secret_id that failed to decrypt
+ */
+export async function reportUndecryptable(secretId) {
+    return post('/encryption/report-undecryptable', { secret_id: secretId });
+}

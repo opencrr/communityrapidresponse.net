@@ -6,11 +6,13 @@
 import { getGroup, listGroupMembers, listSignalGroups, getSignalGroupSecret, listMeshtasticChannels, listResources, listInviteLinks, leaveGroup, joinViaLink, createSignalGroup } from '../api/groups.js';
 import { isAuthenticated, getUser, isSuperuser } from '../utils/store.js';
 import { getPrivateKey, decryptSecret, encryptForMembers } from '../crypto/index.js';
-import { getOwnerGroupPublicKeys } from '../api/encryption.js';
+import { getOwnerGroupPublicKeys, reportUndecryptable } from '../api/encryption.js';
 import { navigate } from '../app.js';
 import { escapeHtml, safeUrl } from '../utils/html.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
+
+const reportedSecretsThisSession = new Set();
 
 /**
  * Render the group detail page
@@ -264,12 +266,22 @@ async function loadSignalGroups(groupId, isAdmin) {
             let link = null;
             // For restricted-tier chats, fetch and decrypt the secret
             if (sg.access_tier !== 'open' && privateKey) {
+                let secretResp = null;
                 try {
-                    const secretResp = await getSignalGroupSecret(groupId, sg.id);
+                    secretResp = await getSignalGroupSecret(groupId, sg.id);
                     if (secretResp.encrypted_payload && secretResp.wrapped_dek) {
                         link = await decryptSecret(secretResp.encrypted_payload, secretResp.encryption_iv, secretResp.wrapped_dek, privateKey);
                     }
-                } catch (e) { /* decryption failed or user not entitled */ }
+                } catch (e) {
+                    // Report undecryptable key once per secret per session
+                    if (secretResp && secretResp.id && !reportedSecretsThisSession.has(secretResp.id)) {
+                        reportedSecretsThisSession.add(secretResp.id);
+                        try {
+                            await reportUndecryptable(secretResp.id);
+                            toast.info('Your access is being restored. Please check back in a moment.');
+                        } catch { /* reporting failed, but don't block rendering */ }
+                    }
+                }
             }
             return { ...sg, _decryptedLink: link };
         }));

@@ -17,12 +17,14 @@ import {
     leaveConnection,
 } from '../api/connections.js';
 import { listResources, listMyGroups } from '../api/groups.js';
-import { getConnectionPublicKeys } from '../api/encryption.js';
+import { getConnectionPublicKeys, reportUndecryptable } from '../api/encryption.js';
 import { getPrivateKey, decryptSecret, encryptForMembers } from '../crypto/index.js';
 import { navigate } from '../app.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
 import { escapeHtml, safeUrl } from '../utils/html.js';
+
+const reportedSecretsThisSession = new Set();
 
 /**
  * Render the connection detail page
@@ -160,12 +162,22 @@ async function loadSignalChats(connectionId) {
         const decryptedGroups = await Promise.all(signalGroups.map(async (sg) => {
             let link = null;
             if (sg.access_tier !== 'open' && privateKey) {
+                let secretResp = null;
                 try {
-                    const secretResp = await getConnectionChatSecret(connectionId, sg.id);
+                    secretResp = await getConnectionChatSecret(connectionId, sg.id);
                     if (secretResp.encrypted_payload && secretResp.wrapped_dek) {
                         link = await decryptSecret(secretResp.encrypted_payload, secretResp.encryption_iv, secretResp.wrapped_dek, privateKey);
                     }
-                } catch (e) { /* decryption failed or user not entitled */ }
+                } catch (e) {
+                    // Report undecryptable key once per secret per session
+                    if (secretResp && secretResp.id && !reportedSecretsThisSession.has(secretResp.id)) {
+                        reportedSecretsThisSession.add(secretResp.id);
+                        try {
+                            await reportUndecryptable(secretResp.id);
+                            toast.info('Your access is being restored. Please check back in a moment.');
+                        } catch { /* reporting failed, but don't block rendering */ }
+                    }
+                }
             }
             return { ...sg, _decryptedLink: link };
         }));
