@@ -1164,3 +1164,141 @@ func TestRegionRepository_GetByIDWithDetails_ExcludesAncestors(t *testing.T) {
 		localityRegion.ID, cityRegion.ID, countyRegion.ID, stateRegion.ID)
 	_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
 }
+
+func TestUserRepository_IsUserBlockedAnywhere(t *testing.T) {
+	db := testDB(t)
+	userRepo := NewUserRepository(db)
+	regionRepo := NewRegionRepository(db)
+	ctx := context.Background()
+
+	// Clean up any leftover data
+	_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE email LIKE 'blocktest%@example.com'")
+
+	t.Run("returns false for unblocked user", func(t *testing.T) {
+		user := &models.User{
+			Username:     "blocktest_unblocked",
+			Email:        "blocktest_unblocked@example.com",
+			PasswordHash: "hash",
+		}
+		if err := userRepo.Create(ctx, user); err != nil {
+			t.Fatalf("Failed to create user: %v", err)
+		}
+
+		blocked, err := userRepo.IsUserBlockedAnywhere(ctx, user.ID)
+		if err != nil {
+			t.Fatalf("Failed to check if blocked: %v", err)
+		}
+		if blocked {
+			t.Error("Expected unblocked user to return false")
+		}
+
+		// Cleanup
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
+	})
+
+	t.Run("returns true for globally blocked user", func(t *testing.T) {
+		user := &models.User{
+			Username:     "blocktest_global",
+			Email:        "blocktest_global@example.com",
+			PasswordHash: "hash",
+		}
+		if err := userRepo.Create(ctx, user); err != nil {
+			t.Fatalf("Failed to create user: %v", err)
+		}
+
+		// Set global block
+		_, err := db.ExecContext(ctx, "UPDATE users SET is_blocked = TRUE WHERE id = ?", user.ID)
+		if err != nil {
+			t.Fatalf("Failed to set global block: %v", err)
+		}
+
+		blocked, err := userRepo.IsUserBlockedAnywhere(ctx, user.ID)
+		if err != nil {
+			t.Fatalf("Failed to check if blocked: %v", err)
+		}
+		if !blocked {
+			t.Error("Expected globally blocked user to return true")
+		}
+
+		// Cleanup
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
+	})
+
+	t.Run("returns true for region-blocked user", func(t *testing.T) {
+		user := &models.User{
+			Username:     "blocktest_region",
+			Email:        "blocktest_region@example.com",
+			PasswordHash: "hash",
+		}
+		if err := userRepo.Create(ctx, user); err != nil {
+			t.Fatalf("Failed to create user: %v", err)
+		}
+
+		// Create a region for the block
+		region := &models.GeographicRegion{
+			Name:       "Block Test Region",
+			RegionType: models.RegionTypeCity,
+			CreatedBy:  strPtr(user.ID),
+		}
+		geoJSON := `{"type":"Polygon","coordinates":[[[-122.5,37.7],[-122.4,37.7],[-122.4,37.8],[-122.5,37.8],[-122.5,37.7]]]}`
+		if err := regionRepo.Create(ctx, region, geoJSON); err != nil {
+			t.Fatalf("Failed to create region: %v", err)
+		}
+
+		// Add user to blocked_users table
+		_, err := db.ExecContext(ctx, "INSERT INTO blocked_users (user_id, region_id) VALUES (?, ?)", user.ID, region.ID)
+		if err != nil {
+			t.Fatalf("Failed to insert blocked_users row: %v", err)
+		}
+
+		blocked, err := userRepo.IsUserBlockedAnywhere(ctx, user.ID)
+		if err != nil {
+			t.Fatalf("Failed to check if blocked: %v", err)
+		}
+		if !blocked {
+			t.Error("Expected region-blocked user to return true")
+		}
+
+		// Cleanup
+		_, _ = db.ExecContext(ctx, "DELETE FROM blocked_users WHERE user_id = ?", user.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
+	})
+
+	t.Run("returns true for school-blocked user", func(t *testing.T) {
+		user := &models.User{
+			Username:     "blocktest_school",
+			Email:        "blocktest_school@example.com",
+			PasswordHash: "hash",
+		}
+		if err := userRepo.Create(ctx, user); err != nil {
+			t.Fatalf("Failed to create user: %v", err)
+		}
+
+		// Create a school for the block
+		schoolID := "test-school-" + user.ID
+		_, err := db.ExecContext(ctx, "INSERT INTO schools (id, nces_code, name, state_id) VALUES (?, ?, ?, ?)", schoolID, "123456", "Test School", "CA")
+		if err != nil {
+			t.Fatalf("Failed to insert school: %v", err)
+		}
+
+		// Add user to school_blocked_users table
+		_, err = db.ExecContext(ctx, "INSERT INTO school_blocked_users (user_id, school_id) VALUES (?, ?)", user.ID, schoolID)
+		if err != nil {
+			t.Fatalf("Failed to insert school_blocked_users row: %v", err)
+		}
+
+		blocked, err := userRepo.IsUserBlockedAnywhere(ctx, user.ID)
+		if err != nil {
+			t.Fatalf("Failed to check if blocked: %v", err)
+		}
+		if !blocked {
+			t.Error("Expected school-blocked user to return true")
+		}
+
+		// Cleanup
+		_, _ = db.ExecContext(ctx, "DELETE FROM school_blocked_users WHERE user_id = ?", user.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM schools WHERE id = ?", schoolID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
+	})
+}
