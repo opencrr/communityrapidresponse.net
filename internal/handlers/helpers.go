@@ -69,20 +69,32 @@ func isValidHTTPURL(rawURL string) bool {
 	if hasWhitespaceOrControl(rawURL) {
 		return false
 	}
+	if hasUnsafeChars(rawURL) {
+		return false
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return false
 	}
-	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	if u.String() != rawURL {
+		return false
+	}
+	return true
 }
 
 // isValidSignalInviteLink reports whether rawURL is a valid Signal invite link.
-// Must be https with host signal.group or signal.me.
+// Must be https with host signal.group or signal.me, path "/" or empty, and a fragment.
 func isValidSignalInviteLink(rawURL string) bool {
 	if rawURL == "" || len(rawURL) > 2048 {
 		return false
 	}
 	if hasWhitespaceOrControl(rawURL) {
+		return false
+	}
+	if hasUnsafeChars(rawURL) {
 		return false
 	}
 	u, err := url.Parse(rawURL)
@@ -93,13 +105,40 @@ func isValidSignalInviteLink(rawURL string) bool {
 		return false
 	}
 	host := strings.ToLower(u.Host)
-	return host == "signal.group" || host == "signal.me"
+	if host != "signal.group" && host != "signal.me" {
+		return false
+	}
+	if u.User != nil {
+		return false
+	}
+	path := u.Path
+	if path != "" && path != "/" {
+		return false
+	}
+	if u.RawFragment == "" {
+		return false
+	}
+	if u.String() != rawURL {
+		return false
+	}
+	return true
 }
 
 // hasWhitespaceOrControl checks if string contains any whitespace or control characters.
 func hasWhitespaceOrControl(s string) bool {
 	for _, r := range s {
 		if r <= 0x20 || r == 0x7F {
+			return true
+		}
+	}
+	return false
+}
+
+// hasUnsafeChars checks if string contains quote, angle bracket, backtick, or backslash.
+func hasUnsafeChars(s string) bool {
+	for _, r := range s {
+		switch r {
+		case '"', '\'', '<', '>', '`', '\\':
 			return true
 		}
 	}
