@@ -1330,6 +1330,11 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if req.InviteLink != nil && !isValidSignalInviteLink(*req.InviteLink) {
+		writeError(w, http.StatusBadRequest, "invalid_invite_link", "invite_link must be a valid https URL with host signal.group or signal.me")
+		return
+	}
+
 	// Validate encrypted bundle requirements by tier
 	if accessTier != models.AccessTierOpen {
 		if req.EncryptedPayload == nil || *req.EncryptedPayload == "" {
@@ -1664,7 +1669,7 @@ func (h *GroupHandler) CreateResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !isValidHTTPURL(req.URL) {
-		writeError(w, http.StatusBadRequest, "validation_error", "URL must be a valid http or https URL")
+		writeError(w, http.StatusBadRequest, "invalid_url", "URL must be a valid http or https URL")
 		return
 	}
 
@@ -1824,7 +1829,7 @@ func (h *GroupHandler) UpdateResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.URL != nil && !isValidHTTPURL(*req.URL) {
-		writeError(w, http.StatusBadRequest, "validation_error", "URL must be a valid http or https URL")
+		writeError(w, http.StatusBadRequest, "invalid_url", "URL must be a valid http or https URL")
 		return
 	}
 

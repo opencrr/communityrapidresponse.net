@@ -63,11 +63,47 @@ func isUsernameChar(c rune) bool {
 // frontend, so non-http(s) schemes (notably javascript:) must be rejected at the
 // source to prevent stored XSS.
 func isValidHTTPURL(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if rawURL == "" || len(rawURL) > 2048 {
+		return false
+	}
+	if hasWhitespaceOrControl(rawURL) {
+		return false
+	}
+	u, err := url.Parse(rawURL)
 	if err != nil {
 		return false
 	}
 	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// isValidSignalInviteLink reports whether rawURL is a valid Signal invite link.
+// Must be https with host signal.group or signal.me.
+func isValidSignalInviteLink(rawURL string) bool {
+	if rawURL == "" || len(rawURL) > 2048 {
+		return false
+	}
+	if hasWhitespaceOrControl(rawURL) {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Host)
+	return host == "signal.group" || host == "signal.me"
+}
+
+// hasWhitespaceOrControl checks if string contains any whitespace or control characters.
+func hasWhitespaceOrControl(s string) bool {
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7F {
+			return true
+		}
+	}
+	return false
 }
 
 // formatFieldError converts a single field validation error into a readable message.
