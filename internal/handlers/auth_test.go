@@ -81,6 +81,12 @@ func getUserByEmail(t *testing.T, db *database.DB, email string) *models.User {
 	return user
 }
 
+func getUserIDByEmail(db *database.DB, email string) string {
+	var userID string
+	_ = db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&userID)
+	return userID
+}
+
 func TestAuthHandler_Register(t *testing.T) {
 	db := testDB(t)
 	userRepo := database.NewUserRepository(db)
@@ -111,15 +117,13 @@ func TestAuthHandler_Register(t *testing.T) {
 		var resp models.RegisterResponse
 		_ = json.NewDecoder(rec.Body).Decode(&resp)
 
-		if resp.UserID == "" {
-			t.Error("Expected user ID in response")
-		}
-		if resp.Username != "registertest" {
-			t.Errorf("Expected username 'registertest', got '%s'", resp.Username)
+		userID := getUserIDByEmail(db, "user@registertest.com")
+		if userID == "" {
+			t.Error("Expected user to be created in database")
 		}
 
 		// Cleanup
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", resp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 	})
 
 	t.Run("rejects missing fields", func(t *testing.T) {
@@ -300,7 +304,8 @@ func TestAuthHandler_Register_EmailSendFailure(t *testing.T) {
 		t.Error("not-sent message must be distinct from the success message")
 	}
 
-	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", resp.UserID)
+	userID := getUserIDByEmail(db, "user@sendfailtest.com")
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 }
 
 func TestAuthHandler_Login(t *testing.T) {
@@ -491,7 +496,8 @@ func TestAuthHandler_Login(t *testing.T) {
 	})
 
 	// Cleanup
-	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+	userID := getUserIDByEmail(db, "login@logintest.com")
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 }
 
 func TestAuthHandler_Login_MFAFlow(t *testing.T) {
@@ -549,9 +555,10 @@ func TestAuthHandler_Login_MFAFlow(t *testing.T) {
 
 	t.Run("returns mfa_action=verify for user with MFA enabled", func(t *testing.T) {
 		// Enable MFA for the user
+		registerUserID := getUserIDByEmail(db, "user@mfalogintest.com")
 		_, _ = db.ExecContext(context.Background(),
 			"UPDATE users SET mfa_enabled = TRUE, mfa_setup_required = FALSE, mfa_secret = 'encrypted_secret' WHERE id = ?",
-			registerResp.UserID)
+			registerUserID)
 
 		body := map[string]string{
 			"email":    "user@mfalogintest.com",
@@ -594,12 +601,13 @@ func TestAuthHandler_Login_MFAFlow(t *testing.T) {
 		_ = json.NewDecoder(setupRec.Body).Decode(&setupResp)
 
 		// Enable MFA and set some failed attempts
+		setupUserID := getUserIDByEmail(db, "reset@mfalogintest.com")
 		_, _ = db.ExecContext(context.Background(),
 			"UPDATE users SET mfa_enabled = TRUE, mfa_setup_required = FALSE, mfa_secret = 'encrypted_secret', failed_mfa_attempts = 3 WHERE id = ?",
-			setupResp.UserID)
+			setupUserID)
 
 		// Get initial failed attempts
-		initialUser, _ := userRepo.GetByID(context.Background(), setupResp.UserID)
+		initialUser, _ := userRepo.GetByID(context.Background(), setupUserID)
 		if initialUser.FailedMFAAttempts != 3 {
 			t.Fatalf("Expected initial FailedMFAAttempts=3, got %d", initialUser.FailedMFAAttempts)
 		}
@@ -620,17 +628,18 @@ func TestAuthHandler_Login_MFAFlow(t *testing.T) {
 		}
 
 		// Verify failed attempts were NOT reset
-		afterLoginUser, _ := userRepo.GetByID(context.Background(), setupResp.UserID)
+		afterLoginUser, _ := userRepo.GetByID(context.Background(), setupUserID)
 		if afterLoginUser.FailedMFAAttempts != 3 {
 			t.Errorf("Expected FailedMFAAttempts=3 after login, got %d (should not be reset)", afterLoginUser.FailedMFAAttempts)
 		}
 
 		// Cleanup
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", setupResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", setupUserID)
 	})
 
 	// Cleanup
-	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+	registerUserID := getUserIDByEmail(db, "user@mfalogintest.com")
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerUserID)
 }
 
 func TestAuthHandler_Logout(t *testing.T) {
@@ -681,8 +690,10 @@ func TestAuthHandler_Logout(t *testing.T) {
 		var registerResp models.RegisterResponse
 		_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
+		userID := getUserIDByEmail(db, "user@logouttest.com")
+
 		// Disable MFA requirement for this user
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", userID)
 
 		// Login to get token
 		loginBody := map[string]string{
@@ -700,7 +711,7 @@ func TestAuthHandler_Logout(t *testing.T) {
 
 		// Check token_invalidated_at is NULL before logout
 		var tokenInvalidatedBefore *time.Time
-		_ = db.QueryRowContext(context.Background(), "SELECT token_invalidated_at FROM users WHERE id = ?", registerResp.UserID).Scan(&tokenInvalidatedBefore)
+		_ = db.QueryRowContext(context.Background(), "SELECT token_invalidated_at FROM users WHERE id = ?", userID).Scan(&tokenInvalidatedBefore)
 		if tokenInvalidatedBefore != nil {
 			t.Error("Expected token_invalidated_at to be NULL before logout")
 		}
@@ -719,20 +730,20 @@ func TestAuthHandler_Logout(t *testing.T) {
 
 		// Check token_invalidated_at is set
 		var tokenInvalidatedAfter *time.Time
-		_ = db.QueryRowContext(context.Background(), "SELECT token_invalidated_at FROM users WHERE id = ?", registerResp.UserID).Scan(&tokenInvalidatedAfter)
+		_ = db.QueryRowContext(context.Background(), "SELECT token_invalidated_at FROM users WHERE id = ?", userID).Scan(&tokenInvalidatedAfter)
 		if tokenInvalidatedAfter == nil {
 			t.Error("Expected token_invalidated_at to be set after logout")
 		}
 
 		// Check audit log entry was written
 		var auditCount int
-		_ = db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM audit_log WHERE user_id = ? AND action = ?", registerResp.UserID, models.AuditActionUserLogout).Scan(&auditCount)
+		_ = db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM audit_log WHERE user_id = ? AND action = ?", userID, models.AuditActionUserLogout).Scan(&auditCount)
 		if auditCount == 0 {
 			t.Error("Expected audit log entry for user logout")
 		}
 
 		// Cleanup
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 	})
 }
 
@@ -757,8 +768,10 @@ func TestAuthHandler_GetCurrentUser(t *testing.T) {
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
+	userID := getUserIDByEmail(db, "current@currenttest.com")
+
 	// Disable MFA requirement for this user so login returns a full token
-	_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", registerResp.UserID)
+	_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", userID)
 
 	// Login to get token
 	loginBody := map[string]string{
@@ -809,7 +822,7 @@ func TestAuthHandler_GetCurrentUser(t *testing.T) {
 	})
 
 	// Cleanup
-	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 }
 
 func TestAuthHandler_ChangePassword(t *testing.T) {
@@ -838,8 +851,10 @@ func TestAuthHandler_ChangePassword(t *testing.T) {
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
+	userID := getUserIDByEmail(db, "user@changepasstest.com")
+
 	// Disable MFA so login returns full token
-	_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", registerResp.UserID)
+	_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", userID)
 
 	// Login
 	loginBody := map[string]string{"email": "user@changepasstest.com", "password": "oldpassword12345"}
@@ -959,7 +974,7 @@ func TestAuthHandler_ChangePassword(t *testing.T) {
 	})
 
 	// Cleanup
-	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 }
 
 func TestAuthHandler_ForgotPassword(t *testing.T) {
@@ -1018,8 +1033,9 @@ func TestAuthHandler_ForgotPassword(t *testing.T) {
 	})
 
 	// Cleanup
-	_, _ = db.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE user_id = ?", forgotRegisterResp.UserID)
-	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", forgotRegisterResp.UserID)
+	userID := getUserIDByEmail(db, "user@forgottest.com")
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE user_id = ?", userID)
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 }
 
 func TestAuthHandler_ResetPassword(t *testing.T) {
@@ -1048,13 +1064,15 @@ func TestAuthHandler_ResetPassword(t *testing.T) {
 	var resetRegisterResp models.RegisterResponse
 	_ = json.NewDecoder(registerRec.Body).Decode(&resetRegisterResp)
 
+	userID := getUserIDByEmail(db, "user@resetpasstest.com")
+
 	// Disable MFA
-	_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", resetRegisterResp.UserID)
+	_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", userID)
 
 	t.Run("resets password with valid token", func(t *testing.T) {
 		rawToken := "valid_reset_token_for_test_abc123"
 		tokenHash := fmt.Sprintf("%x", sha256Of(rawToken))
-		_, err := passwordResetRepo.Create(context.Background(), resetRegisterResp.UserID, tokenHash, timeInFuture(1))
+		_, err := passwordResetRepo.Create(context.Background(), userID, tokenHash, timeInFuture(1))
 		if err != nil {
 			t.Fatalf("Failed to create token: %v", err)
 		}
@@ -1109,7 +1127,7 @@ func TestAuthHandler_ResetPassword(t *testing.T) {
 	t.Run("rejects expired token", func(t *testing.T) {
 		rawToken := "expired_reset_token_for_test"
 		tokenHash := fmt.Sprintf("%x", sha256Of(rawToken))
-		_, err := passwordResetRepo.Create(context.Background(), resetRegisterResp.UserID, tokenHash, timeInPast(1))
+		_, err := passwordResetRepo.Create(context.Background(), userID, tokenHash, timeInPast(1))
 		if err != nil {
 			t.Fatalf("Failed to create token: %v", err)
 		}
@@ -1134,7 +1152,7 @@ func TestAuthHandler_ResetPassword(t *testing.T) {
 	t.Run("rejects too short password", func(t *testing.T) {
 		rawToken := "short_password_reset_token"
 		tokenHash := fmt.Sprintf("%x", sha256Of(rawToken))
-		_, err := passwordResetRepo.Create(context.Background(), resetRegisterResp.UserID, tokenHash, timeInFuture(1))
+		_, err := passwordResetRepo.Create(context.Background(), userID, tokenHash, timeInFuture(1))
 		if err != nil {
 			t.Fatalf("Failed to create token: %v", err)
 		}
@@ -1196,9 +1214,11 @@ func TestAuthHandler_ResetPassword(t *testing.T) {
 		var ghostResp models.RegisterResponse
 		_ = json.NewDecoder(regRec.Body).Decode(&ghostResp)
 
+		ghostUserID := getUserIDByEmail(db, "ghost@resetpasstest.com")
+
 		rawToken := "ghost_user_reset_token_test"
 		tokenHash := fmt.Sprintf("%x", sha256Of(rawToken))
-		_, err := passwordResetRepo.Create(context.Background(), ghostResp.UserID, tokenHash, timeInFuture(1))
+		_, err := passwordResetRepo.Create(context.Background(), ghostUserID, tokenHash, timeInFuture(1))
 		if err != nil {
 			t.Fatalf("Failed to create token: %v", err)
 		}
@@ -1208,7 +1228,7 @@ func TestAuthHandler_ResetPassword(t *testing.T) {
 		// race where the user is deleted between token lookup and password update,
 		// we disable FK checks, re-insert the orphaned token, then re-enable.
 		// Must use a single connection since FOREIGN_KEY_CHECKS is session-scoped.
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", ghostResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", ghostUserID)
 		conn, connErr := db.Conn(context.Background())
 		if connErr != nil {
 			t.Fatalf("Failed to get DB connection: %v", connErr)
@@ -1216,7 +1236,7 @@ func TestAuthHandler_ResetPassword(t *testing.T) {
 		_, _ = conn.ExecContext(context.Background(), "SET FOREIGN_KEY_CHECKS=0")
 		_, _ = conn.ExecContext(context.Background(),
 			"INSERT INTO password_reset_tokens (id, user_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, NOW(), ?)",
-			"ghost-token-id", ghostResp.UserID, tokenHash, timeInFuture(1))
+			"ghost-token-id", ghostUserID, tokenHash, timeInFuture(1))
 		_, _ = conn.ExecContext(context.Background(), "SET FOREIGN_KEY_CHECKS=1")
 		_ = conn.Close()
 
@@ -1245,7 +1265,7 @@ func TestAuthHandler_ResetPassword(t *testing.T) {
 		cleanConn, _ := db.Conn(context.Background())
 		if cleanConn != nil {
 			_, _ = cleanConn.ExecContext(context.Background(), "SET FOREIGN_KEY_CHECKS=0")
-			_, _ = cleanConn.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE user_id = ?", ghostResp.UserID)
+			_, _ = cleanConn.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE user_id = ?", ghostUserID)
 			_, _ = cleanConn.ExecContext(context.Background(), "SET FOREIGN_KEY_CHECKS=1")
 			_ = cleanConn.Close()
 		}
@@ -1254,7 +1274,7 @@ func TestAuthHandler_ResetPassword(t *testing.T) {
 	t.Run("race condition: concurrent requests with same token produce one 200 and one 400", func(t *testing.T) {
 		rawToken := "race_condition_reset_token"
 		tokenHash := fmt.Sprintf("%x", sha256Of(rawToken))
-		_, err := passwordResetRepo.Create(context.Background(), resetRegisterResp.UserID, tokenHash, timeInFuture(1))
+		_, err := passwordResetRepo.Create(context.Background(), userID, tokenHash, timeInFuture(1))
 		if err != nil {
 			t.Fatalf("Failed to create token: %v", err)
 		}
@@ -1313,8 +1333,8 @@ func TestAuthHandler_ResetPassword(t *testing.T) {
 	})
 
 	// Cleanup
-	_, _ = db.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE user_id = ?", resetRegisterResp.UserID)
-	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", resetRegisterResp.UserID)
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE user_id = ?", userID)
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 }
 
 func TestAuthHandler_ValidateResetToken(t *testing.T) {
@@ -1342,10 +1362,12 @@ func TestAuthHandler_ValidateResetToken(t *testing.T) {
 	var validateRegisterResp models.RegisterResponse
 	_ = json.NewDecoder(registerRec.Body).Decode(&validateRegisterResp)
 
+	userID := getUserIDByEmail(db, "user@validatetokentest.com")
+
 	t.Run("validates valid token", func(t *testing.T) {
 		rawToken := "valid_validate_token_test"
 		tokenHash := fmt.Sprintf("%x", sha256Of(rawToken))
-		_, err := passwordResetRepo.Create(context.Background(), validateRegisterResp.UserID, tokenHash, timeInFuture(1))
+		_, err := passwordResetRepo.Create(context.Background(), userID, tokenHash, timeInFuture(1))
 		if err != nil {
 			t.Fatalf("Failed to create token: %v", err)
 		}
@@ -1372,8 +1394,8 @@ func TestAuthHandler_ValidateResetToken(t *testing.T) {
 	})
 
 	// Cleanup
-	_, _ = db.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE user_id = ?", validateRegisterResp.UserID)
-	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", validateRegisterResp.UserID)
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE user_id = ?", userID)
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 }
 
 func TestAuthHandler_DeleteAccount(t *testing.T) {
@@ -1403,8 +1425,10 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		var registerResp models.RegisterResponse
 		_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
+		userID := getUserIDByEmail(db, "user@deletehardtest.com")
+
 		// Disable MFA so login returns full token
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", userID)
 
 		// Login
 		loginBody := map[string]string{"email": "user@deletehardtest.com", "password": "securepassword123"}
@@ -1432,7 +1456,7 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		}
 
 		// Verify user is gone (hard delete)
-		_, err := userRepo.GetByID(context.Background(), registerResp.UserID)
+		_, err := userRepo.GetByID(context.Background(), userID)
 		if err == nil {
 			t.Error("Expected user to be deleted")
 		}
@@ -1463,10 +1487,12 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		var registerResp models.RegisterResponse
 		_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
+		userID := getUserIDByEmail(db, "user@deletesofttest.com")
+
 		// Disable MFA and login BEFORE blocking (blocked users can't login)
 		_, _ = db.ExecContext(context.Background(),
 			"UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?",
-			registerResp.UserID)
+			userID)
 
 		// Login first to get a token
 		loginBody := map[string]string{"email": "user@deletesofttest.com", "password": "securepassword123"}
@@ -1482,7 +1508,7 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		// NOW block the user (after obtaining the token)
 		_, _ = db.ExecContext(context.Background(),
 			"UPDATE users SET is_blocked = TRUE, blocked_at = NOW(), block_reason = 'test' WHERE id = ?",
-			registerResp.UserID)
+			userID)
 
 		// Delete account using pre-obtained token
 		// (no status cache in handler unit tests, so middleware won't block the token)
@@ -1500,7 +1526,7 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		}
 
 		// Verify user row still exists (soft delete) but PII is scrubbed
-		user, err := userRepo.GetByID(context.Background(), registerResp.UserID)
+		user, err := userRepo.GetByID(context.Background(), userID)
 		if err != nil {
 			t.Fatalf("Expected soft-deleted user row to still exist: %v", err)
 		}
@@ -1525,7 +1551,8 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		}
 
 		// Cleanup
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+		softUserID := getUserIDByEmail(db, "user@deletesofttest.com")
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", softUserID)
 	})
 
 	t.Run("soft deletes user with blocked_users row", func(t *testing.T) {
@@ -1545,23 +1572,25 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		var registerResp models.RegisterResponse
 		_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
+		userID := getUserIDByEmail(db, "user@deleteblacklist.com")
+
 		// Disable MFA (is_blocked stays FALSE)
 		_, _ = db.ExecContext(context.Background(),
 			"UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?",
-			registerResp.UserID)
+			userID)
 
 		// Create a region and blocked_users entry
-		regionID := "test-region-blacklist-" + registerResp.UserID[:8]
+		regionID := "test-region-blacklist-" + userID[:8]
 		_, _ = db.ExecContext(context.Background(),
 			"INSERT INTO geographic_regions (id, name, region_type) VALUES (?, 'Test Region Blacklist', 'city') ON DUPLICATE KEY UPDATE name=name",
 			regionID)
 		_, _ = db.ExecContext(context.Background(),
 			"INSERT INTO blocked_users (id, user_id, region_id) VALUES (?, ?, ?)",
-			"bl-"+registerResp.UserID[:8], registerResp.UserID, regionID)
+			"bl-"+userID[:8], userID, regionID)
 		t.Cleanup(func() {
-			_, _ = db.ExecContext(context.Background(), "DELETE FROM blocked_users WHERE user_id = ?", registerResp.UserID)
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM blocked_users WHERE user_id = ?", userID)
 			_, _ = db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE id = ?", regionID)
-			_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 		})
 
 		// Login
@@ -1590,7 +1619,7 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		}
 
 		// Verify soft delete (user row still exists, PII scrubbed)
-		user, err := userRepo.GetByID(context.Background(), registerResp.UserID)
+		user, err := userRepo.GetByID(context.Background(), userID)
 		if err != nil {
 			t.Fatalf("Expected soft-deleted user row to still exist: %v", err)
 		}
@@ -1622,7 +1651,9 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		var registerResp models.RegisterResponse
 		_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", registerResp.UserID)
+		userID := getUserIDByEmail(db, "user@deletewrongpass.com")
+
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", userID)
 
 		// Login
 		loginBody := map[string]string{"email": "user@deletewrongpass.com", "password": "securepassword123"}
@@ -1650,7 +1681,7 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		}
 
 		// Cleanup
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 	})
 
 	t.Run("rejects missing password", func(t *testing.T) {
@@ -1670,7 +1701,9 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		var registerResp models.RegisterResponse
 		_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", registerResp.UserID)
+		userID := getUserIDByEmail(db, "user@deletenopass.com")
+
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", userID)
 
 		// Login
 		loginBody := map[string]string{"email": "user@deletenopass.com", "password": "securepassword123"}
@@ -1698,7 +1731,7 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		}
 
 		// Cleanup
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 	})
 
 	t.Run("rejects superuser self-deletion", func(t *testing.T) {
@@ -1718,8 +1751,10 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		var registerResp models.RegisterResponse
 		_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
+		userID := getUserIDByEmail(db, "user@deletesuperuser.com")
+
 		// Make superuser
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE, is_superuser = TRUE WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE, is_superuser = TRUE WHERE id = ?", userID)
 
 		// Login
 		loginBody := map[string]string{"email": "user@deletesuperuser.com", "password": "securepassword123"}
@@ -1747,7 +1782,7 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		}
 
 		// Cleanup
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 	})
 
 	t.Run("soft-deleted user cannot login", func(t *testing.T) {
@@ -1767,10 +1802,12 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		var registerResp models.RegisterResponse
 		_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
+		userID := getUserIDByEmail(db, "user@deletedlogin.com")
+
 		// Soft-delete the user directly
 		_, _ = db.ExecContext(context.Background(),
 			"UPDATE users SET deleted_at = NOW(), mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?",
-			registerResp.UserID)
+			userID)
 
 		// Try to login
 		loginBody := map[string]string{"email": "user@deletedlogin.com", "password": "securepassword123"}
@@ -1785,7 +1822,7 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		}
 
 		// Cleanup
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 	})
 
 	t.Run("preflight returns sole-admin warnings", func(t *testing.T) {
@@ -1805,7 +1842,9 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		var registerResp models.RegisterResponse
 		_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", registerResp.UserID)
+		userID := getUserIDByEmail(db, "user@preflighttest.com")
+
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", userID)
 
 		// Login
 		loginBody := map[string]string{"email": "user@preflighttest.com", "password": "securepassword123"}
@@ -1842,7 +1881,7 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		}
 
 		// Cleanup
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 	})
 }
 

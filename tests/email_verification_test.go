@@ -412,7 +412,8 @@ func TestE2E_Registration_RejectsDuplicateNormalizedEmail(t *testing.T) {
 
 			var body1 map[string]interface{}
 			_ = json.NewDecoder(resp1.Body).Decode(&body1)
-			userID1 := body1["user_id"].(string)
+			var userID1 string
+			_ = suite.db.QueryRow("SELECT id FROM users WHERE email = ?", tc.firstEmail).Scan(&userID1)
 
 			// Try to register second user
 			req2 := map[string]string{
@@ -437,11 +438,9 @@ func TestE2E_Registration_RejectsDuplicateNormalizedEmail(t *testing.T) {
 				if resp2.StatusCode != http.StatusCreated {
 					t.Errorf("Expected status 201, got %d", resp2.StatusCode)
 				}
-				if userID2, ok := body2["user_id"].(string); ok {
-					suite.cleanup(userID1, userID2)
-				} else {
-					suite.cleanup(userID1)
-				}
+				var userID2 string
+				_ = suite.db.QueryRow("SELECT id FROM users WHERE email = ?", tc.secondEmail).Scan(&userID2)
+				suite.cleanup(userID1, userID2)
 			}
 		})
 	}
@@ -463,7 +462,9 @@ func TestE2E_Registration_EmailVerificationDisabled_UserAutoVerified(t *testing.
 
 	var body map[string]interface{}
 	_ = json.NewDecoder(resp.Body).Decode(&body)
-	userID := body["user_id"].(string)
+	var userID string
+	_ = suite.db.QueryRow("SELECT id FROM users WHERE email = ?", "autodisabled@example.com").Scan(&userID)
+	defer suite.cleanup(userID)
 
 	// Verify no email was sent
 	if len(suite.emailService.SentEmails) != 0 {
@@ -923,7 +924,9 @@ func TestE2E_ResendVerification_RequiresEmailUnverifiedToken(t *testing.T) {
 
 	var regBody map[string]interface{}
 	_ = json.NewDecoder(regResp.Body).Decode(&regBody)
-	userID := regBody["user_id"].(string)
+	var userID string
+	_ = suite.db.QueryRow("SELECT id FROM users WHERE email = ?", "resendfulltoken@example.com").Scan(&userID)
+	defer suite.cleanup(userID)
 
 	// Login to get a full token (user is already verified)
 	loginReq := map[string]string{
@@ -945,9 +948,6 @@ func TestE2E_ResendVerification_RequiresEmailUnverifiedToken(t *testing.T) {
 	if resendResp.StatusCode != http.StatusForbidden {
 		t.Errorf("Expected status 403, got %d", resendResp.StatusCode)
 	}
-
-	// Cleanup
-	suite.cleanup(userID)
 }
 
 // =============================================================================

@@ -475,11 +475,6 @@ func TestE2E_Registration_ResponseFormat(t *testing.T) {
 		t.Fatalf("Failed to decode response: %v", err)
 	}
 
-	// Verify user_id exists in response
-	if _, exists := rawBody["user_id"]; !exists {
-		t.Errorf("Expected field 'user_id' in response")
-	}
-
 	// Verify no extra fields (like password_hash which should never be exposed)
 	unexpectedFields := []string{"password", "password_hash", "verification_tier", "is_superuser"}
 	for _, field := range unexpectedFields {
@@ -588,7 +583,7 @@ func TestE2E_Registration_LoginAfterRegister(t *testing.T) {
 	})
 }
 
-// TestE2E_Registration_UUIDFormat tests that user_id is a valid UUID
+// TestE2E_Registration_UUIDFormat tests that user created in DB has valid UUID
 func TestE2E_Registration_UUIDFormat(t *testing.T) {
 	suite := SetupE2ETest(t)
 

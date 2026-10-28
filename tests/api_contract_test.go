@@ -424,11 +424,6 @@ func TestAPIContract_Auth_RequestPayloadFormat(t *testing.T) {
 		var response map[string]interface{}
 		_ = json.NewDecoder(resp.Body).Decode(&response)
 
-		// Response should have user_id directly (not wrapped)
-		if _, hasUserID := response["user_id"]; !hasUserID {
-			t.Error("Response missing 'user_id' field")
-		}
-
 		// Clean up - get user by email from database
 		var userID string
 		_ = suite.db.QueryRow("SELECT id FROM users WHERE email = ?", email).Scan(&userID)

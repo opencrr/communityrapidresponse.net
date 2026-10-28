@@ -19,13 +19,6 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/services"
 )
 
-// getMailProviderTestUserByEmail retrieves a user from the database by email
-func getMailProviderTestUserByEmail(suite *MailProviderTestSuite, email string) (string, error) {
-	var userID string
-	err := suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&userID)
-	return userID, err
-}
-
 // MailProviderTestSuite holds dependencies for mail provider tests
 type MailProviderTestSuite struct {
 	t            *testing.T
