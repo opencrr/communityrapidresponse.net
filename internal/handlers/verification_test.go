@@ -2423,3 +2423,78 @@ func TestVerificationHandler_RequestPostcardVerification_RegionNotFound(t *testi
 		}
 	})
 }
+
+func TestCreateCityRegionWithNoGeometry(t *testing.T) {
+	suite := setupVerificationTestSuite(t)
+	user := suite.createTestUser("testuser", models.TierUnverified)
+
+	geocodeResult := &services.GeocodeResult{
+		Latitude:      37.7749,
+		Longitude:     -122.4194,
+		BoundaryType:  "city",
+		BoundaryName:  "San Francisco",
+		BoundaryState: "California",
+		PlaceID:       "test_place",
+	}
+
+	// Mock GetCityBoundary to return empty GeoJSON (both lookups failed)
+	suite.mapboxService.GetCityBoundaryFunc = func(
+		ctx context.Context, lat, lng float64,
+		gr *services.GeocodeResult, addr *models.Address,
+	) (*services.CityBoundary, error) {
+		return &services.CityBoundary{
+			PlaceID: gr.PlaceID,
+			Name:    gr.BoundaryName,
+			State:   gr.BoundaryState,
+			Type:    gr.BoundaryType,
+			GeoJSON: "",
+			Center:  [2]float64{lng, lat},
+		}, nil
+	}
+
+	stateRegion := suite.createTestRegion("California", models.RegionTypeState, nil, user.ID)
+
+	ctx := context.Background()
+	cityID, err := suite.handler.getOrCreateCityRegion(
+		ctx,
+		geocodeResult,
+		&models.Address{City: "San Francisco", State: "California"},
+		stateRegion.ID,
+		user.ID,
+	)
+
+	if err != nil {
+		t.Fatalf("Expected no error creating city region, got: %v", err)
+	}
+
+	if cityID == "" {
+		t.Fatal("Expected city ID")
+	}
+
+	var geometryValue interface{}
+	err = suite.db.QueryRowContext(ctx, `SELECT geometry FROM geographic_regions WHERE id = ?`, cityID).Scan(&geometryValue)
+	if err != nil {
+		t.Fatalf("Failed to query city region: %v", err)
+	}
+
+	if geometryValue != nil {
+		t.Errorf("Expected NULL geometry for city with no boundary, got: %v", geometryValue)
+	}
+
+	city, err := suite.regionRepo.GetByID(ctx, cityID)
+	if err != nil {
+		t.Fatalf("Failed to get city region: %v", err)
+	}
+
+	if city == nil {
+		t.Fatal("Expected city region")
+	}
+
+	if city.Name != "San Francisco" {
+		t.Errorf("Expected city name 'San Francisco', got '%s'", city.Name)
+	}
+
+	if city.RegionType != models.RegionTypeCity {
+		t.Errorf("Expected region type city, got %s", city.RegionType)
+	}
+}
