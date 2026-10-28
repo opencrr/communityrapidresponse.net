@@ -553,6 +553,12 @@ func (h *ConnectionHandler) ProposeSignalChat(w http.ResponseWriter, r *http.Req
 			writeError(w, http.StatusBadRequest, "validation_error", "wrapped_keys is required for admin_only access level")
 			return
 		}
+		for _, wk := range req.WrappedKeys {
+			if err := validateWrappedDEK(wk.WrappedDEK); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid_wrapped_key", err.Error())
+				return
+			}
+		}
 	}
 
 	proposal, err := h.connectionRepo.ProposeSignalChat(r.Context(), connectionID, proposerGroupID, &req)

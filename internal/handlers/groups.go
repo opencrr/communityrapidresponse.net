@@ -1344,6 +1344,12 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusBadRequest, "validation_error", "wrapped_keys is required for restricted-tier signal groups")
 			return
 		}
+		for _, wk := range req.WrappedKeys {
+			if err := validateWrappedDEK(wk.WrappedDEK); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid_wrapped_key", err.Error())
+				return
+			}
+		}
 	} else if req.EncryptedPayload != nil || req.EncryptionIV != nil || len(req.WrappedKeys) > 0 {
 		writeError(w, http.StatusBadRequest, "validation_error", "encrypted bundle is not allowed for open-tier signal groups")
 		return

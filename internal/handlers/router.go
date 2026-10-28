@@ -152,7 +152,7 @@ func (r *Router) Setup() http.Handler {
 	r.mux.HandleFunc("/api/v1/encryption/public-keys", r.authenticated(r.methodHandler(http.MethodGet, r.handleEncryptionPublicKeys)))
 	r.mux.HandleFunc("/api/v1/encryption/pending-rekeys", r.authenticated(r.methodHandler(http.MethodGet, r.handleEncryptionPendingRekeys)))
 	r.mux.HandleFunc("/api/v1/encryption/rekey", r.authenticated(r.methodHandler(http.MethodPost, r.handleEncryptionRekey)))
-	r.mux.HandleFunc("/api/v1/encryption/report-undecryptable", r.authenticated(r.methodHandler(http.MethodPost, r.encryption.ReportUndecryptable)))
+	r.mux.HandleFunc("/api/v1/encryption/report-undecryptable", r.authenticated(r.methodHandler(http.MethodPost, r.handleEncryptionReportUndecryptable)))
 	r.mux.HandleFunc("/api/v1/encryption/pending-group-rotations", r.authenticated(r.methodHandler(http.MethodGet, r.handleEncryptionPendingGroupRotations)))
 	r.mux.HandleFunc("/api/v1/encryption/group-rekey", r.authenticated(r.methodHandler(http.MethodPost, r.handleEncryptionGroupRekey)))
 
@@ -535,6 +535,15 @@ func (r *Router) handleEncryptionGroupRekey(w http.ResponseWriter, req *http.Req
 		return
 	}
 	r.encryption.SubmitGroupRotation(w, req)
+}
+
+// handleEncryptionReportUndecryptable handles POST /api/v1/encryption/report-undecryptable
+func (r *Router) handleEncryptionReportUndecryptable(w http.ResponseWriter, req *http.Request) {
+	if r.encryption == nil {
+		writeError(w, http.StatusNotFound, "not_found", "Endpoint not available")
+		return
+	}
+	r.encryption.ReportUndecryptable(w, req)
 }
 
 // handleGroups handles /api/v1/groups

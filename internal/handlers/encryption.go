@@ -128,11 +128,6 @@ func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := validateWrappedDEK(req.WrappedPrivateKey); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_wrapped_key", err.Error())
-		return
-	}
-
 	key := &models.UserEncryptionKey{
 		UserID:            claims.UserID,
 		PublicKey:         req.PublicKey,
@@ -242,11 +237,6 @@ func (h *EncryptionHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 
 	if err := validatePublicKey(req.PublicKey); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_public_key", err.Error())
-		return
-	}
-
-	if err := validateWrappedDEK(req.WrappedPrivateKey); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_wrapped_key", err.Error())
 		return
 	}
 
@@ -512,6 +502,16 @@ func (h *EncryptionHandler) SubmitRekeys(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Validate all wrapped keys upfront
+	for _, entry := range req.Rekeys {
+		if entry.WrappedDEK != "" {
+			if err := validateWrappedDEK(entry.WrappedDEK); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid_wrapped_key", err.Error())
+				return
+			}
+		}
+	}
+
 	// Authorize against the exact set of (secret, target) pairs the server
 	// advertised to this caller as pending. GetPendingRekeys guarantees the
 	// caller holds a valid (non-rekey-needed) key for the secret AND the target
@@ -534,11 +534,6 @@ func (h *EncryptionHandler) SubmitRekeys(w http.ResponseWriter, r *http.Request)
 		}
 		if !allowed[entry.SecretID+"\x00"+entry.TargetUserID] {
 			slog.WarnContext(r.Context(), "rejecting re-key: pair not in caller's pending set", "secret_id", entry.SecretID, "target_user_id", entry.TargetUserID, "caller_id", claims.UserID)
-			continue
-		}
-
-		if err := validateWrappedDEK(entry.WrappedDEK); err != nil {
-			slog.WarnContext(r.Context(), "rejecting re-key: invalid wrapped key length", "secret_id", entry.SecretID, "target_user_id", entry.TargetUserID, "error", err)
 			continue
 		}
 
