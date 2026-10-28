@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -679,8 +680,27 @@ func TestConnectionHandler_ProposeSignalChat_AdminOnly_RequiresEncryption(t *tes
 	// Test: admin_only with encryption fields should succeed
 	payload := "encrypted_payload_data"
 	iv := "initialization_vector"
+	// Test: wrong-length wrapped DEK is rejected
+	badBody, _ := json.Marshal(models.ProposeConnectionChatRequest{
+		GroupName:        "Admin Chat",
+		AccessLevel:      "admin_only",
+		EncryptedPayload: &payload,
+		EncryptionIV:     &iv,
+		WrappedKeys:      []models.WrappedKeyEntry{{UserID: "user1", WrappedDEK: "wrapped_dek_1"}},
+	})
+	badReq := httptest.NewRequest(http.MethodPost,
+		"/api/v1/connections/"+connectionID+"/signal-group-proposals?id="+connectionID+"&proposer_group_id="+groupA.ID,
+		bytes.NewReader(badBody))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq = badReq.WithContext(context.WithValue(badReq.Context(), middleware.UserContextKey, s.claimsForUser(user)))
+	badRR := httptest.NewRecorder()
+	s.handler.ProposeSignalChat(badRR, badReq)
+	if badRR.Code != http.StatusBadRequest || !strings.Contains(badRR.Body.String(), "invalid_wrapped_key") {
+		t.Fatalf("Expected 400 invalid_wrapped_key, got %d: %s", badRR.Code, badRR.Body.String())
+	}
+
 	wrappedKeys := []models.WrappedKeyEntry{
-		{UserID: "user1", WrappedDEK: "wrapped_dek_1"},
+		{UserID: "user1", WrappedDEK: generateTestWrappedDEK()},
 	}
 	body, _ = json.Marshal(models.ProposeConnectionChatRequest{
 		GroupName:        "Admin Chat",
