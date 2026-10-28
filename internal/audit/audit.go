@@ -81,7 +81,7 @@ func fetchAllRegions(ctx context.Context, db *database.DB) (map[string]*regionIn
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	regionByID := make(map[string]*regionInfo)
 	for rows.Next() {
@@ -136,7 +136,7 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 	if err != nil {
 		return nil, counts, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
 		var cityID, cityName string
@@ -156,8 +156,61 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 			return nil, counts, err
 		}
 
+		// Check for malformed parent chain (missing parent, non-county parent, non-state grandparent)
+		if !countyID.Valid {
+			parentChain := buildParentChain(cityID, regionByID)
+			issues = append(issues, Issue{
+				RegionID:    cityID,
+				Type:        "city",
+				Name:        cityName,
+				ParentChain: parentChain,
+				Reason:      "parent chain does not resolve city→county→state (no parent or non-county parent)",
+			})
+			continue
+		}
+
+		// Verify that county's parent is a state
+		countyRegion, countyExists := regionByID[countyID.String]
+		if !countyExists || countyRegion.Type != "county" {
+			parentChain := buildParentChain(cityID, regionByID)
+			issues = append(issues, Issue{
+				RegionID:    cityID,
+				Type:        "city",
+				Name:        cityName,
+				ParentChain: parentChain,
+				Reason:      "parent chain does not resolve city→county→state (parent is not a county)",
+			})
+			continue
+		}
+
+		if !stateID.Valid {
+			parentChain := buildParentChain(cityID, regionByID)
+			issues = append(issues, Issue{
+				RegionID:    cityID,
+				Type:        "city",
+				Name:        cityName,
+				ParentChain: parentChain,
+				Reason:      "parent chain does not resolve city→county→state (county has no parent or non-state parent)",
+			})
+			continue
+		}
+
+		// Verify that state is actually a state
+		stateRegion, stateExists := regionByID[stateID.String]
+		if !stateExists || stateRegion.Type != "state" {
+			parentChain := buildParentChain(cityID, regionByID)
+			issues = append(issues, Issue{
+				RegionID:    cityID,
+				Type:        "city",
+				Name:        cityName,
+				ParentChain: parentChain,
+				Reason:      "parent chain does not resolve city→county→state (grandparent is not a state)",
+			})
+			continue
+		}
+
 		// Check if city is geometrically contained by state (using point-on-surface)
-		if hasCityGeometry.Bool && stateID.Valid && stateContainsPoint.Valid && !stateContainsPoint.Bool {
+		if hasCityGeometry.Bool && stateContainsPoint.Valid && !stateContainsPoint.Bool {
 			parentChain := buildParentChain(cityID, regionByID)
 			issues = append(issues, Issue{
 				RegionID:    cityID,
@@ -169,21 +222,14 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 			counts.BadGeometry++
 		}
 
-		// Check state name suffix match (only if state exists and city name has a comma suffix)
-		if stateID.Valid {
-			// Extract suffix (everything after the last comma, trimmed)
-			cityHasSuffix := false
-			citySuffix := ""
-			for i := len(cityName) - 1; i > 0; i-- {
-				if cityName[i-1] == ',' {
-					citySuffix = cityName[i+1:] // Skip space after comma
-					cityHasSuffix = true
-					break
-				}
-			}
+		// Check state name suffix match (regardless of geometry)
+		// Extract suffix (everything after the last comma, trimmed)
+		commaIdx := strings.LastIndex(cityName, ",")
+		if commaIdx != -1 && commaIdx < len(cityName)-1 {
+			citySuffix := strings.TrimSpace(cityName[commaIdx+1:])
 
-			// Only flag if city has a suffix and it doesn't match the state name
-			if cityHasSuffix && citySuffix != stateName.String {
+			// Only flag if city has a non-empty suffix and it doesn't match the state name
+			if citySuffix != "" && citySuffix != stateName.String {
 				parentChain := buildParentChain(cityID, regionByID)
 				issues = append(issues, Issue{
 					RegionID:    cityID,
@@ -228,7 +274,7 @@ func checkCreatedByRegions(ctx context.Context, db *database.DB, regionByID map[
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
 		var regionID, regionName, regionType, parentID, parentName string
@@ -281,7 +327,7 @@ func checkDuplicateCounties(ctx context.Context, db *database.DB, regionByID map
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	countyNames := make(map[string][]string) // name -> list of IDs
 	for rows.Next() {

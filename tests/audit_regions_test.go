@@ -285,10 +285,10 @@ func TestIntegrationAuditCommandMakesNoWrites(t *testing.T) {
 	}
 	defer db.Close()
 
-	// Get initial row count
-	var initialCount int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM geographic_regions").Scan(&initialCount); err != nil {
-		t.Fatalf("Failed to count initial regions: %v", err)
+	// Get initial checksum of geographic_regions table
+	var initialChecksum interface{}
+	if err := db.QueryRowContext(ctx, "CHECKSUM TABLE geographic_regions").Scan(nil, &initialChecksum); err != nil {
+		t.Fatalf("Failed to get initial checksum: %v", err)
 	}
 
 	// Run the audit
@@ -297,14 +297,14 @@ func TestIntegrationAuditCommandMakesNoWrites(t *testing.T) {
 		t.Fatalf("Audit failed: %v", err)
 	}
 
-	// Get final row count
-	var finalCount int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM geographic_regions").Scan(&finalCount); err != nil {
-		t.Fatalf("Failed to count final regions: %v", err)
+	// Verify table is unchanged by comparing checksums
+	var finalChecksum interface{}
+	if err := db.QueryRowContext(ctx, "CHECKSUM TABLE geographic_regions").Scan(nil, &finalChecksum); err != nil {
+		t.Fatalf("Failed to get final checksum: %v", err)
 	}
 
-	if initialCount != finalCount {
-		t.Errorf("Audit made writes: initial count %d, final count %d", initialCount, finalCount)
+	if initialChecksum != finalChecksum {
+		t.Errorf("Audit made writes: initial checksum %v, final checksum %v", initialChecksum, finalChecksum)
 	}
 }
 
