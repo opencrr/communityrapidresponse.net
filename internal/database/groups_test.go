@@ -1856,28 +1856,28 @@ func TestGroupTierMembershipPredicate(t *testing.T) {
 	}{
 		// Restricted tiers - should return valid predicates
 		{
-			name:           "resident_tier",
-			tier:           models.AccessTierResident,
-			expectSuccess:  true,
-			predicateSub:   "postcard_verified = TRUE",
+			name:          "resident_tier",
+			tier:          models.AccessTierResident,
+			expectSuccess: true,
+			predicateSub:  "postcard_verified = TRUE",
 		},
 		{
-			name:           "member_tier",
-			tier:           models.AccessTierMember,
-			expectSuccess:  true,
-			predicateSub:   "user_id IS NOT NULL",
+			name:          "member_tier",
+			tier:          models.AccessTierMember,
+			expectSuccess: true,
+			predicateSub:  "user_id IS NOT NULL",
 		},
 		{
-			name:           "trusted_tier",
-			tier:           models.AccessTierTrusted,
-			expectSuccess:  true,
-			predicateSub:   "trust_level = 'trusted'",
+			name:          "trusted_tier",
+			tier:          models.AccessTierTrusted,
+			expectSuccess: true,
+			predicateSub:  "trust_level = 'trusted'",
 		},
 		{
-			name:           "admin_only_tier",
-			tier:           models.AccessTierAdminOnly,
-			expectSuccess:  true,
-			predicateSub:   "is_admin = TRUE",
+			name:          "admin_only_tier",
+			tier:          models.AccessTierAdminOnly,
+			expectSuccess: true,
+			predicateSub:  "is_admin = TRUE",
 		},
 		// Open tier - should error (not encrypted)
 		{
@@ -4050,14 +4050,18 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 	})
 
 	// Create encryption keys for user1 and user2 (but not userNoKeys)
-	ekRepo.Create(ctx, &models.UserEncryptionKey{
+	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
 		UserID: user1, PublicKey: "pubkey1", WrappedPrivateKey: "priv1",
 		KeySalt: "salt1_12345678901234", KeyIV: "iv1_123456789012",
-	})
-	ekRepo.Create(ctx, &models.UserEncryptionKey{
+	}); err != nil {
+		t.Fatalf("create encryption key failed: %v", err)
+	}
+	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
 		UserID: user2, PublicKey: "pubkey2", WrappedPrivateKey: "priv2",
 		KeySalt: "salt2_12345678901234", KeyIV: "iv2_123456789012",
-	})
+	}); err != nil {
+		t.Fatalf("create encryption key failed: %v", err)
+	}
 
 	// Create a group
 	req := &models.CreateGroupRequest{
@@ -4237,10 +4241,12 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		// Create trust vouches until threshold is met (default is 2)
 		// user1 can't vouch for user2 twice, so we need user3
 		user3 := createGroupTestUser(t, db, "mp_u3")
-		ekRepo.Create(ctx, &models.UserEncryptionKey{
+		if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
 			UserID: user3, PublicKey: "pubkey3", WrappedPrivateKey: "priv3",
 			KeySalt: "salt3_12345678901234", KeyIV: "iv3_123456789012",
-		})
+		}); err != nil {
+			t.Fatalf("create encryption key failed: %v", err)
+		}
 		defer func() {
 			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user3)
 		}()
@@ -4295,10 +4301,12 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 	t.Run("join via invite creates placeholder", func(t *testing.T) {
 		// Create a new user for invite link test
 		user4 := createGroupTestUser(t, db, "mp_u4")
-		ekRepo.Create(ctx, &models.UserEncryptionKey{
+		if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
 			UserID: user4, PublicKey: "pubkey4", WrappedPrivateKey: "priv4",
 			KeySalt: "salt4_12345678901234", KeyIV: "iv4_123456789012",
-		})
+		}); err != nil {
+			t.Fatalf("create encryption key failed: %v", err)
+		}
 		defer func() {
 			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user4)
 		}()
@@ -4348,10 +4356,12 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 
 		// Create a temporary user to add and then remove to trigger rotation
 		userTemp := createGroupTestUser(t, db, "mp_temp")
-		ekRepo.Create(ctx, &models.UserEncryptionKey{
+		if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
 			UserID: userTemp, PublicKey: "pubkey_temp", WrappedPrivateKey: "priv_temp",
-			KeySalt: "salt_temp_12345678901", KeyIV: "iv_temp_123456789012",
-		})
+			KeySalt: "salt_temp_12345678901", KeyIV: "iv_temp_12345678",
+		}); err != nil {
+			t.Fatalf("create encryption key failed: %v", err)
+		}
 		defer func() {
 			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", userTemp)
 		}()
@@ -4363,10 +4373,12 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 
 		// A keyed joiner who stays in the group holds placeholder rows (empty wrapped_dek)
 		userPH := createGroupTestUser(t, db, "mp_rot_ph")
-		ekRepo.Create(ctx, &models.UserEncryptionKey{
+		if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
 			UserID: userPH, PublicKey: "pubkey_ph", WrappedPrivateKey: "priv_ph",
-			KeySalt: "salt_ph_123456789012", KeyIV: "iv_ph_1234567890123",
-		})
+			KeySalt: "salt_ph_123456789012", KeyIV: "iv_ph_123456789",
+		}); err != nil {
+			t.Fatalf("create encryption key failed: %v", err)
+		}
 		defer func() {
 			_, _ = db.ExecContext(ctx, "DELETE FROM group_members WHERE user_id = ?", userPH)
 			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", userPH)
