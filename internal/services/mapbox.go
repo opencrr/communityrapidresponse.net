@@ -205,74 +205,7 @@ func (s *MapboxService) ReverseGeocode(ctx context.Context, lat, lng float64) (*
 		s.secretToken,
 	)
 
-	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	resp, err := doSafeRequest(s.client, req)
-	if err != nil {
-		return nil, fmt.Errorf("reverse geocoding request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := readLimitedBody(resp.Body, maxSmallResponseSize)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("reverse geocoding API error (status %d)", resp.StatusCode)
-	}
-
-	// Parse response
-	var apiResp struct {
-		Features []struct {
-			ID        string    `json:"id"`
-			PlaceType []string  `json:"place_type"`
-			Text      string    `json:"text"`
-			Center    []float64 `json:"center"`
-			Context   []struct {
-				ID   string `json:"id"`
-				Text string `json:"text"`
-			} `json:"context"`
-		} `json:"features"`
-	}
-
-	if err := json.Unmarshal(body, &apiResp); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	result := &GeocodeResult{
-		Latitude:  lat,
-		Longitude: lng,
-	}
-
-	// Find the place (city) or district (county)
-	for _, feature := range apiResp.Features {
-		for _, placeType := range feature.PlaceType {
-			if placeType == "place" && result.BoundaryType == "" {
-				result.BoundaryType = "city"
-				result.BoundaryName = feature.Text
-				result.PlaceID = feature.ID
-			} else if placeType == "district" && result.BoundaryType == "" {
-				result.BoundaryType = "county"
-				result.BoundaryName = feature.Text
-				result.PlaceID = feature.ID
-			} else if placeType == "region" {
-				result.BoundaryState = feature.Text
-			}
-		}
-
-		// Also check context for state
-		for _, ctx := range feature.Context {
-			if len(ctx.ID) > 6 && ctx.ID[:6] == "region" {
-				result.BoundaryState = ctx.Text
-			}
-		}
-	}
-
-	return result, nil
+	return s.getReverseGeocodeWithURL(ctx, apiURL, lat, lng)
 }
 
 // getReverseGeocodeWithURL performs reverse geocoding with a custom URL (for testing)

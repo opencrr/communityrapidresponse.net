@@ -3,6 +3,7 @@ package sentry
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -251,5 +252,26 @@ func TestBeforeSendHandlesNilEvent(t *testing.T) {
 	result := beforeSend(nil, nil)
 	if result != nil {
 		t.Fatal("beforeSend should handle nil event gracefully")
+	}
+}
+
+func TestBeforeSendScrubsQueryString(t *testing.T) {
+	httpReq, _ := http.NewRequest("GET", "/api/v1/regions?lat=37.7749&lng=-122.4194&access_token=secret123", nil)
+	req := gosentry.NewRequest(httpReq)
+
+	event := &gosentry.Event{
+		Request: req,
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if strings.Contains(result.Request.QueryString, "37.7749") || strings.Contains(result.Request.QueryString, "122.4194") {
+		t.Fatalf("beforeSend should scrub coordinates in QueryString, got: %s", result.Request.QueryString)
+	}
+	if strings.Contains(result.Request.QueryString, "secret123") {
+		t.Fatalf("beforeSend should scrub token in QueryString, got: %s", result.Request.QueryString)
 	}
 }

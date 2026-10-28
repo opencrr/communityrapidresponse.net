@@ -53,6 +53,12 @@ func beforeSend(event *gosentry.Event, hint *gosentry.EventHint) *gosentry.Event
 		event.Request.URL = coordPattern.ReplaceAllString(event.Request.URL, "***")
 	}
 
+	// Scrub in request query string (sentry-go stores RawQuery here)
+	if event.Request != nil && event.Request.QueryString != "" {
+		event.Request.QueryString = tokenPattern.ReplaceAllString(event.Request.QueryString, "***")
+		event.Request.QueryString = coordPattern.ReplaceAllString(event.Request.QueryString, "***")
+	}
+
 	return event
 }
 
