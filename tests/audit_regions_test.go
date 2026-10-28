@@ -431,6 +431,35 @@ func TestIntegrationAuditRepairMisparentedCity(t *testing.T) {
 		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", cityLAMisparented.ID)
 	})
 
+	// Create test user_region entries to verify deletion of stale ancestor rows
+	testUserID := "test-user-for-deletion"
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO user_regions (user_id, region_id, status, is_admin, created_at)
+		VALUES (?, ?, 'verified', 0, NOW())
+	`, testUserID, cityLAMisparented.ID)
+	if err != nil {
+		t.Fatalf("Failed to create user_region for city: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_regions WHERE user_id = ?", testUserID)
+	})
+
+	// Create stale ancestor entries for the old county and state
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO user_regions (user_id, region_id, status, is_admin, created_at)
+		VALUES (?, ?, 'verified', 0, NOW())
+	`, testUserID, countyOrangeOR.ID)
+	if err != nil {
+		t.Fatalf("Failed to create user_region for old county: %v", err)
+	}
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO user_regions (user_id, region_id, status, is_admin, created_at)
+		VALUES (?, ?, 'verified', 0, NOW())
+	`, testUserID, stateOR.ID)
+	if err != nil {
+		t.Fatalf("Failed to create user_region for old state: %v", err)
+	}
 
 	t.Run("DryRunMakesNoChanges", func(t *testing.T) {
 		// Dry run should make no changes
@@ -477,6 +506,44 @@ func TestIntegrationAuditRepairMisparentedCity(t *testing.T) {
 		}
 		if parentID != countyOrangeCA.ID {
 			t.Errorf("City was not reparented: expected parent %s, got %s", countyOrangeCA.ID, parentID)
+		}
+
+		// Verify stale user_regions entries were deleted
+		var countOldCounty int
+		err = db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM user_regions
+			WHERE user_id = ? AND region_id = ?
+		`, testUserID, countyOrangeOR.ID).Scan(&countOldCounty)
+		if err != nil {
+			t.Fatalf("Failed to count old county user_regions: %v", err)
+		}
+		if countOldCounty != 0 {
+			t.Errorf("Expected stale county user_region to be deleted, but found %d", countOldCounty)
+		}
+
+		var countOldState int
+		err = db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM user_regions
+			WHERE user_id = ? AND region_id = ?
+		`, testUserID, stateOR.ID).Scan(&countOldState)
+		if err != nil {
+			t.Fatalf("Failed to count old state user_regions: %v", err)
+		}
+		if countOldState != 0 {
+			t.Errorf("Expected stale state user_region to be deleted, but found %d", countOldState)
+		}
+
+		// Verify user still has entry for the city
+		var countCity int
+		err = db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM user_regions
+			WHERE user_id = ? AND region_id = ?
+		`, testUserID, cityLAMisparented.ID).Scan(&countCity)
+		if err != nil {
+			t.Fatalf("Failed to count city user_regions: %v", err)
+		}
+		if countCity != 1 {
+			t.Errorf("Expected city user_region to be preserved, but found %d", countCity)
 		}
 
 		// Verify audit log entry was created

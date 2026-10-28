@@ -141,6 +141,39 @@ func repairCity(ctx context.Context, db *database.DB, auditRepo *database.AuditR
 			return fmt.Errorf("failed to update city parent: %w", err)
 		}
 
+		// Clean up stale user_regions for the old county/state (ancestor rows)
+		// Only delete if we're moving to a different state (cross-state repair)
+		if currentCountyID.Valid && stateID.Valid && stateID.String != correctStateID {
+			// Delete old state entries for users who had the city and have no other reason to be in that state
+			_, err := tx.ExecContext(ctx, `
+				DELETE FROM user_regions
+				WHERE region_id = ?
+				AND user_id IN (SELECT DISTINCT user_id FROM user_regions WHERE region_id = ?)
+				AND user_id NOT IN (
+					SELECT DISTINCT ur_other.user_id FROM user_regions ur_other
+					WHERE ur_other.region_id != ?
+					AND ur_other.region_id IN (
+						SELECT id FROM geographic_regions WHERE parent_region_id = ?
+					)
+				)
+			`, stateID.String, cityID, stateID.String, stateID.String)
+			if err != nil {
+				slog.Warn("failed to delete stale state user_regions", "error", err)
+				// Don't fail the repair if deletion fails
+			}
+
+			// Delete old county entries for users who had the city
+			_, err = tx.ExecContext(ctx, `
+				DELETE FROM user_regions
+				WHERE region_id = ?
+				AND user_id IN (SELECT DISTINCT user_id FROM user_regions WHERE region_id = ?)
+			`, currentCountyID.String, cityID)
+			if err != nil {
+				slog.Warn("failed to delete stale county user_regions", "error", err)
+				// Don't fail the repair if deletion fails
+			}
+		}
+
 		// Log the repair
 		resourceType := "region"
 		err = auditRepo.Log(ctx, nil, models.AuditActionRegionRepaired, &resourceType, &cityID, map[string]interface{}{
