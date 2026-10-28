@@ -218,6 +218,33 @@ func (r *EncryptedSecretRepository) FlagRekeyForUser(ctx context.Context, userID
 	return err
 }
 
+// FlagRekeyForCaller sets rekey_needed=TRUE on a specific secret for the caller only.
+// Returns ErrEncryptedSecretNotFound if the caller has no key for this secret.
+// This is idempotent.
+func (r *EncryptedSecretRepository) FlagRekeyForCaller(ctx context.Context, secretID, userID string) error {
+	// Check existence first, since MySQL DSN defaults to clientFoundRows=false,
+	// where a second UPDATE of an already-true row reports 0 affected rows.
+	checkQuery := `
+		SELECT 1 FROM encrypted_secret_keys
+		WHERE secret_id = ? AND user_id = ?
+	`
+	var exists int
+	if err := r.db.QueryRowContext(ctx, checkQuery, secretID, userID).Scan(&exists); err != nil {
+		if err == sql.ErrNoRows {
+			return ErrEncryptedSecretNotFound
+		}
+		return err
+	}
+
+	query := `
+		UPDATE encrypted_secret_keys
+		SET rekey_needed = TRUE
+		WHERE secret_id = ? AND user_id = ?
+	`
+	_, err := r.db.ExecContext(ctx, query, secretID, userID)
+	return err
+}
+
 // GetPendingRekeys returns secrets where another user needs re-keying and the calling user has a valid key.
 // Also returns the calling user's wrapped DEK so they can unwrap and re-wrap for the target.
 // Covers both signal-group and meshtastic-channel scoped secrets.
