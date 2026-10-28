@@ -140,24 +140,30 @@ func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 		KeyIV:             req.KeyIV,
 	}
 
+	// Check if user already has encryption keys (for first-upload detection)
+	_, existingErr := h.encryptionKeyRepo.GetByUserID(r.Context(), claims.UserID)
+	isFirstUpload := errors.Is(existingErr, database.ErrEncryptionKeyNotFound)
+
 	if err := h.encryptionKeyRepo.Create(r.Context(), key); err != nil {
 		writeServerError(w, r, err, "Failed to store encryption keys", "encryption", "upload_keys")
 		return
 	}
 
-	// Create placeholders for all groups the user is a member of
-	userGroups, err := h.groupRepo.GetUserGroups(r.Context(), claims.UserID)
-	if err != nil {
-		writeServerError(w, r, err, "Failed to get user groups", "encryption", "upload_keys")
-		return
-	}
-
-	for _, group := range userGroups {
-		if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
-			return h.encryptedSecretRepo.InsertMembershipPlaceholders(r.Context(), tx, claims.UserID, group.ID)
-		}); err != nil {
-			writeServerError(w, r, err, "Failed to create membership placeholders", "encryption", "upload_keys")
+	// Create placeholders only on first upload, for all groups the user is a member of
+	if isFirstUpload {
+		userGroups, err := h.groupRepo.GetUserGroups(r.Context(), claims.UserID)
+		if err != nil {
+			writeServerError(w, r, err, "Failed to get user groups", "encryption", "upload_keys")
 			return
+		}
+
+		for _, group := range userGroups {
+			if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
+				return h.encryptedSecretRepo.InsertMembershipPlaceholders(r.Context(), tx, claims.UserID, group.ID)
+			}); err != nil {
+				writeServerError(w, r, err, "Failed to create membership placeholders", "encryption", "upload_keys")
+				return
+			}
 		}
 	}
 

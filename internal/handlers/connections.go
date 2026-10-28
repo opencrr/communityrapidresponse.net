@@ -1222,8 +1222,8 @@ func (h *ConnectionHandler) GetConnectionChatSecret(w http.ResponseWriter, r *ht
 		return
 	}
 
-	// If rekey is pending, return 409 Conflict with key_pending error
-	if rekeyNeeded {
+	// If row is placeholder (empty wrapped_dek) or rekey is pending, return 409 Conflict with key_pending error
+	if wrappedDEK == "" || rekeyNeeded {
 		writeError(w, http.StatusConflict, "key_pending", "Encryption key setup is pending; please try again shortly")
 		return
 	}

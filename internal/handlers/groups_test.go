@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -20,15 +21,16 @@ import (
 )
 
 type GroupTestSuite struct {
-	t               *testing.T
-	db              *database.DB
-	groupRepo       *database.GroupRepository
-	signalGroupRepo *database.SignalGroupRepository
-	regionRepo      *database.RegionRepository
-	userRepo        *database.UserRepository
-	auditRepo       *database.AuditRepository
-	handler         *GroupHandler
-	jwtAuth         *middleware.JWTAuth
+	t                    *testing.T
+	db                   *database.DB
+	groupRepo            *database.GroupRepository
+	signalGroupRepo      *database.SignalGroupRepository
+	regionRepo           *database.RegionRepository
+	userRepo             *database.UserRepository
+	auditRepo            *database.AuditRepository
+	encryptedSecretRepo  *database.EncryptedSecretRepository
+	handler              *GroupHandler
+	jwtAuth              *middleware.JWTAuth
 }
 
 func setupGroupTestSuite(t *testing.T) *GroupTestSuite {
@@ -85,15 +87,16 @@ func setupGroupTestSuite(t *testing.T) *GroupTestSuite {
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
 	suite := &GroupTestSuite{
-		t:               t,
-		db:              db,
-		groupRepo:       groupRepo,
-		signalGroupRepo: signalGroupRepo,
-		regionRepo:      regionRepo,
-		userRepo:        userRepo,
-		auditRepo:       auditRepo,
-		handler:         handler,
-		jwtAuth:         jwtAuth,
+		t:                   t,
+		db:                  db,
+		groupRepo:           groupRepo,
+		signalGroupRepo:     signalGroupRepo,
+		regionRepo:          regionRepo,
+		userRepo:            userRepo,
+		auditRepo:           auditRepo,
+		encryptedSecretRepo: encryptedSecretRepo,
+		handler:             handler,
+		jwtAuth:             jwtAuth,
 	}
 
 	t.Cleanup(func() {
@@ -5079,9 +5082,11 @@ func TestGroupHandler_GetSignalGroupSecret_KeyPendingAfterRekey(t *testing.T) {
 		t.Errorf("Expected 409 before rekey, got %d", rec.Code)
 	}
 
-	// Perform rekey (simulate filling placeholder with actual wrapped DEK)
-	_, _ = suite.db.ExecContext(ctx, "UPDATE encrypted_secret_keys SET wrapped_dek = ?, rekey_needed = FALSE WHERE secret_id = ? AND user_id = ?",
-		"test_wrapped_dek_after_rekey", secret.ID, member.ID)
+	// Perform rekey using the actual SubmitRekey repo method (the handler would call this)
+	wrappedDEK := base64.StdEncoding.EncodeToString(make([]byte, 256))
+	if err := suite.encryptedSecretRepo.SubmitRekey(ctx, secret.ID, member.ID, wrappedDEK); err != nil {
+		t.Fatalf("SubmitRekey failed: %v", err)
+	}
 
 	// Second request: should now succeed
 	httpReq2 := httptest.NewRequest("GET", "/api/v1/groups/"+groupID+"/signal-groups/"+sg.ID+"/secret", nil)
@@ -5100,8 +5105,8 @@ func TestGroupHandler_GetSignalGroupSecret_KeyPendingAfterRekey(t *testing.T) {
 
 	var result models.EncryptedSecretResponse
 	_ = json.NewDecoder(rec2.Body).Decode(&result)
-	if result.WrappedDEK != "test_wrapped_dek_after_rekey" {
-		t.Errorf("Expected wrapped DEK after rekey, got %s", result.WrappedDEK)
+	if result.WrappedDEK != wrappedDEK {
+		t.Errorf("Expected wrapped DEK %s after rekey, got %s", wrappedDEK, result.WrappedDEK)
 	}
 }
 

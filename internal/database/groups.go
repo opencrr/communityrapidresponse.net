@@ -94,6 +94,12 @@ func (r *GroupRepository) Create(ctx context.Context, req *models.CreateGroupReq
 			return fmt.Errorf("insert founding member: %w", err)
 		}
 
+		// Insert placeholder encrypted_secret_keys for all applicable access tiers
+		secretRepo := NewEncryptedSecretRepository(r.db)
+		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, creatorID, groupID); err != nil {
+			return fmt.Errorf("insert membership placeholders: %w", err)
+		}
+
 		// Add regions
 		for _, regionID := range req.RegionIDs {
 			regionQuery := `

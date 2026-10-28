@@ -1531,6 +1531,49 @@ func TestConnectionHandler_GetConnectionChatSecret_NoWrappedDEK(t *testing.T) {
 	}
 }
 
+func TestConnectionHandler_GetConnectionChatSecret_KeyPendingPlaceholder(t *testing.T) {
+	s := setupConnectionTestSuite(t)
+
+	adminA := s.createTestUser("conn_chat_secret_adminA_pending", models.TierVouched, false)
+	adminA.VouchVerified = true
+	adminB := s.createTestUser("conn_chat_secret_adminB_pending", models.TierVouched, false)
+	adminB.VouchVerified = true
+	region := s.createTestRegion("Conn Chat Secret Region Pending", models.RegionTypeState, nil)
+
+	groupA := s.createTestGroup("Group Chat Secret A Pending", adminA.ID, []string{region.ID})
+	groupB := s.createTestGroup("Group Chat Secret B Pending", adminB.ID, []string{region.ID})
+	connectionID := s.formConnection(groupA.ID, groupB.ID)
+
+	sg, secret := s.createConnectionWithEncryptedSignalChat(connectionID, groupA.ID, adminA.ID, models.AccessTierMember)
+
+	// Add placeholder (empty wrapped_dek with rekey_needed) for adminB
+	ctx := context.Background()
+	_, _ = s.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at) VALUES (?, ?, ?, ?, ?)",
+		secret.ID, adminB.ID, "", true, time.Now().UTC())
+
+	defer s.cleanup([]string{adminA.ID, adminB.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID}, []string{connectionID})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/connections/"+connectionID+"/signal-groups/"+sg.ID+"/secret", nil)
+	q := req.URL.Query()
+	q.Set("id", connectionID)
+	q.Set("sgid", sg.ID)
+	req.URL.RawQuery = q.Encode()
+	req = req.WithContext(context.WithValue(req.Context(), middleware.UserContextKey, s.claimsForUser(adminB)))
+
+	rr := httptest.NewRecorder()
+	s.handler.GetConnectionChatSecret(rr, req)
+
+	if rr.Code != http.StatusConflict {
+		t.Errorf("Expected 409 for placeholder row, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var errResp map[string]interface{}
+	_ = json.NewDecoder(rr.Body).Decode(&errResp)
+	if errCode, ok := errResp["error"].(string); !ok || errCode != "key_pending" {
+		t.Errorf("Expected error code 'key_pending', got %v", errResp["error"])
+	}
+}
+
 func TestConnectionHandler_GetConnectionChatSecret_SuperuserBypass(t *testing.T) {
 	s := setupConnectionTestSuite(t)
 
