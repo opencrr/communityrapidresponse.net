@@ -290,17 +290,19 @@ email/username to prevent account enumeration attacks.
 ```
 
 **Anti-Enumeration Behavior:**
-- The response is byte-identical and uses the same 201 status code for both new accounts and 
-  duplicate email/username attempts.
-- `email_verification_sent` reflects whether email verification is enabled in the system, not 
-  the success of the account creation.
+- The response is byte-identical and uses the same 201 status code for both new accounts and
+duplicate email/username attempts when email verification is enabled and the send succeeds,
+or when verification is disabled.
+- `email_verification_sent` reflects whether email verification is enabled in the system, not
+the success of the account creation.
 - Attackers cannot determine from the response whether an email or username already exists.
+- No "account exists" email is sent to the existing owner (decision D7).
 
 **Residual Enumeration Vectors (Accepted):**
-- If email delivery fails, the client receives `email_verification_sent: false` vs. success case's `true`, 
-  which can reveal a new account was created. No send-failure email is sent (decision D7).
-- Response time may vary slightly between new and duplicate account registration due to password hashing, 
-  but this is acceptable trade-off for stronger security.
+- If email delivery fails on a new account, the client receives `email_verification_sent: false`
+vs. success case's `true`, which can reveal a new account was created.
+- The duplicate path skips token generation, user INSERT, and SMTP send entirely, so response
+timing can differ between the two cases.
 
 ## Errors
 

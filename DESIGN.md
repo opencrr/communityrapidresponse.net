@@ -987,9 +987,9 @@ Response: 201
 }
 ```
 
-Response is identical for both new and existing accounts (same JSON structure, same 201 status). `email_verification_sent` indicates whether email verification is enabled in the system. The message is identical in both cases, preventing attackers from determining whether an email or username exists.
+Response is identical for both new and existing accounts (same JSON structure, same 201 status code) when email verification is enabled and the send succeeds, or when verification is disabled. `email_verification_sent` indicates whether email verification is enabled in the system. The message is identical in both cases, preventing attackers from determining whether an email or username exists. No "account exists" email is sent (decision D7).
 
-**Residual enumeration vectors**: If email delivery fails, the client receives an `email_verification_sent: false` response (versus success case's `true`), which reveals a new account; this is accepted as residual. Response time may also differ slightly between new and duplicate account registration due to password hashing cost, but the security benefit of preventing enumeration outweighs this minor timing difference.
+**Residual enumeration vectors**: If email delivery fails on a new account, the client receives `email_verification_sent: false` (versus success case's `true`), which reveals a new account was created; this is accepted as residual. The duplicate path also skips token generation, user INSERT, and SMTP send entirely, so response timing can differ between the two cases.
 
 **POST /api/v1/auth/login**
 ```json
