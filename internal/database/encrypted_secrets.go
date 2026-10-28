@@ -176,6 +176,17 @@ func (r *EncryptedSecretRepository) GetWrappedDEK(ctx context.Context, secretID,
 	return wrappedDEK, err
 }
 
+// GetWrappedDEKStatus returns the wrapped DEK and rekey_needed flag for a secret-user pair.
+// Returns ErrEncryptedSecretNotFound if the row does not exist.
+func (r *EncryptedSecretRepository) GetWrappedDEKStatus(ctx context.Context, secretID, userID string) (wrappedDEK string, rekeyNeeded bool, err error) {
+	query := `SELECT wrapped_dek, rekey_needed FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?`
+	err = r.db.QueryRowContext(ctx, query, secretID, userID).Scan(&wrappedDEK, &rekeyNeeded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, ErrEncryptedSecretNotFound
+	}
+	return wrappedDEK, rekeyNeeded, err
+}
+
 // UpdatePayloadAndKeys atomically updates the encrypted payload and all wrapped keys
 func (r *EncryptedSecretRepository) UpdatePayloadAndKeys(ctx context.Context, secretID, payload, iv, updatedBy string, wrappedKeys []models.WrappedKeyEntry) error {
 	return r.db.Transaction(ctx, func(tx *sql.Tx) error {

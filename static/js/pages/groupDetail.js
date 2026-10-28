@@ -264,6 +264,7 @@ async function loadSignalGroups(groupId, isAdmin) {
         const privateKey = await getPrivateKey();
         const decryptedGroups = await Promise.all(signalGroups.map(async (sg) => {
             let link = null;
+            let keyPending = false;
             // For restricted-tier chats, fetch and decrypt the secret
             if (sg.access_tier !== 'open' && privateKey) {
                 let secretResp = null;
@@ -273,17 +274,22 @@ async function loadSignalGroups(groupId, isAdmin) {
                         link = await decryptSecret(secretResp.encrypted_payload, secretResp.encryption_iv, secretResp.wrapped_dek, privateKey);
                     }
                 } catch (e) {
-                    // Report undecryptable key once per secret per session
-                    if (secretResp && secretResp.secret_id && !reportedSecretsThisSession.has(secretResp.secret_id)) {
-                        reportedSecretsThisSession.add(secretResp.secret_id);
-                        try {
-                            await reportUndecryptable(secretResp.secret_id);
-                            toast.info('Your access is being restored. Please check back in a moment.');
-                        } catch { /* reporting failed, but don't block rendering */ }
+                    // Check if this is a key_pending error (409 Conflict with key_pending error code)
+                    if (e.status === 409 && e.data?.error === 'key_pending') {
+                        keyPending = true;
+                    } else {
+                        // Report undecryptable key once per secret per session
+                        if (secretResp && secretResp.secret_id && !reportedSecretsThisSession.has(secretResp.secret_id)) {
+                            reportedSecretsThisSession.add(secretResp.secret_id);
+                            try {
+                                await reportUndecryptable(secretResp.secret_id);
+                                toast.info('Your access is being restored. Please check back in a moment.');
+                            } catch { /* reporting failed, but don't block rendering */ }
+                        }
                     }
                 }
             }
-            return { ...sg, _decryptedLink: link };
+            return { ...sg, _decryptedLink: link, _keyPending: keyPending };
         }));
 
         const createBtn = isAdmin
@@ -306,7 +312,9 @@ async function loadSignalGroups(groupId, isAdmin) {
                                 ${sg.description ? `<p style="margin-top: var(--space-2); font-size: var(--font-size-sm); color: var(--color-gray-600);">${escapeHtml(sg.description)}</p>` : ''}
                                 ${sg.access_tier ? `<span class="tier-badge tier-badge--${escapeHtml(sg.access_tier)}">${formatAccessTier(sg.access_tier)}</span>` : ''}
                                 <div class="group-invite" style="margin-top: var(--space-3);">
-                                    ${sg._decryptedLink ? `
+                                    ${sg._keyPending ? `
+                                        <span class="group-invite__status" style="font-size: var(--font-size-sm); color: var(--color-warning);">Access is being set up by another member; check back soon.</span>
+                                    ` : sg._decryptedLink ? `
                                         <span class="group-invite__link">${escapeHtml(sg._decryptedLink)}</span>
                                         <button class="btn btn--sm btn--secondary copy-link-btn" data-link="${escapeHtml(sg._decryptedLink)}">Copy</button>
                                     ` : sg.access_tier === 'open' && sg.plaintext_invite_link ? `

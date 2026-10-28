@@ -3,6 +3,7 @@ package handlers
 import (
 	"crypto/rsa"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 
 // EncryptionHandler handles encryption key management endpoints
 type EncryptionHandler struct {
+	db                  *database.DB
 	encryptionKeyRepo   *database.EncryptionKeyRepository
 	encryptedSecretRepo *database.EncryptedSecretRepository
 	regionRepo          *database.RegionRepository
@@ -31,6 +33,7 @@ type EncryptionHandler struct {
 
 // NewEncryptionHandler creates a new encryption handler
 func NewEncryptionHandler(
+	db *database.DB,
 	encryptionKeyRepo *database.EncryptionKeyRepository,
 	encryptedSecretRepo *database.EncryptedSecretRepository,
 	regionRepo *database.RegionRepository,
@@ -42,6 +45,7 @@ func NewEncryptionHandler(
 	auditRepo *database.AuditRepository,
 ) *EncryptionHandler {
 	return &EncryptionHandler{
+		db:                  db,
 		encryptionKeyRepo:   encryptionKeyRepo,
 		encryptedSecretRepo: encryptedSecretRepo,
 		regionRepo:          regionRepo,
@@ -136,8 +140,43 @@ func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 		KeyIV:             req.KeyIV,
 	}
 
-	if err := h.encryptionKeyRepo.Create(r.Context(), key); err != nil {
-		writeServerError(w, r, err, "Failed to store encryption keys", "encryption", "upload_keys")
+	// Check if user already has encryption keys (for first-upload detection)
+	_, existingErr := h.encryptionKeyRepo.GetByUserID(r.Context(), claims.UserID)
+	if existingErr != nil && !errors.Is(existingErr, database.ErrEncryptionKeyNotFound) {
+		writeServerError(w, r, existingErr, "Failed to check existing encryption keys", "encryption", "upload_keys")
+		return
+	}
+	isFirstUpload := errors.Is(existingErr, database.ErrEncryptionKeyNotFound)
+
+	// Get user groups outside transaction (only needed on first upload)
+	var userGroups []*models.Group
+	if isFirstUpload {
+		var err error
+		userGroups, err = h.groupRepo.GetUserGroups(r.Context(), claims.UserID)
+		if err != nil {
+			writeServerError(w, r, err, "Failed to get user groups", "encryption", "upload_keys")
+			return
+		}
+	}
+
+	// Run key insert and placeholder inserts atomically in a single transaction
+	if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
+		if err := h.encryptionKeyRepo.CreateTx(r.Context(), tx, key); err != nil {
+			return err
+		}
+
+		// Create placeholders only on first upload, for all groups the user is a member of
+		if isFirstUpload {
+			for _, group := range userGroups {
+				if err := h.encryptedSecretRepo.InsertMembershipPlaceholders(r.Context(), tx, claims.UserID, group.ID); err != nil {
+					return err
+				}
+			}
+		}
+
+		return nil
+	}); err != nil {
+		writeServerError(w, r, err, "Failed to store keys and create placeholders", "encryption", "upload_keys")
 		return
 	}
 
