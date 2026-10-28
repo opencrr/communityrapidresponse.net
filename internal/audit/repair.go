@@ -192,15 +192,38 @@ func repairCity(ctx context.Context, db *database.DB, regionRepo *database.Regio
 	// boundary contains the city, otherwise resolve it from the city's location
 	// (outside the transaction, since it is an external call).
 	var existingCountyID sql.NullString
-	err = db.QueryRowContext(ctx, `
+	countyRows, err := db.QueryContext(ctx, `
 		SELECT c.id FROM geographic_regions c
 		WHERE c.region_type = 'county' AND c.parent_region_id = ? AND c.geometry IS NOT NULL
 		AND ST_Contains(c.geometry, (SELECT ST_PointOnSurface(geometry) FROM geographic_regions WHERE id = ?))
 		ORDER BY c.id
-		LIMIT 1
-	`, correct.id, cityID).Scan(&existingCountyID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		LIMIT 2
+	`, correct.id, cityID)
+	if err != nil {
 		return 0, fmt.Errorf("failed to query containing county: %w", err)
+	}
+	var containing []string
+	for countyRows.Next() {
+		var id string
+		if scanErr := countyRows.Scan(&id); scanErr != nil {
+			_ = countyRows.Close()
+			return 0, fmt.Errorf("failed to scan county: %w", scanErr)
+		}
+		containing = append(containing, id)
+	}
+	if err = countyRows.Err(); err != nil {
+		_ = countyRows.Close()
+		return 0, fmt.Errorf("failed to read counties: %w", err)
+	}
+	if err = countyRows.Close(); err != nil {
+		return 0, fmt.Errorf("failed to close counties: %w", err)
+	}
+	switch len(containing) {
+	case 0:
+	case 1:
+		existingCountyID = sql.NullString{String: containing[0], Valid: true}
+	default:
+		return 0, manualReview("more than one county under the correct state contains the city; ambiguous")
 	}
 
 	var boundary *services.CountyBoundary
@@ -294,22 +317,28 @@ func repairCity(ctx context.Context, db *database.DB, regionRepo *database.Regio
 // fixMemberships updates ancestor membership rows for members of the repaired
 // city, inside the repair transaction. The reparent must already have been
 // applied. user_regions has no provenance column, so "created only as an
-// ancestor row" is inferred conservatively. An old county/state row is removed
-// only when it is non-admin and the user has no membership anywhere else under
-// that region (outside the repaired city's own subtree). Admin rows and rows
-// backed by any other membership are kept. Members also get ancestor rows for
-// the new county and state, mirroring what verification creates.
+// ancestor row" is inferred conservatively from how ancestor rows are
+// generated (migration 031: they copy is_admin and verification_status from the
+// child membership). An old county/state row is removed only when it mirrors the
+// user's city membership (same is_admin and status) and the user has no
+// membership anywhere else under that region (outside the repaired city's own
+// subtree). Rows that differ from the city membership, or are backed by any
+// other membership, are independent and kept. Members also get ancestor rows
+// for the new county and state with the same is_admin/status propagation.
 // It returns the number of rows removed.
 func fixMemberships(ctx context.Context, tx *sql.Tx, cityID, oldCountyID, oldStateID, newCountyID, newStateID string) (int, error) {
-	type member struct{ userID, status string }
-	rows, err := tx.QueryContext(ctx, `SELECT user_id, verification_status FROM user_regions WHERE region_id = ?`, cityID)
+	type member struct {
+		userID, status string
+		isAdmin        bool
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT user_id, verification_status, is_admin FROM user_regions WHERE region_id = ?`, cityID)
 	if err != nil {
 		return 0, fmt.Errorf("failed to list city members: %w", err)
 	}
 	var members []member
 	for rows.Next() {
 		var m member
-		if scanErr := rows.Scan(&m.userID, &m.status); scanErr != nil {
+		if scanErr := rows.Scan(&m.userID, &m.status, &m.isAdmin); scanErr != nil {
 			_ = rows.Close()
 			return 0, fmt.Errorf("failed to scan city member: %w", scanErr)
 		}
@@ -336,7 +365,10 @@ func fixMemberships(ctx context.Context, tx *sql.Tx, cityID, oldCountyID, oldSta
 			if stale.keep {
 				continue
 			}
-			res, err := tx.ExecContext(ctx, `DELETE FROM user_regions WHERE user_id = ? AND region_id = ? AND is_admin = FALSE`, m.userID, stale.regionID)
+			res, err := tx.ExecContext(ctx, `
+				DELETE FROM user_regions
+				WHERE user_id = ? AND region_id = ? AND is_admin = ? AND verification_status = ?
+			`, m.userID, stale.regionID, m.isAdmin, m.status)
 			if err != nil {
 				return 0, fmt.Errorf("failed to delete stale membership: %w", err)
 			}
@@ -350,9 +382,9 @@ func fixMemberships(ctx context.Context, tx *sql.Tx, cityID, oldCountyID, oldSta
 		for _, regionID := range []string{newCountyID, newStateID} {
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at)
-				VALUES (?, ?, ?, FALSE, ?, ?)
+				VALUES (?, ?, ?, ?, ?, ?)
 				ON DUPLICATE KEY UPDATE id = id
-			`, uuid.New().String(), m.userID, regionID, m.status, time.Now().UTC()); err != nil {
+			`, uuid.New().String(), m.userID, regionID, m.isAdmin, m.status, time.Now().UTC()); err != nil {
 				return 0, fmt.Errorf("failed to add ancestor membership: %w", err)
 			}
 		}

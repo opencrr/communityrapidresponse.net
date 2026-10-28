@@ -390,6 +390,26 @@ func addMembership(t *testing.T, db *database.DB, userID, regionID string, isAdm
 	}
 }
 
+func addMembershipStatus(t *testing.T, db *database.DB, userID, regionID string, isAdmin bool, status string) {
+	t.Helper()
+	_, err := db.ExecContext(context.Background(), `
+		INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at)
+		VALUES (?, ?, ?, ?, ?, NOW())
+	`, uuid.New().String(), userID, regionID, isAdmin, status)
+	if err != nil {
+		t.Fatalf("Failed to add membership: %v", err)
+	}
+}
+
+func isAdminMember(t *testing.T, db *database.DB, userID, regionID string) bool {
+	t.Helper()
+	var admin bool
+	if err := db.QueryRowContext(context.Background(), "SELECT is_admin FROM user_regions WHERE user_id = ? AND region_id = ?", userID, regionID).Scan(&admin); err != nil {
+		t.Fatalf("Failed to query admin flag: %v", err)
+	}
+	return admin
+}
+
 func hasMembership(t *testing.T, db *database.DB, userID, regionID string) bool {
 	t.Helper()
 	var n int
@@ -449,11 +469,20 @@ func TestIntegrationAuditRepairMisparentedCity(t *testing.T) {
 	u1 := testutil.CreateTestUser(t, db, models.TierPostcard)
 	u2 := testutil.CreateTestUser(t, db, models.TierPostcard)
 	u3 := testutil.CreateTestUser(t, db, models.TierPostcard)
+	// u4: admin city member whose admin ancestor rows (copied per migration 031) are stale.
+	// u5: city member with an independent pending county row that differs from the city row.
+	u4 := testutil.CreateTestUser(t, db, models.TierPostcard)
+	u5 := testutil.CreateTestUser(t, db, models.TierPostcard)
 	t.Cleanup(func() {
-		for _, u := range []*models.User{u1, u2, u3} {
+		for _, u := range []*models.User{u1, u2, u3, u4, u5} {
 			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", u.ID)
 		}
 	})
+	addMembership(t, db, u4.ID, f.city.ID, true)
+	addMembership(t, db, u4.ID, f.countyWrong.ID, true)
+	addMembership(t, db, u4.ID, f.stateWrong.ID, true)
+	addMembership(t, db, u5.ID, f.city.ID, false)
+	addMembershipStatus(t, db, u5.ID, f.countyWrong.ID, false, "pending")
 	for _, u := range []*models.User{u1, u2, u3} {
 		addMembership(t, db, u.ID, f.city.ID, false)
 		addMembership(t, db, u.ID, f.countyWrong.ID, u == u3)
@@ -555,6 +584,15 @@ func TestIntegrationAuditRepairMisparentedCity(t *testing.T) {
 		if hasMembership(t, db, u3.ID, f.stateWrong.ID) {
 			t.Error("u3 stale state row was not removed")
 		}
+		if hasMembership(t, db, u4.ID, f.countyWrong.ID) || hasMembership(t, db, u4.ID, f.stateWrong.ID) {
+			t.Error("u4 stale admin ancestor rows were not removed")
+		}
+		if !hasMembership(t, db, u5.ID, f.countyWrong.ID) {
+			t.Error("u5 independent differing county row was removed")
+		}
+		if !isAdminMember(t, db, u4.ID, countyID) || !isAdminMember(t, db, u4.ID, f.stateRight.ID) {
+			t.Error("u4 new ancestor rows did not propagate admin flag")
+		}
 		// New ancestors and city membership.
 		for _, u := range []*models.User{u1, u2, u3} {
 			if !hasMembership(t, db, u.ID, f.city.ID) || !hasMembership(t, db, u.ID, countyID) || !hasMembership(t, db, u.ID, f.stateRight.ID) {
@@ -644,5 +682,40 @@ func TestIntegrationAuditRepairSkipsUndeterminableState(t *testing.T) {
 	}
 	if parent != f.countyWrong.ID || len(calls) != 0 {
 		t.Error("Skipped city was modified or county lookup was called")
+	}
+}
+
+// TestIntegrationAuditRepairSkipsAmbiguousCounty verifies a city contained by
+// several county boundaries under the correct state is left for manual review.
+func TestIntegrationAuditRepairSkipsAmbiguousCounty(t *testing.T) {
+	db := newRepairTestDB(t)
+	ctx := context.Background()
+	f := seedRepairFixture(t, db, 3)
+	repo := database.NewRegionRepository(db)
+
+	base := float64(100 + 20*3)
+	geo := fmt.Sprintf(`{"type":"Polygon","coordinates":[[[%f,11],[%f,11],[%f,12],[%f,12],[%f,11]]]}`,
+		base+0.5, base+3, base+3, base+0.5, base+0.5)
+	for _, name := range []string{"Overlap A", "Overlap B"} {
+		c := &models.GeographicRegion{Name: name, RegionType: models.RegionTypeCounty, ParentRegionID: &f.stateRight.ID, CreatedAt: testNow()}
+		if err := repo.CreateWithOptionalGeometry(ctx, c, geo); err != nil {
+			t.Fatalf("Failed to create county: %v", err)
+		}
+	}
+
+	var calls [][2]float64
+	result, err := audit.RepairWithApply(ctx, db, countyMock("X", &calls), audit.RepairOptions{CityIDs: []string{f.city.ID}})
+	if err != nil {
+		t.Fatalf("Repair failed: %v", err)
+	}
+	if len(result.Skipped) != 1 || len(result.Repaired) != 0 || len(result.Errors) != 0 {
+		t.Fatalf("Expected city skipped, got %+v", result)
+	}
+	var parent string
+	if err := db.QueryRowContext(ctx, "SELECT parent_region_id FROM geographic_regions WHERE id = ?", f.city.ID).Scan(&parent); err != nil {
+		t.Fatalf("Failed to query city: %v", err)
+	}
+	if parent != f.countyWrong.ID {
+		t.Error("Ambiguous city was modified")
 	}
 }
