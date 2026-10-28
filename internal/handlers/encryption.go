@@ -25,6 +25,7 @@ type EncryptionHandler struct {
 	groupRepo           *database.GroupRepository
 	signalGroupRepo     *database.SignalGroupRepository
 	connectionRepo      *database.ConnectionRepository
+	auditRepo           *database.AuditRepository
 	notificationService NotificationServiceInterface
 }
 
@@ -38,6 +39,7 @@ func NewEncryptionHandler(
 	groupRepo *database.GroupRepository,
 	signalGroupRepo *database.SignalGroupRepository,
 	connectionRepo *database.ConnectionRepository,
+	auditRepo *database.AuditRepository,
 ) *EncryptionHandler {
 	return &EncryptionHandler{
 		encryptionKeyRepo:   encryptionKeyRepo,
@@ -48,6 +50,7 @@ func NewEncryptionHandler(
 		groupRepo:           groupRepo,
 		signalGroupRepo:     signalGroupRepo,
 		connectionRepo:      connectionRepo,
+		auditRepo:           auditRepo,
 	}
 }
 
@@ -84,6 +87,18 @@ func validatePublicKey(publicKeyStr string) error {
 	return nil
 }
 
+// validateWrappedDEK validates that a wrapped DEK base64-decodes to exactly 256 bytes (RSA-2048 modulus)
+func validateWrappedDEK(wrappedDEK string) error {
+	decoded, err := base64.StdEncoding.DecodeString(wrappedDEK)
+	if err != nil {
+		return errors.New("invalid_wrapped_key: malformed base64")
+	}
+	if len(decoded) != 256 {
+		return errors.New("invalid_wrapped_key: wrapped key must be exactly 256 bytes")
+	}
+	return nil
+}
+
 // UploadKeys handles POST /api/v1/encryption/keys — upload public key + wrapped backup
 func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetUserFromContext(r.Context())
@@ -110,6 +125,11 @@ func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 
 	if err := validatePublicKey(req.PublicKey); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_public_key", err.Error())
+		return
+	}
+
+	if err := validateWrappedDEK(req.WrappedPrivateKey); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_wrapped_key", err.Error())
 		return
 	}
 
@@ -222,6 +242,11 @@ func (h *EncryptionHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 
 	if err := validatePublicKey(req.PublicKey); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_public_key", err.Error())
+		return
+	}
+
+	if err := validateWrappedDEK(req.WrappedPrivateKey); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_wrapped_key", err.Error())
 		return
 	}
 
@@ -511,10 +536,27 @@ func (h *EncryptionHandler) SubmitRekeys(w http.ResponseWriter, r *http.Request)
 			slog.WarnContext(r.Context(), "rejecting re-key: pair not in caller's pending set", "secret_id", entry.SecretID, "target_user_id", entry.TargetUserID, "caller_id", claims.UserID)
 			continue
 		}
+
+		if err := validateWrappedDEK(entry.WrappedDEK); err != nil {
+			slog.WarnContext(r.Context(), "rejecting re-key: invalid wrapped key length", "secret_id", entry.SecretID, "target_user_id", entry.TargetUserID, "error", err)
+			continue
+		}
+
 		if err := h.encryptedSecretRepo.SubmitRekey(r.Context(), entry.SecretID, entry.TargetUserID, entry.WrappedDEK); err != nil {
 			slog.ErrorContext(r.Context(), "failed to submit re-key", "secret_id", entry.SecretID, "target_user_id", entry.TargetUserID, "error", err)
 			continue
 		}
+
+		if h.auditRepo != nil {
+			auditDetails := map[string]interface{}{
+				"target_user_id": entry.TargetUserID,
+				"secret_id":      entry.SecretID,
+			}
+			if err := h.auditRepo.Log(r.Context(), &claims.UserID, "rekey_submit", nil, &entry.SecretID, auditDetails); err != nil {
+				slog.WarnContext(r.Context(), "failed to log rekey audit", "error", err)
+			}
+		}
+
 		successCount++
 	}
 
@@ -581,7 +623,10 @@ func (h *EncryptionHandler) SubmitGroupRotation(w http.ResponseWriter, r *http.R
 	for _, wk := range req.WrappedKeys {
 		if wk.UserID == claims.UserID {
 			callerIncluded = true
-			break
+		}
+		if err := validateWrappedDEK(wk.WrappedDEK); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_wrapped_key", err.Error())
+			return
 		}
 	}
 	if !callerIncluded {
@@ -613,5 +658,47 @@ func (h *EncryptionHandler) SubmitGroupRotation(w http.ResponseWriter, r *http.R
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"rotated": true,
+	})
+}
+
+// ReportUndecryptable handles POST /api/v1/encryption/report-undecryptable
+// Sets rekey_needed = TRUE on the caller's own encrypted_secret_keys row for a specific secret.
+// This allows the caller to self-report that they have an undecryptable key and need a new one.
+// Idempotent and only affects the caller's own access.
+func (h *EncryptionHandler) ReportUndecryptable(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.GetUserFromContext(r.Context())
+	if claims == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
+		return
+	}
+
+	var req map[string]string
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Invalid request body")
+		return
+	}
+
+	secretID := req["secret_id"]
+	if secretID == "" {
+		writeError(w, http.StatusBadRequest, "validation_error", "secret_id is required")
+		return
+	}
+
+	if h.encryptedSecretRepo == nil {
+		writeError(w, http.StatusInternalServerError, "server_error", "Encryption not available")
+		return
+	}
+
+	if err := h.encryptedSecretRepo.FlagRekeyForCaller(r.Context(), secretID, claims.UserID); err != nil {
+		if errors.Is(err, database.ErrEncryptedSecretNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "No key found for this secret")
+			return
+		}
+		writeServerError(w, r, err, "Failed to flag undecryptable key", "encryption", "report_undecryptable")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"flagged": true,
 	})
 }

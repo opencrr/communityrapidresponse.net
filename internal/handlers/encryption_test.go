@@ -115,7 +115,8 @@ func setupEncryptionTestSuite(t *testing.T) *encryptionTestSuite {
 	connectionRepo := database.NewConnectionRepository(&database.DB{DB: keyDB})
 
 	userRepo := database.NewUserRepository(&database.DB{DB: keyDB})
-	handler := NewEncryptionHandler(keyRepo, secretRepo, regionRepo, schoolRepo, userRepo, groupRepo, signalGroupRepo, connectionRepo)
+	auditRepo := database.NewAuditRepository(&database.DB{DB: keyDB})
+	handler := NewEncryptionHandler(keyRepo, secretRepo, regionRepo, schoolRepo, userRepo, groupRepo, signalGroupRepo, connectionRepo, auditRepo)
 
 	return &encryptionTestSuite{
 		handler:    handler,
@@ -138,7 +139,7 @@ func setupEncryptionTestSuiteNoSecretRepo(t *testing.T) *encryptionTestSuite {
 	t.Cleanup(func() { _ = keyDB.Close() })
 
 	keyRepo := database.NewEncryptionKeyRepository(&database.DB{DB: keyDB})
-	handler := NewEncryptionHandler(keyRepo, nil, nil, nil, nil, nil, nil, nil)
+	handler := NewEncryptionHandler(keyRepo, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	return &encryptionTestSuite{
 		handler: handler,
@@ -2974,5 +2975,178 @@ func TestEncryptionHandler_SubmitGroupRotation_MissingAuth(t *testing.T) {
 
 	if recorder.Code != http.StatusUnauthorized {
 		t.Errorf("expected status %d, got %d", http.StatusUnauthorized, recorder.Code)
+	}
+}
+
+// =============================================================================
+// Wrapped DEK Validation Tests
+// =============================================================================
+
+func TestEncryptionHandler_SubmitRekeys_WrongLengthWrappedKey(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	// Generate a wrapped key that's not exactly 256 bytes after base64 decoding
+	wrongLengthKey := base64.StdEncoding.EncodeToString(make([]byte, 200)) // 200 bytes, not 256
+
+	suite.secretMock.ExpectQuery("SELECT DISTINCT").
+		WithArgs("user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"secret_id", "target_user_id"}).AddRow("secret-1", "user-456"))
+
+	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
+		Rekeys: []models.RekeyEntry{
+			{
+				SecretID:     "secret-1",
+				TargetUserID: "user-456",
+				WrappedDEK:   wrongLengthKey,
+			},
+		},
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/rekey", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.SubmitRekeys(recorder, req)
+
+	if recorder.Code != http.StatusOK {
+		t.Errorf("expected status %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+
+	body := parseResponseBody(t, recorder)
+	if rekeyed, ok := body["rekeyed"]; ok {
+		if rekeyed != float64(0) {
+			t.Errorf("expected 0 rekeyed entries due to invalid wrapped key length, got %v", rekeyed)
+		}
+	}
+}
+
+func TestEncryptionHandler_UploadKeys_InvalidWrappedKeyLength(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+	validPublicKey := generateTestRSA2048PublicKey(t)
+
+	// Create a wrapped key that doesn't decode to exactly 256 bytes
+	invalidWrappedKey := base64.StdEncoding.EncodeToString(make([]byte, 200))
+
+	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
+		PublicKey:         validPublicKey,
+		WrappedPrivateKey: invalidWrappedKey,
+		KeySalt:           "test-salt",
+		KeyIV:             "test-iv",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/keys", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.UploadKeys(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d: %s", http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	}
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "invalid_wrapped_key" {
+		t.Errorf("expected invalid_wrapped_key error, got %v", body["error"])
+	}
+}
+
+func TestEncryptionHandler_SubmitGroupRotation_InvalidWrappedKeyLength(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	// Create wrapped keys with wrong lengths
+	validWrappedKey := base64.StdEncoding.EncodeToString(make([]byte, 256))
+	invalidWrappedKey := base64.StdEncoding.EncodeToString(make([]byte, 200))
+
+	requestBody, _ := json.Marshal(models.SubmitGroupRotationRequest{
+		SecretID:         "secret-1",
+		EncryptedPayload: "new-payload",
+		EncryptionIV:     "new-iv",
+		WrappedKeys: []models.WrappedKeyEntry{
+			{UserID: "user-123", WrappedDEK: validWrappedKey},
+			{UserID: "user-456", WrappedDEK: invalidWrappedKey},
+		},
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/group-rekey", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.SubmitGroupRotation(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d: %s", http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	}
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "invalid_wrapped_key" {
+		t.Errorf("expected invalid_wrapped_key error, got %v", body["error"])
+	}
+}
+
+// =============================================================================
+// ReportUndecryptable Tests
+// =============================================================================
+
+func TestEncryptionHandler_ReportUndecryptable_Success(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
+		WithArgs("secret-1", "user-123").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	requestBody, _ := json.Marshal(map[string]string{
+		"secret_id": "secret-1",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/report-undecryptable", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.ReportUndecryptable(recorder, req)
+
+	if recorder.Code != http.StatusOK {
+		t.Errorf("expected status %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+	body := parseResponseBody(t, recorder)
+	if body["flagged"] != true {
+		t.Errorf("expected flagged=true, got %v", body["flagged"])
+	}
+}
+
+func TestEncryptionHandler_ReportUndecryptable_NotFound(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
+		WithArgs("secret-1", "user-123").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	requestBody, _ := json.Marshal(map[string]string{
+		"secret_id": "secret-1",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/report-undecryptable", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.ReportUndecryptable(recorder, req)
+
+	if recorder.Code != http.StatusNotFound {
+		t.Errorf("expected status %d, got %d: %s", http.StatusNotFound, recorder.Code, recorder.Body.String())
+	}
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "not_found" {
+		t.Errorf("expected not_found error, got %v", body["error"])
+	}
+}
+
+func TestEncryptionHandler_ReportUndecryptable_MissingSecretID(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	requestBody, _ := json.Marshal(map[string]string{})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/report-undecryptable", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.ReportUndecryptable(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d: %s", http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	}
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "validation_error" {
+		t.Errorf("expected validation_error, got %v", body["error"])
 	}
 }

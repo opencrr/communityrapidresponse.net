@@ -218,6 +218,29 @@ func (r *EncryptedSecretRepository) FlagRekeyForUser(ctx context.Context, userID
 	return err
 }
 
+// FlagRekeyForCaller sets rekey_needed=TRUE on a specific secret for the caller only.
+// Returns ErrEncryptedSecretNotFound if the caller has no key for this secret.
+// This is idempotent.
+func (r *EncryptedSecretRepository) FlagRekeyForCaller(ctx context.Context, secretID, userID string) error {
+	query := `
+		UPDATE encrypted_secret_keys
+		SET rekey_needed = TRUE
+		WHERE secret_id = ? AND user_id = ?
+	`
+	result, err := r.db.ExecContext(ctx, query, secretID, userID)
+	if err != nil {
+		return err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return ErrEncryptedSecretNotFound
+	}
+	return nil
+}
+
 // GetPendingRekeys returns secrets where another user needs re-keying and the calling user has a valid key.
 // Also returns the calling user's wrapped DEK so they can unwrap and re-wrap for the target.
 // Covers both signal-group and meshtastic-channel scoped secrets.

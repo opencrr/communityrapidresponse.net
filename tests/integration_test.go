@@ -104,7 +104,7 @@ func SetupIntegrationTest(t *testing.T) *IntegrationTestSuite {
 	)
 
 	connectionRepo := database.NewConnectionRepository(db)
-	encryptionHandler := handlers.NewEncryptionHandler(encryptionKeyRepo, encryptedSecretRepo, regionRepo, schoolRepo, userRepo, communityGroupRepo, groupRepo, connectionRepo)
+	encryptionHandler := handlers.NewEncryptionHandler(encryptionKeyRepo, encryptedSecretRepo, regionRepo, schoolRepo, userRepo, communityGroupRepo, groupRepo, connectionRepo, auditRepo)
 
 	// Create router (rate limiting disabled for tests)
 	router := handlers.NewRouter(

@@ -2761,3 +2761,127 @@ func TestRevokeGroupSecretKeysForUser_ConnectionChat(t *testing.T) {
 		}
 	}
 }
+
+// TestFlagRekeyForCaller tests that FlagRekeyForCaller sets rekey_needed=TRUE only for the caller's row
+func TestFlagRekeyForCaller(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	repo := NewEncryptedSecretRepository(db)
+
+	user1 := encCreateUser(t, db, "flagrekey_u1")
+	user2 := encCreateUser(t, db, "flagrekey_u2")
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", user1.ID, user2.ID)
+	}()
+
+	// Create a secret
+	secret := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		EncryptedPayload: "payload",
+		EncryptionIV:     "iv",
+		UpdatedBy:        user1.ID,
+	}
+	wrappedKeys := []models.WrappedKeyEntry{
+		{UserID: user1.ID, WrappedDEK: "dek_u1"},
+		{UserID: user2.ID, WrappedDEK: "dek_u2"},
+	}
+	if err := repo.Create(ctx, secret, wrappedKeys); err != nil {
+		t.Fatalf("Failed to create secret: %v", err)
+	}
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id = ?", secret.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id = ?", secret.ID)
+	}()
+
+	// Flag rekey for user1 only
+	if err := repo.FlagRekeyForCaller(ctx, secret.ID, user1.ID); err != nil {
+		t.Fatalf("FlagRekeyForCaller failed: %v", err)
+	}
+
+	// Verify user1's flag is set
+	var user1Flag bool
+	if err := db.QueryRowContext(ctx, `
+		SELECT rekey_needed FROM encrypted_secret_keys
+		WHERE secret_id = ? AND user_id = ?
+	`, secret.ID, user1.ID).Scan(&user1Flag); err != nil {
+		t.Fatalf("Failed to check user1 rekey_needed: %v", err)
+	}
+	if !user1Flag {
+		t.Errorf("expected user1 rekey_needed=TRUE, got FALSE")
+	}
+
+	// Verify user2's flag is NOT set
+	var user2Flag bool
+	if err := db.QueryRowContext(ctx, `
+		SELECT rekey_needed FROM encrypted_secret_keys
+		WHERE secret_id = ? AND user_id = ?
+	`, secret.ID, user2.ID).Scan(&user2Flag); err != nil {
+		t.Fatalf("Failed to check user2 rekey_needed: %v", err)
+	}
+	if user2Flag {
+		t.Errorf("expected user2 rekey_needed=FALSE, got TRUE")
+	}
+}
+
+// TestFlagRekeyForCaller_NotFound tests that FlagRekeyForCaller returns error when secret/user pair doesn't exist
+func TestFlagRekeyForCaller_NotFound(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	repo := NewEncryptedSecretRepository(db)
+
+	// Try to flag rekey for a non-existent secret/user pair
+	err := repo.FlagRekeyForCaller(ctx, "nonexistent-secret", "nonexistent-user")
+	if err != ErrEncryptedSecretNotFound {
+		t.Errorf("expected ErrEncryptedSecretNotFound, got %v", err)
+	}
+}
+
+// TestFlagRekeyForCaller_Idempotent tests that FlagRekeyForCaller is idempotent
+func TestFlagRekeyForCaller_Idempotent(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	repo := NewEncryptedSecretRepository(db)
+
+	user1 := encCreateUser(t, db, "flagrekey_idem")
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user1.ID)
+	}()
+
+	// Create a secret
+	secret := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		EncryptedPayload: "payload",
+		EncryptionIV:     "iv",
+		UpdatedBy:        user1.ID,
+	}
+	wrappedKeys := []models.WrappedKeyEntry{
+		{UserID: user1.ID, WrappedDEK: "dek_u1"},
+	}
+	if err := repo.Create(ctx, secret, wrappedKeys); err != nil {
+		t.Fatalf("Failed to create secret: %v", err)
+	}
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id = ?", secret.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id = ?", secret.ID)
+	}()
+
+	// Flag rekey twice
+	if err := repo.FlagRekeyForCaller(ctx, secret.ID, user1.ID); err != nil {
+		t.Fatalf("First FlagRekeyForCaller failed: %v", err)
+	}
+	if err := repo.FlagRekeyForCaller(ctx, secret.ID, user1.ID); err != nil {
+		t.Fatalf("Second FlagRekeyForCaller (idempotent) failed: %v", err)
+	}
+
+	// Verify flag is still set
+	var flag bool
+	if err := db.QueryRowContext(ctx, `
+		SELECT rekey_needed FROM encrypted_secret_keys
+		WHERE secret_id = ? AND user_id = ?
+	`, secret.ID, user1.ID).Scan(&flag); err != nil {
+		t.Fatalf("Failed to check rekey_needed: %v", err)
+	}
+	if !flag {
+		t.Errorf("expected rekey_needed=TRUE after idempotent calls, got FALSE")
+	}
+}

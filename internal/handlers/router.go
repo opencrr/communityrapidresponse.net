@@ -152,6 +152,7 @@ func (r *Router) Setup() http.Handler {
 	r.mux.HandleFunc("/api/v1/encryption/public-keys", r.authenticated(r.methodHandler(http.MethodGet, r.handleEncryptionPublicKeys)))
 	r.mux.HandleFunc("/api/v1/encryption/pending-rekeys", r.authenticated(r.methodHandler(http.MethodGet, r.handleEncryptionPendingRekeys)))
 	r.mux.HandleFunc("/api/v1/encryption/rekey", r.authenticated(r.methodHandler(http.MethodPost, r.handleEncryptionRekey)))
+	r.mux.HandleFunc("/api/v1/encryption/report-undecryptable", r.authenticated(r.methodHandler(http.MethodPost, r.encryption.ReportUndecryptable)))
 	r.mux.HandleFunc("/api/v1/encryption/pending-group-rotations", r.authenticated(r.methodHandler(http.MethodGet, r.handleEncryptionPendingGroupRotations)))
 	r.mux.HandleFunc("/api/v1/encryption/group-rekey", r.authenticated(r.methodHandler(http.MethodPost, r.handleEncryptionGroupRekey)))
 
