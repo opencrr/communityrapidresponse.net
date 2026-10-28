@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,9 +31,15 @@ func Logger(next http.Handler) http.Handler {
 
 		next.ServeHTTP(wrapped, r)
 
+		// Redact sensitive path segments (e.g., tokens in /groups/join/*)
+		logPath := r.URL.Path
+		if strings.HasPrefix(logPath, "/api/v1/groups/join/") {
+			logPath = "/api/v1/groups/join/[REDACTED]"
+		}
+
 		slog.Info("http request",
 			"method", r.Method,
-			"path", r.URL.Path,
+			"path", logPath,
 			"status", wrapped.status,
 			"duration_ms", time.Since(start).Milliseconds(),
 			"remote_addr", r.RemoteAddr,

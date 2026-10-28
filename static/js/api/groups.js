@@ -19,7 +19,7 @@ export async function leaveGroup(id) { return post(`/groups/${id}/leave`); }
 // Invite links
 export async function createInviteLink(groupId, data = {}) { return post(`/groups/${groupId}/invite-links`, data); }
 export async function listInviteLinks(groupId) { return get(`/groups/${groupId}/invite-links`); }
-export async function joinViaLink(token) { return post(`/groups/join/${token}`); }
+export async function joinViaLink(token) { return post('/groups/join', { token }); }
 
 // Invitations
 export async function createInvitation(groupId, data) { return post(`/groups/${groupId}/invitations`, data); }

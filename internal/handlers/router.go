@@ -762,13 +762,17 @@ func (r *Router) handleGroupByID(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// Check for join sub-route: /api/v1/groups/join/{token}
-	// Here groupID == "join" and parts[1] is the token
-	if groupID == "join" && len(parts) >= 2 {
-		q := req.URL.Query()
-		q.Set("token", parts[1])
-		req.URL.RawQuery = q.Encode()
+	// Check for join sub-route: /api/v1/groups/join
+	// Token is now passed in the request body for security
+	if groupID == "join" {
+		if len(parts) >= 2 {
+			// Old path-based route /api/v1/groups/join/{token} — deprecated for security
+			// Return 404 to indicate this endpoint is no longer available
+			writeError(w, http.StatusNotFound, "not_found", "Invite link not found")
+			return
+		}
 
+		// New body-based route: POST /api/v1/groups/join
 		if req.Method == http.MethodPost {
 			r.authenticated(r.groups.JoinViaLink)(w, req)
 			return
