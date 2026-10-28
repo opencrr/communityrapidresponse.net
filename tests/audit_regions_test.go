@@ -435,9 +435,9 @@ func TestIntegrationAuditRepairMisparentedCity(t *testing.T) {
 	// Create a test user first
 	testUserID := "test-user-for-deletion"
 	_, err = db.ExecContext(ctx, `
-		INSERT INTO users (id, email, password_hash, is_verified, created_at, updated_at)
-		VALUES (?, ?, ?, 1, NOW(), NOW())
-	`, testUserID, "test@example.com", "dummy_hash")
+		INSERT INTO users (id, email, username, password_hash, postcard_verified, vouch_verified, email_verified, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, NOW())
+	`, testUserID, "test@example.com", "testuser", "$2a$12$test", true, true, true)
 	if err != nil {
 		t.Fatalf("Failed to create test user: %v", err)
 	}

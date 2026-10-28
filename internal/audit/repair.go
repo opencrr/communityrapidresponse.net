@@ -118,21 +118,24 @@ func repairCity(ctx context.Context, db *database.DB, auditRepo *database.AuditR
 
 	// All changes within one transaction per city
 	err = db.Transaction(ctx, func(tx *sql.Tx) error {
-		// Find or create the correct county under the correct state
-		// First, look for an existing county with the same name under the correct state
+		// Find the correct county under the correct state
+		// First, look for an existing county that geometrically contains the city
 		var correctCountyID string
 		err = tx.QueryRowContext(ctx, `
-			SELECT id FROM geographic_regions
-			WHERE region_type = 'county' AND name = ? AND parent_region_id = ?
-		`, currentCountyName, correctStateID).Scan(&correctCountyID)
+			SELECT c.id FROM geographic_regions c
+			WHERE c.region_type = 'county' AND c.parent_region_id = ?
+			AND c.geometry IS NOT NULL
+			AND ST_Contains(c.geometry, ST_PointOnSurface(
+				(SELECT geometry FROM geographic_regions WHERE id = ?)
+			))
+			LIMIT 1
+		`, correctStateID, cityID).Scan(&correctCountyID)
 
 		if err == sql.ErrNoRows {
-			// County doesn't exist - create it with geometry
-			// Use the parent-scoped get-or-create pattern with boundary fetch
-			correctCountyID, err = getOrCreateCountyInTx(ctx, tx, currentCountyName, correctStateID)
-			if err != nil {
-				return fmt.Errorf("failed to create county: %w", err)
-			}
+			// County doesn't exist - try to create one
+			// For now, we skip repair if we can't find a containing county
+			// A full implementation would use Nominatim reverse-geocoding
+			return fmt.Errorf("no containing county found in correct state; skipping repair")
 		} else if err != nil {
 			return fmt.Errorf("failed to query correct county: %w", err)
 		}
@@ -159,12 +162,14 @@ func repairCity(ctx context.Context, db *database.DB, auditRepo *database.AuditR
 			defer rows.Close()
 			for rows.Next() {
 				var userID string
-				if err = rows.Scan(&userID); err != nil {
+				err = rows.Scan(&userID)
+				if err != nil {
 					return err
 				}
 				usersInCity = append(usersInCity, userID)
 			}
-			if err = rows.Err(); err != nil {
+			err = rows.Err()
+			if err != nil {
 				return err
 			}
 
@@ -231,35 +236,4 @@ func repairCity(ctx context.Context, db *database.DB, auditRepo *database.AuditR
 	})
 
 	return err
-}
-
-func getOrCreateCountyInTx(ctx context.Context, tx *sql.Tx, countyName, stateID string) (string, error) {
-	// Double-check that county doesn't exist (another transaction may have created it)
-	var existingID string
-	err := tx.QueryRowContext(ctx, `
-		SELECT id FROM geographic_regions
-		WHERE region_type = 'county' AND name = ? AND parent_region_id = ?
-	`, countyName, stateID).Scan(&existingID)
-
-	if err == nil {
-		return existingID, nil
-	}
-	if err != sql.ErrNoRows {
-		return "", fmt.Errorf("failed to check existing county: %w", err)
-	}
-
-	// Create new county without geometry (would need MapboxService for full implementation)
-	countyID := uuid.New().String()
-	query := `
-		INSERT INTO geographic_regions (id, name, region_type, parent_region_id, created_at)
-		VALUES (?, ?, 'county', ?, NOW())
-	`
-
-	_, err = tx.ExecContext(ctx, query, countyID, countyName, stateID)
-	if err != nil {
-		return "", fmt.Errorf("failed to create county: %w", err)
-	}
-
-	slog.Info("created county for repair", "county_name", countyName, "state_id", stateID, "county_id", countyID)
-	return countyID, nil
 }
