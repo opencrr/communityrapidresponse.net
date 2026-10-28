@@ -4,16 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 )
 
 type Issue struct {
-	RegionID   string
-	Type       string
-	Name       string
+	RegionID    string
+	Type        string
+	Name        string
 	ParentChain string
-	Reason     string
+	Reason      string
 }
 
 type Counts struct {
@@ -88,7 +89,6 @@ func fetchAllRegions(ctx context.Context, db *database.DB) (map[string]*regionIn
 		var parentID *string
 
 		if err := rows.Scan(&id, &name, &regionType, &parentID); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		regionByID[id] = &regionInfo{
@@ -153,7 +153,6 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 			&stateContainsPoint,
 			&hasCityGeometry,
 		); err != nil {
-			rows.Close()
 			return nil, counts, err
 		}
 
@@ -171,20 +170,20 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 		}
 
 		// Check state name suffix match (only if state exists and city name has a comma suffix)
-		if stateID.Valid && hasCityGeometry.Bool {
-			// Extract suffix (everything after the last comma)
+		if stateID.Valid {
+			// Extract suffix (everything after the last comma, trimmed)
 			cityHasSuffix := false
 			citySuffix := ""
 			for i := len(cityName) - 1; i > 0; i-- {
 				if cityName[i-1] == ',' {
-					citySuffix = cityName[i:]
+					citySuffix = cityName[i+1:] // Skip space after comma
 					cityHasSuffix = true
 					break
 				}
 			}
 
-			// Only flag if city has a suffix and it doesn't match the state
-			if cityHasSuffix && ", "+stateName.String != ", "+citySuffix {
+			// Only flag if city has a suffix and it doesn't match the state name
+			if cityHasSuffix && citySuffix != stateName.String {
 				parentChain := buildParentChain(cityID, regionByID)
 				issues = append(issues, Issue{
 					RegionID:    cityID,
@@ -243,7 +242,6 @@ func checkCreatedByRegions(ctx context.Context, db *database.DB, regionByID map[
 			&parentName,
 			&parentContains,
 		); err != nil {
-			rows.Close()
 			return nil, 0, err
 		}
 
@@ -289,7 +287,6 @@ func checkDuplicateCounties(ctx context.Context, db *database.DB, regionByID map
 	for rows.Next() {
 		var id, name string
 		if err := rows.Scan(&id, &name); err != nil {
-			rows.Close()
 			return nil, 0, err
 		}
 		countyNames[name] = append(countyNames[name], id)
@@ -339,5 +336,5 @@ func buildParentChain(regionID string, regionByID map[string]*regionInfo) string
 		return regionID
 	}
 
-	return fmt.Sprintf("%s [id: %s]", fmt.Sprintf("%s", chain[0]), regionID)
+	return strings.Join(chain, " → ")
 }

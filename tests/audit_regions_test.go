@@ -2,12 +2,10 @@ package tests
 
 import (
 	"context"
-	"fmt"
 	"os"
+	"strconv"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/audit"
 	"github.com/opencrr/communityrapidresponse.net/internal/config"
@@ -19,9 +17,9 @@ func testNow() time.Time {
 	return time.Now().UTC()
 }
 
-// TestAuditRegionsDetectsMisparentedCity tests that the audit logic detects cities mis-parented across states
+// TestIntegrationAuditRegionsDetectsMisparentedCity tests that the audit logic detects cities mis-parented across states
 // with real geometries using point-on-surface containment checks
-func TestAuditRegionsDetectsMisparentedCity(t *testing.T) {
+func TestIntegrationAuditRegionsDetectsMisparentedCity(t *testing.T) {
 	host := os.Getenv("TEST_DB_HOST")
 	if host == "" {
 		t.Skip("TEST_DB_HOST not set, skipping audit regions test")
@@ -32,7 +30,7 @@ func TestAuditRegionsDetectsMisparentedCity(t *testing.T) {
 	// Connect to test database
 	cfg := &config.DatabaseConfig{
 		Host:     host,
-		Port:     3306,
+		Port:     getIntEnvOrDefault("TEST_DB_PORT", 3306),
 		User:     getEnvOrDefault("TEST_DB_USER", "test"),
 		Password: getEnvOrDefault("TEST_DB_PASSWORD", "testpassword"),
 		Name:     getEnvOrDefault("TEST_DB_NAME", "communityrapidresponse_test"),
@@ -45,31 +43,43 @@ func TestAuditRegionsDetectsMisparentedCity(t *testing.T) {
 	}
 	defer db.Close()
 
-	// Use unique IDs to avoid collisions
-	stateCAID := fmt.Sprintf("test-state-ca-%s", uuid.New().String()[:8])
-	stateORID := fmt.Sprintf("test-state-or-%s", uuid.New().String()[:8])
-	countyOrangeCAID := fmt.Sprintf("test-county-orange-ca-%s", uuid.New().String()[:8])
-	countyOrangeORID := fmt.Sprintf("test-county-orange-or-%s", uuid.New().String()[:8])
-	cityLACorrectID := fmt.Sprintf("test-city-la-correct-%s", uuid.New().String()[:8])
-	cityLAMisparentedID := fmt.Sprintf("test-city-la-misparented-%s", uuid.New().String()[:8])
-
 	// Create test regions - geometry will be set via the CreateWithOptionalGeometry method
 	stateCA := &models.GeographicRegion{
-		ID:         stateCAID,
 		Name:       "California",
 		RegionType: models.RegionTypeState,
 		CreatedAt:  testNow(),
 	}
 
 	stateOR := &models.GeographicRegion{
-		ID:         stateORID,
 		Name:       "Oregon",
 		RegionType: models.RegionTypeState,
 		CreatedAt:  testNow(),
 	}
 
+	// Insert state regions first
+	regionRepo := database.NewRegionRepository(db)
+
+	stateCAGeo := `{"type": "Polygon", "coordinates": [[[-125, 32], [-114, 32], [-114, 42], [-125, 42], [-125, 32]]]}`
+	stateORGeo := `{"type": "Polygon", "coordinates": [[[-124, 42], [-116, 42], [-116, 46], [-124, 46], [-124, 42]]]}`
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, stateCA, stateCAGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert state CA: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", stateCA.ID)
+	})
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, stateOR, stateORGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert state OR: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", stateOR.ID)
+	})
+
+	// Create county regions with correct parent references
 	countyOrangeCA := &models.GeographicRegion{
-		ID:             countyOrangeCAID,
 		Name:           "Orange County",
 		RegionType:     models.RegionTypeCounty,
 		ParentRegionID: &stateCA.ID,
@@ -77,15 +87,33 @@ func TestAuditRegionsDetectsMisparentedCity(t *testing.T) {
 	}
 
 	countyOrangeOR := &models.GeographicRegion{
-		ID:             countyOrangeORID,
 		Name:           "Orange County",
 		RegionType:     models.RegionTypeCounty,
 		ParentRegionID: &stateOR.ID,
 		CreatedAt:      testNow(),
 	}
 
+	countyOrangeCAGeo := `{"type": "Polygon", "coordinates": [[[-118.5, 33], [-117, 33], [-117, 34.5], [-118.5, 34.5], [-118.5, 33]]]}`
+	countyOrangeORGeo := `{"type": "Polygon", "coordinates": [[[-123, 44], [-122, 44], [-122, 45], [-123, 45], [-123, 44]]]}`
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, countyOrangeCA, countyOrangeCAGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert county Orange CA: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", countyOrangeCA.ID)
+	})
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, countyOrangeOR, countyOrangeORGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert county Orange OR: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", countyOrangeOR.ID)
+	})
+
+	// Create city regions with correct parent references
 	cityLACorrect := &models.GeographicRegion{
-		ID:             cityLACorrectID,
 		Name:           "Los Angeles, California",
 		RegionType:     models.RegionTypeCity,
 		ParentRegionID: &countyOrangeCA.ID,
@@ -93,32 +121,29 @@ func TestAuditRegionsDetectsMisparentedCity(t *testing.T) {
 	}
 
 	cityLAMisparented := &models.GeographicRegion{
-		ID:             cityLAMisparentedID,
 		Name:           "Los Angeles, California",
 		RegionType:     models.RegionTypeCity,
 		ParentRegionID: &countyOrangeOR.ID,
 		CreatedAt:      testNow(),
 	}
 
-	// Insert test regions with geometry
-	regionRepo := database.NewRegionRepository(db)
+	cityGeo := `{"type": "Polygon", "coordinates": [[[-118.3, 33.9], [-118.1, 33.9], [-118.1, 34.1], [-118.3, 34.1], [-118.3, 33.9]]]}`
 
-	geometries := map[string]string{
-		stateCAID:          "SRID=4326;POLYGON((-125 32, -114 32, -114 42, -125 42, -125 32))",
-		stateORID:          "SRID=4326;POLYGON((-124 42, -116 42, -116 46, -124 46, -124 42))",
-		countyOrangeCAID:   "SRID=4326;POLYGON((-118.5 33, -117 33, -117 34.5, -118.5 34.5, -118.5 33))",
-		countyOrangeORID:   "SRID=4326;POLYGON((-123 44, -122 44, -122 45, -123 45, -123 44))",
-		cityLACorrectID:    "SRID=4326;POLYGON((-118.3 33.9, -118.1 33.9, -118.1 34.1, -118.3 34.1, -118.3 33.9))",
-		cityLAMisparentedID: "SRID=4326;POLYGON((-118.3 33.9, -118.1 33.9, -118.1 34.1, -118.3 34.1, -118.3 33.9))",
+	err = regionRepo.CreateWithOptionalGeometry(ctx, cityLACorrect, cityGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert city LA correct: %v", err)
 	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", cityLACorrect.ID)
+	})
 
-	regions := []*models.GeographicRegion{stateCA, stateOR, countyOrangeCA, countyOrangeOR, cityLACorrect, cityLAMisparented}
-	for _, region := range regions {
-		err := regionRepo.CreateWithOptionalGeometry(ctx, region, geometries[region.ID])
-		if err != nil {
-			t.Fatalf("Failed to insert region %s: %v", region.ID, err)
-		}
+	err = regionRepo.CreateWithOptionalGeometry(ctx, cityLAMisparented, cityGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert city LA misparented: %v", err)
 	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", cityLAMisparented.ID)
+	})
 
 	t.Run("DetectMisparentedCityGeometry", func(t *testing.T) {
 		// Get initial row count to verify audit makes no writes
@@ -149,14 +174,14 @@ func TestAuditRegionsDetectsMisparentedCity(t *testing.T) {
 		foundCorrect := false
 
 		for _, issue := range issues {
-			if issue.RegionID == cityLAMisparentedID {
+			if issue.RegionID == cityLAMisparented.ID {
 				foundMisparented = true
 				// Should be flagged for bad geometry (city in CA but parented to OR's county)
 				if issue.Type != "city" {
 					t.Errorf("Expected type 'city', got %s", issue.Type)
 				}
 			}
-			if issue.RegionID == cityLACorrectID {
+			if issue.RegionID == cityLACorrect.ID {
 				foundCorrect = true
 			}
 		}
@@ -176,18 +201,20 @@ func TestAuditRegionsDetectsMisparentedCity(t *testing.T) {
 
 	t.Run("TestCityWithBadStateSuffix", func(t *testing.T) {
 		// Create a city with mismatched state suffix
-		cityBadSuffixID := fmt.Sprintf("test-city-bad-suffix-%s", uuid.New().String()[:8])
 		cityBadSuffix := &models.GeographicRegion{
-			ID:             cityBadSuffixID,
 			Name:           "Portland, Oregon", // Says Oregon but parented to CA county
 			RegionType:     models.RegionTypeCity,
 			ParentRegionID: &countyOrangeCA.ID, // Parented to CA county
 			CreatedAt:      testNow(),
 		}
 
-		if err := regionRepo.CreateWithOptionalGeometry(ctx, cityBadSuffix, "SRID=4326;POLYGON((-118.3 33.9, -118.1 33.9, -118.1 34.1, -118.3 34.1, -118.3 33.9))"); err != nil {
+		cityGeoWithoutSuffix := `{"type": "Polygon", "coordinates": [[[-118.3, 33.9], [-118.1, 33.9], [-118.1, 34.1], [-118.3, 34.1], [-118.3, 33.9]]]}`
+		if err := regionRepo.CreateWithOptionalGeometry(ctx, cityBadSuffix, cityGeoWithoutSuffix); err != nil {
 			t.Fatalf("Failed to insert city with bad suffix: %v", err)
 		}
+		t.Cleanup(func() {
+			_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", cityBadSuffix.ID)
+		})
 
 		issues, _, err := audit.Run(ctx, db)
 		if err != nil {
@@ -197,7 +224,7 @@ func TestAuditRegionsDetectsMisparentedCity(t *testing.T) {
 		// Should find an issue with the bad suffix city
 		foundBadSuffix := false
 		for _, issue := range issues {
-			if issue.RegionID == cityBadSuffixID && issue.Type == "city" {
+			if issue.RegionID == cityBadSuffix.ID && issue.Type == "city" {
 				foundBadSuffix = true
 				break
 			}
@@ -234,8 +261,8 @@ func TestAuditRegionsDetectsMisparentedCity(t *testing.T) {
 	})
 }
 
-// TestAuditCommandMakesNoWrites verifies that the audit command is read-only
-func TestAuditCommandMakesNoWrites(t *testing.T) {
+// TestIntegrationAuditCommandMakesNoWrites verifies that the audit command is read-only
+func TestIntegrationAuditCommandMakesNoWrites(t *testing.T) {
 	host := os.Getenv("TEST_DB_HOST")
 	if host == "" {
 		t.Skip("TEST_DB_HOST not set, skipping audit regions test")
@@ -245,7 +272,7 @@ func TestAuditCommandMakesNoWrites(t *testing.T) {
 
 	cfg := &config.DatabaseConfig{
 		Host:     host,
-		Port:     3306,
+		Port:     getIntEnvOrDefault("TEST_DB_PORT", 3306),
 		User:     getEnvOrDefault("TEST_DB_USER", "test"),
 		Password: getEnvOrDefault("TEST_DB_PASSWORD", "testpassword"),
 		Name:     getEnvOrDefault("TEST_DB_NAME", "communityrapidresponse_test"),
@@ -279,4 +306,13 @@ func TestAuditCommandMakesNoWrites(t *testing.T) {
 	if initialCount != finalCount {
 		t.Errorf("Audit made writes: initial count %d, final count %d", initialCount, finalCount)
 	}
+}
+
+func getIntEnvOrDefault(key string, defaultValue int) int {
+	if val := os.Getenv(key); val != "" {
+		if intVal, err := strconv.Atoi(val); err == nil {
+			return intVal
+		}
+	}
+	return defaultValue
 }
