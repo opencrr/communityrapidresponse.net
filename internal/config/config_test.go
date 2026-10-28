@@ -446,15 +446,44 @@ func TestValidate(t *testing.T) {
 	})
 
 	t.Run("staging with lob and test_ prefix passes", func(t *testing.T) {
-		cfg := validProdConfig()
-		cfg.Env = EnvStaging
-		cfg.MailProvider = MailProviderLob
-		cfg.Lob.APIKey = "test_1234567890abcdef"
-		// Should pass - staging allows test keys
-		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "test key") {
-			// Either it passes (preferred) or the error is not about test key
-			// Let's check if there are other errors
-			_ = cfg.Validate()
+		cfg := &Config{
+			Env: EnvStaging,
+			Server: ServerConfig{
+				SecureCookies: true,
+			},
+			Database: DatabaseConfig{
+				Password: "strong-db-password",
+			},
+			JWT: JWTConfig{
+				Secret: "production_secret_key_at_least_32_characters_long",
+				Issuer: "communityrapidresponse-staging",
+			},
+			MFA: MFAConfig{
+				Required:      true,
+				EncryptionKey: "abcdefghijklmnopqrstuvwxyz012345",
+			},
+			Mapbox: MapboxConfig{
+				SecretToken: "sk.mapbox-secret-token",
+			},
+			MailProvider: MailProviderLob,
+			Lob: LobConfig{
+				APIKey: "test_1234567890abcdef",
+			},
+			Email: EmailConfig{
+				Backend:        EmailBackendSendGrid,
+				Enabled:        true,
+				SendGridAPIKey: "sg-api-key",
+			},
+			CORS: CORSConfig{
+				AllowedOrigins: []string{"https://staging.example.com"},
+			},
+			Log: LogConfig{
+				Format: "json",
+				Level:  "info",
+			},
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("expected staging with lob test_ key to pass, got: %v", err)
 		}
 	})
 
@@ -480,8 +509,8 @@ func TestValidate(t *testing.T) {
 			},
 			MailProvider: MailProviderPostgrid,
 			Postgrid: PostgridConfig{
-				AddressVerificationAPIKey:  "postgrid_addver_key",
-				PrintMailAPIKey:            "postgrid_print_key",
+				AddressVerificationAPIKey: "postgrid_addver_key",
+				PrintMailAPIKey:           "postgrid_print_key",
 			},
 			Email: EmailConfig{
 				Backend:        EmailBackendSendGrid,

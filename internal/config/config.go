@@ -468,8 +468,8 @@ func (c *Config) Validate() error {
 		case MailProviderLob:
 			if c.Lob.APIKey == "" {
 				errs = append(errs, "LOB_API_KEY is required in production/staging")
-			} else if strings.HasPrefix(c.Lob.APIKey, "test_") {
-				errs = append(errs, "LOB_API_KEY cannot be a test key (test_*) in production/staging")
+			} else if c.Env == EnvProduction && strings.HasPrefix(c.Lob.APIKey, "test_") {
+				errs = append(errs, "LOB_API_KEY cannot be a test key (test_*) in production")
 			}
 		case MailProviderPostgrid:
 			if c.Postgrid.AddressVerificationAPIKey == "" {
