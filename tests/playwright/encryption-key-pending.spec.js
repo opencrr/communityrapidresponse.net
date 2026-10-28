@@ -35,6 +35,11 @@ const CHAT_NAME = `Key Pending E2E ${RUN_ID}`;
 const INVITE_LINK = `https://signal.group/#key-pending-${RUN_ID}`;
 const PENDING_TEXT = /access is being set up by another member/i;
 
+async function csrfHeaders(ctx) {
+    const token = (await ctx.cookies()).find((c) => c.name === 'csrf_token')?.value;
+    return { 'X-CSRF-Token': token };
+}
+
 test.describe.serial('Key pending flow: join -> pending message -> peer rekey -> link visible', () => {
     let aliceCtx;
     let alicePage;
@@ -55,7 +60,9 @@ test.describe.serial('Key pending flow: join -> pending message -> peer rekey ->
 
     test.afterAll(async () => {
         if (graceJoined) {
-            const leave = await gracePage.request.post(`/api/v1/groups/${GROUP_ID}/leave`);
+            const leave = await gracePage.request.post(`/api/v1/groups/${GROUP_ID}/leave`, {
+                headers: await csrfHeaders(graceCtx),
+            });
             expect(leave.ok()).toBeTruthy();
         }
         await aliceCtx?.close();
@@ -75,7 +82,10 @@ test.describe.serial('Key pending flow: join -> pending message -> peer rekey ->
         await alicePage.getByRole('button', { name: 'Create', exact: true }).click();
         expect((await createResponse).ok()).toBeTruthy();
 
-        const linkResp = await alicePage.request.post(`/api/v1/groups/${GROUP_ID}/invite-links`, { data: {} });
+        const linkResp = await alicePage.request.post(`/api/v1/groups/${GROUP_ID}/invite-links`, {
+            data: {},
+            headers: await csrfHeaders(aliceCtx),
+        });
         expect(linkResp.status()).toBe(201);
         inviteToken = (await linkResp.json()).token;
         expect(inviteToken).toBeTruthy();
