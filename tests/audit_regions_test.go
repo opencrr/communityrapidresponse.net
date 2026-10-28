@@ -318,3 +318,209 @@ func getIntEnvOrDefault(key string, defaultValue int) int {
 	}
 	return defaultValue
 }
+
+// TestIntegrationAuditRepairMisparentedCity tests that the repair logic reparents mis-parented cities
+func TestIntegrationAuditRepairMisparentedCity(t *testing.T) {
+	host := os.Getenv("TEST_DB_HOST")
+	if host == "" {
+		t.Skip("TEST_DB_HOST not set, skipping audit repair test")
+	}
+
+	ctx := context.Background()
+
+	cfg := &config.DatabaseConfig{
+		Host:     host,
+		Port:     getIntEnvOrDefault("TEST_DB_PORT", 3306),
+		User:     getEnvOrDefault("TEST_DB_USER", "test"),
+		Password: getEnvOrDefault("TEST_DB_PASSWORD", "testpassword"),
+		Name:     getEnvOrDefault("TEST_DB_NAME", "communityrapidresponse_test"),
+		Charset:  "utf8mb4",
+	}
+
+	db, err := database.New(cfg)
+	if err != nil {
+		t.Fatalf("Failed to connect to test database: %v", err)
+	}
+	defer db.Close()
+
+	// Create test regions - California and Oregon states with correct counties
+	stateCA := &models.GeographicRegion{
+		Name:       "California",
+		RegionType: models.RegionTypeState,
+		CreatedAt:  testNow(),
+	}
+
+	stateOR := &models.GeographicRegion{
+		Name:       "Oregon",
+		RegionType: models.RegionTypeState,
+		CreatedAt:  testNow(),
+	}
+
+	regionRepo := database.NewRegionRepository(db)
+	auditRepo := database.NewAuditRepository(db)
+
+	// Use realistic state boundaries for the test
+	stateCAGeo := `{"type": "Polygon", "coordinates": [[[-125, 32], [-114, 32], [-114, 42], [-125, 42], [-125, 32]]]}`
+	stateORGeo := `{"type": "Polygon", "coordinates": [[[-124, 42], [-116, 42], [-116, 46], [-124, 46], [-124, 42]]]}`
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, stateCA, stateCAGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert state CA: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", stateCA.ID)
+	})
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, stateOR, stateORGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert state OR: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", stateOR.ID)
+	})
+
+	// Create correct counties in both states
+	countyOrangeCA := &models.GeographicRegion{
+		Name:           "Orange County",
+		RegionType:     models.RegionTypeCounty,
+		ParentRegionID: &stateCA.ID,
+		CreatedAt:      testNow(),
+	}
+
+	countyOrangeOR := &models.GeographicRegion{
+		Name:           "Orange County",
+		RegionType:     models.RegionTypeCounty,
+		ParentRegionID: &stateOR.ID,
+		CreatedAt:      testNow(),
+	}
+
+	countyOrangeCAGeo := `{"type": "Polygon", "coordinates": [[[-118.5, 33], [-117, 33], [-117, 34.5], [-118.5, 34.5], [-118.5, 33]]]}`
+	countyOrangeORGeo := `{"type": "Polygon", "coordinates": [[[-123, 44], [-122, 44], [-122, 45], [-123, 45], [-123, 44]]]}`
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, countyOrangeCA, countyOrangeCAGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert county Orange CA: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", countyOrangeCA.ID)
+	})
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, countyOrangeOR, countyOrangeORGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert county Orange OR: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", countyOrangeOR.ID)
+	})
+
+	// Create a city with CA geometry but parented to OR county (misparented)
+	cityLAMisparented := &models.GeographicRegion{
+		Name:           "Los Angeles, California",
+		RegionType:     models.RegionTypeCity,
+		ParentRegionID: &countyOrangeOR.ID,
+		CreatedAt:      testNow(),
+	}
+
+	cityGeo := `{"type": "Polygon", "coordinates": [[[-118.3, 33.9], [-118.1, 33.9], [-118.1, 34.1], [-118.3, 34.1], [-118.3, 33.9]]]}`
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, cityLAMisparented, cityGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert city LA misparented: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", cityLAMisparented.ID)
+	})
+
+
+	t.Run("DryRunMakesNoChanges", func(t *testing.T) {
+		// Dry run should make no changes
+		issues, _, err := audit.Run(ctx, db)
+		if err != nil {
+			t.Fatalf("Audit failed: %v", err)
+		}
+
+		// Should still show the misparented city
+		foundMisparented := false
+		for _, issue := range issues {
+			if issue.RegionID == cityLAMisparented.ID && issue.Type == "city" {
+				foundMisparented = true
+				break
+			}
+		}
+		if !foundMisparented {
+			t.Error("Expected to find the mis-parented city in audit results")
+		}
+
+		// Verify city is still parented to OR county
+		var parentID string
+		err = db.QueryRowContext(ctx, "SELECT parent_region_id FROM geographic_regions WHERE id = ?", cityLAMisparented.ID).Scan(&parentID)
+		if err != nil {
+			t.Fatalf("Failed to query city parent: %v", err)
+		}
+		if parentID != countyOrangeOR.ID {
+			t.Errorf("City parent changed during dry run: expected %s, got %s", countyOrangeOR.ID, parentID)
+		}
+	})
+
+	t.Run("ApplyReparentsCity", func(t *testing.T) {
+		// Run repair with apply=true
+		_, _, err := audit.RepairWithApply(ctx, db, auditRepo, regionRepo)
+		if err != nil {
+			t.Fatalf("Repair failed: %v", err)
+		}
+
+		// Verify city is now parented to CA county
+		var parentID string
+		err = db.QueryRowContext(ctx, "SELECT parent_region_id FROM geographic_regions WHERE id = ?", cityLAMisparented.ID).Scan(&parentID)
+		if err != nil {
+			t.Fatalf("Failed to query city parent: %v", err)
+		}
+		if parentID != countyOrangeCA.ID {
+			t.Errorf("City was not reparented: expected parent %s, got %s", countyOrangeCA.ID, parentID)
+		}
+
+		// Verify audit log entry was created
+		var auditCount int
+		err = db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM audit_log
+			WHERE resource_id = ? AND action = ?
+		`, cityLAMisparented.ID, "region_repaired").Scan(&auditCount)
+		if err != nil {
+			t.Fatalf("Failed to count audit entries: %v", err)
+		}
+		if auditCount != 1 {
+			t.Errorf("Expected 1 audit entry for repair, got %d", auditCount)
+		}
+	})
+
+	t.Run("RepairIsIdempotent", func(t *testing.T) {
+		// Run repair again on already-repaired city
+		_, _, err := audit.RepairWithApply(ctx, db, auditRepo, regionRepo)
+		if err != nil {
+			t.Fatalf("Second repair failed: %v", err)
+		}
+
+		// City should still be parented to CA county
+		var parentID string
+		err = db.QueryRowContext(ctx, "SELECT parent_region_id FROM geographic_regions WHERE id = ?", cityLAMisparented.ID).Scan(&parentID)
+		if err != nil {
+			t.Fatalf("Failed to query city parent: %v", err)
+		}
+		if parentID != countyOrangeCA.ID {
+			t.Errorf("City parent changed after second repair: expected %s, got %s", countyOrangeCA.ID, parentID)
+		}
+
+		// Should only have 1 audit entry (not duplicated)
+		var auditCount int
+		err = db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM audit_log
+			WHERE resource_id = ? AND action = ?
+		`, cityLAMisparented.ID, "region_repaired").Scan(&auditCount)
+		if err != nil {
+			t.Fatalf("Failed to count audit entries: %v", err)
+		}
+		if auditCount != 1 {
+			t.Errorf("Expected 1 audit entry after second repair, got %d", auditCount)
+		}
+	})
+}

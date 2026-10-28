@@ -15,6 +15,7 @@ import (
 
 func main() {
 	envFlag := flag.String("env", "dev", "Environment: dev, test, or staging")
+	applyFlag := flag.Bool("apply", false, "Apply repairs (default: dry-run)")
 	flag.Parse()
 
 	ctx := context.Background()
@@ -30,17 +31,36 @@ func main() {
 		}
 	}()
 
-	slog.Info("connected to database, starting audit...", "env", *envFlag)
+	slog.Info("connected to database, starting audit...", "env", *envFlag, "apply", *applyFlag)
 
-	// Run the audit
-	issues, counts, err := audit.Run(ctx, db)
-	if err != nil {
-		slog.Error("audit failed", "error", err)
-		os.Exit(1)
+	var issues []audit.Issue
+	var counts audit.Counts
+	var repairResult *audit.RepairResult
+
+	if *applyFlag {
+		// Run repair with apply
+		regionRepo := database.NewRegionRepository(db)
+		auditRepo := database.NewAuditRepository(db)
+		repairResult, counts, err = audit.RepairWithApply(ctx, db, auditRepo, regionRepo)
+		if err != nil {
+			slog.Error("repair failed", "error", err)
+			os.Exit(1)
+		}
+	} else {
+		// Run audit in read-only mode
+		issues, counts, err = audit.Run(ctx, db)
+		if err != nil {
+			slog.Error("audit failed", "error", err)
+			os.Exit(1)
+		}
 	}
 
 	// Print results
-	printResults(issues, counts)
+	if *applyFlag {
+		printRepairResults(repairResult, counts)
+	} else {
+		printResults(issues, counts)
+	}
 }
 
 func printResults(issues []audit.Issue, counts audit.Counts) {
@@ -66,4 +86,39 @@ func printResults(issues []audit.Issue, counts audit.Counts) {
 	fmt.Printf("Regions not contained by parent: %d\n", counts.RegionsNotContained)
 	fmt.Printf("Duplicate county names: %d\n", counts.DuplicateCountyNames)
 	fmt.Printf("Total issues: %d\n", len(issues))
+}
+
+func printRepairResults(result *audit.RepairResult, counts audit.Counts) {
+	fmt.Println("\n========== REPAIR RESULTS ==========")
+
+	if len(result.Repaired) > 0 {
+		fmt.Printf("✅ Repaired %d cities:\n", len(result.Repaired))
+		for _, id := range result.Repaired {
+			fmt.Printf("  - %s\n", id)
+		}
+	}
+
+	if len(result.Skipped) > 0 {
+		fmt.Printf("⚠️  Skipped %d cities (require manual review):\n", len(result.Skipped))
+		for _, reason := range result.Skipped {
+			fmt.Printf("  - %s\n", reason)
+		}
+	}
+
+	if len(result.Errors) > 0 {
+		fmt.Printf("❌ Errors repairing %d cities:\n", len(result.Errors))
+		for _, err := range result.Errors {
+			fmt.Printf("  - %s\n", err)
+		}
+	}
+
+	if len(result.Repaired) == 0 && len(result.Skipped) == 0 && len(result.Errors) == 0 {
+		fmt.Println("ℹ️  No repairs needed (all cities are correctly parented)")
+	}
+
+	fmt.Println("\n========== ISSUE CATEGORIES ==========")
+	fmt.Printf("Cities with bad geometry (category a): %d\n", counts.CitiesWithBadGeometry)
+	fmt.Printf("Cities with bad state suffix: %d\n", counts.CitiesWithBadSuffix)
+	fmt.Printf("Regions not contained by parent (category b - requires manual review): %d\n", counts.RegionsNotContained)
+	fmt.Printf("Duplicate county names (category c - requires manual review): %d\n", counts.DuplicateCountyNames)
 }
