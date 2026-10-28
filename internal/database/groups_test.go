@@ -4279,14 +4279,14 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		}()
 
 		// Create an invite link for the group
-		link := &models.GroupInviteLink{
-			GroupID:  groupID,
-			Token:    "test_invite_token_" + uuid.New().String(),
-			CreatedBy: &user1,
-			ExpiresAt: sql.NullTime{Time: time.Now().Add(7 * 24 * time.Hour), Valid: true},
-			MaxUses:   10,
+		expiresIn := 168 // 7 days in hours
+		maxUses := 10
+		req := &models.CreateInviteLinkRequest{
+			ExpiresInHours: &expiresIn,
+			MaxUses:        &maxUses,
 		}
-		if err := grpRepo.CreateInviteLink(ctx, link); err != nil {
+		link, err := grpRepo.CreateInviteLink(ctx, groupID, user1, req)
+		if err != nil {
 			t.Fatalf("CreateInviteLink failed: %v", err)
 		}
 
@@ -4317,14 +4317,28 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 	})
 
 	t.Run("group rotation succeeds with placeholder recipient", func(t *testing.T) {
-		// This test verifies that group rotation can handle a recipient with an empty wrapped_dek
+		// This test verifies that group rotation can handle recipients with empty wrapped_dek (placeholders)
 		// user1 is already a member with keys for both secrets
 		// user2 already has placeholders from the earlier tests
 
-		// For group rotation, we need to test GetPendingGroupRotations and SubmitGroupRotation
-		// First, let's remove a member to trigger rotation
-		if err := grpRepo.RemoveMember(ctx, groupID, user3); err != nil {
-			t.Fatalf("RemoveMember failed: %v", err)
+		// Create a temporary user to add and then remove to trigger rotation
+		userTemp := createGroupTestUser(t, db, "mp_temp")
+		ekRepo.Create(ctx, &models.UserEncryptionKey{
+			UserID: userTemp, PublicKey: "pubkey_temp", WrappedPrivateKey: "priv_temp",
+			KeySalt: "salt_temp_12345678901", KeyIV: "iv_temp_123456789012",
+		})
+		defer func() {
+			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", userTemp)
+		}()
+
+		// Add the temporary user to the group
+		if err := grpRepo.AddMember(ctx, groupID, userTemp, false, false); err != nil {
+			t.Fatalf("AddMember userTemp failed: %v", err)
+		}
+
+		// Now remove the temporary user to trigger rotation
+		if err := grpRepo.RemoveMember(ctx, groupID, userTemp); err != nil {
+			t.Fatalf("RemoveMember userTemp failed: %v", err)
 		}
 
 		// Now user1 should see pending rotations for secrets where user2 is a placeholder recipient
@@ -4333,28 +4347,50 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 			t.Fatalf("GetPendingGroupRotations failed: %v", err)
 		}
 
-		// Check if we have any rotations
+		// Find the rotation for the member secret
 		found := false
-		var rotationToSubmit *models.PendingGroupRotation
-		for _, pr := range pendingRotations {
-			if pr.SecretID == secretMember.ID {
+		var rotationToSubmit *PendingGroupRotation
+		for i := range pendingRotations {
+			if pendingRotations[i].SecretID == secretMember.ID {
 				found = true
-				rotationToSubmit = &pr
+				rotationToSubmit = &pendingRotations[i]
 				break
 			}
 		}
 
 		if !found {
-			t.Logf("No rotation found for member secret (expected if no real removal triggered rotation)")
-		} else if rotationToSubmit != nil {
-			// Submit the rotation - this should work even with placeholder recipients
-			newDEK := "new_dek_rotated_" + uuid.New().String()
-			err = secretRepo.SubmitGroupRotation(ctx, rotationToSubmit.SecretID, "new_iv_rotated", []models.WrappedKeyEntry{
-				{UserID: user1, WrappedDEK: newDEK},
-			}, newDEK)
-			if err != nil {
-				t.Fatalf("SubmitGroupRotation failed: %v", err)
-			}
+			t.Fatalf("Expected rotation for member secret but none found")
+		}
+
+		// Prepare wrapped keys for all current recipients
+		// The recipients should include user1 and user2 (as a placeholder)
+		wrappedKeys := []models.WrappedKeyEntry{
+			{UserID: user1, WrappedDEK: "new_dek_rotated_u1"},
+			{UserID: user2, WrappedDEK: "new_dek_rotated_u2"},
+		}
+
+		// Submit the rotation - this should work even with placeholder recipients
+		newPayload := "rotated_payload_" + uuid.New().String()
+		newIV := "rotated_iv_12345"
+		err = secretRepo.SubmitGroupRotation(ctx, rotationToSubmit.SecretID, user1, newPayload, newIV, wrappedKeys)
+		if err != nil {
+			t.Fatalf("SubmitGroupRotation failed: %v", err)
+		}
+
+		// Verify the rotation was applied
+		var updatedPayload string
+		var updatedIV string
+		err = db.QueryRowContext(ctx,
+			"SELECT encrypted_payload, encryption_iv FROM encrypted_secrets WHERE id = ?",
+			rotationToSubmit.SecretID).Scan(&updatedPayload, &updatedIV)
+		if err != nil {
+			t.Fatalf("Failed to verify rotated secret: %v", err)
+		}
+		if updatedPayload != newPayload {
+			t.Errorf("expected updated payload %q, got %q", newPayload, updatedPayload)
+		}
+		if updatedIV != newIV {
+			t.Errorf("expected updated IV %q, got %q", newIV, updatedIV)
 		}
 	})
 }

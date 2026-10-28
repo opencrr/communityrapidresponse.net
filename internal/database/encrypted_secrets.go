@@ -321,58 +321,26 @@ func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Con
 		return fmt.Errorf("check user encryption keys: %w", err)
 	}
 
-	// Get user's postcard_verified status
-	var isPostcardVerified bool
-	if err := tx.QueryRowContext(ctx, "SELECT postcard_verified FROM users WHERE id = ?", userID).Scan(&isPostcardVerified); err != nil {
-		return fmt.Errorf("check user postcard_verified: %w", err)
-	}
+	// Build a single INSERT...SELECT that covers all tiers the user meets by applying GroupTierMembershipPredicate
+	query := `
+		INSERT IGNORE INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at)
+		SELECT es.id, ?, '', TRUE, NOW()
+		FROM encrypted_secrets es
+		INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
+		INNER JOIN group_members gm ON gm.group_id = sg.owner_group_id AND gm.user_id = ?
+		INNER JOIN users u ON u.id = gm.user_id
+		WHERE sg.owner_group_id = ?
+		  AND (
+		    (es.access_tier = 'member' AND gm.user_id IS NOT NULL)
+		    OR (es.access_tier = 'resident' AND u.postcard_verified = TRUE)
+		    OR (es.access_tier = 'trusted' AND (gm.trust_level = 'trusted' OR gm.is_admin = TRUE))
+		    OR (es.access_tier = 'admin_only' AND gm.is_admin = TRUE)
+		  )
+	`
 
-	// Get user's group membership status (is_admin, trust_level)
-	var isAdmin bool
-	var trustLevel sql.NullString
-	if err := tx.QueryRowContext(ctx,
-		"SELECT is_admin, trust_level FROM group_members WHERE group_id = ? AND user_id = ?",
-		groupID, userID,
-	).Scan(&isAdmin, &trustLevel); err != nil {
-		return fmt.Errorf("check group membership: %w", err)
-	}
-
-	// Determine which tiers this user meets
-	tiersToInsert := []models.AccessTier{}
-
-	// Everyone who is a member meets the "member" tier
-	tiersToInsert = append(tiersToInsert, models.AccessTierMember)
-
-	// Postcard-verified members also meet the "resident" tier
-	if isPostcardVerified {
-		tiersToInsert = append(tiersToInsert, models.AccessTierResident)
-	}
-
-	// Trusted members (trust_level='trusted' OR is_admin) meet the "trusted" tier
-	isTrusted := trustLevel.Valid && trustLevel.String == "trusted"
-	if isTrusted || isAdmin {
-		tiersToInsert = append(tiersToInsert, models.AccessTierTrusted)
-	}
-
-	// Admins meet the "admin_only" tier
-	if isAdmin {
-		tiersToInsert = append(tiersToInsert, models.AccessTierAdminOnly)
-	}
-
-	// Insert placeholders for each tier the user meets
-	for _, tier := range tiersToInsert {
-		tierStr := string(tier)
-		query := `
-			INSERT IGNORE INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at)
-			SELECT es.id, ?, '', TRUE, NOW()
-			FROM encrypted_secrets es
-			INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
-			WHERE sg.owner_group_id = ? AND sg.access_tier = ?
-		`
-
-		if _, err := tx.ExecContext(ctx, query, userID, groupID, tierStr); err != nil {
-			return fmt.Errorf("insert membership placeholders for tier %s: %w", tier, err)
-		}
+	_, err := tx.ExecContext(ctx, query, userID, userID, groupID)
+	if err != nil {
+		return fmt.Errorf("insert membership placeholders: %w", err)
 	}
 
 	return nil
@@ -446,6 +414,7 @@ func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context
 		LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
 		WHERE esk_self.user_id = ?
 		AND esk_self.group_rotation_pending = TRUE
+		AND esk_self.wrapped_dek != ''
 		ORDER BY es.id, esk_all.user_id
 	`
 
@@ -970,7 +939,7 @@ func (r *EncryptedSecretRepository) RevokeGroupSecretKeysForUser(ctx context.Con
 		JOIN encrypted_secrets es ON esk.secret_id = es.id
 		JOIN signal_groups sg ON es.signal_group_id = sg.id
 		SET esk.group_rotation_pending = TRUE
-		WHERE sg.owner_group_id = ?
+		WHERE sg.owner_group_id = ? AND esk.wrapped_dek != ''
 	`
 	if _, err := tx.ExecContext(ctx, flagQuery, groupID); err != nil {
 		return fmt.Errorf("flag group rotation for survivors: %w", err)

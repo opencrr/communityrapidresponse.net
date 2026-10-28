@@ -1424,7 +1424,7 @@ func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) 
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("iterate founding members: %w", err)
 		}
-		rows.Close()
+		_ = rows.Close()
 
 		// Promote founding members to admin
 		_, err = tx.ExecContext(ctx,
