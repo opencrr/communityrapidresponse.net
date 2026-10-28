@@ -407,6 +407,24 @@ func TestE2E_RegistrationAndLogin(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("Expected status 200, got %d", resp.StatusCode)
 		}
+
+		// After logout, the old token should be revoked
+		// Add a short wait to avoid second-precision pitfall with token_invalidated_at
+		time.Sleep(1 * time.Second)
+
+		revokedResp := suite.request("GET", "/api/v1/users/me", nil, token)
+		defer func() { _ = revokedResp.Body.Close() }()
+
+		if revokedResp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("Expected status 401 after logout, got %d", revokedResp.StatusCode)
+		}
+
+		// Check for token_revoked error
+		var body map[string]string
+		_ = json.NewDecoder(revokedResp.Body).Decode(&body)
+		if body["error"] != "token_revoked" {
+			t.Errorf("Expected error 'token_revoked', got '%s'", body["error"])
+		}
 	})
 
 	// Cleanup

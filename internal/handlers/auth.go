@@ -552,6 +552,9 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 		if err := h.userRepo.InvalidateTokens(r.Context(), claims.UserID); err != nil {
 			slog.WarnContext(r.Context(), "failed to invalidate tokens on logout", "error", err, "user_id", claims.UserID)
 		}
+		if h.jwtAuth != nil {
+			h.jwtAuth.InvalidateUserCache(claims.UserID)
+		}
 	}
 
 	// Clear the cookie
