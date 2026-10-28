@@ -102,3 +102,4 @@ secrets.*
 # JWT signing keys and PKCS#8 private keys
 *.p8
 *.jks
+audit-regions

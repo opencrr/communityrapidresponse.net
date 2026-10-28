@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/opencrr/communityrapidresponse.net/internal/audit"
 	"github.com/opencrr/communityrapidresponse.net/internal/config"
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
@@ -431,32 +432,44 @@ func TestIntegrationAuditRepairMisparentedCity(t *testing.T) {
 		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", cityLAMisparented.ID)
 	})
 
-	// Create test user_region entries to verify deletion of stale ancestor rows
+	// Create a test user first
 	testUserID := "test-user-for-deletion"
 	_, err = db.ExecContext(ctx, `
-		INSERT INTO user_regions (user_id, region_id, status, is_admin, created_at)
-		VALUES (?, ?, 'verified', 0, NOW())
-	`, testUserID, cityLAMisparented.ID)
+		INSERT INTO users (id, email, password_hash, is_verified, created_at, updated_at)
+		VALUES (?, ?, ?, 1, NOW(), NOW())
+	`, testUserID, "test@example.com", "dummy_hash")
+	if err != nil {
+		t.Fatalf("Failed to create test user: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", testUserID)
+	})
+
+	// Create test user_region entries to verify deletion of stale ancestor rows
+	userRegionID1 := uuid.New().String()
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO user_regions (id, user_id, region_id, is_admin, verified_at)
+		VALUES (?, ?, ?, 0, NOW())
+	`, userRegionID1, testUserID, cityLAMisparented.ID)
 	if err != nil {
 		t.Fatalf("Failed to create user_region for city: %v", err)
 	}
-	t.Cleanup(func() {
-		_, _ = db.ExecContext(ctx, "DELETE FROM user_regions WHERE user_id = ?", testUserID)
-	})
 
 	// Create stale ancestor entries for the old county and state
+	userRegionID2 := uuid.New().String()
 	_, err = db.ExecContext(ctx, `
-		INSERT INTO user_regions (user_id, region_id, status, is_admin, created_at)
-		VALUES (?, ?, 'verified', 0, NOW())
-	`, testUserID, countyOrangeOR.ID)
+		INSERT INTO user_regions (id, user_id, region_id, is_admin, verified_at)
+		VALUES (?, ?, ?, 0, NOW())
+	`, userRegionID2, testUserID, countyOrangeOR.ID)
 	if err != nil {
 		t.Fatalf("Failed to create user_region for old county: %v", err)
 	}
 
+	userRegionID3 := uuid.New().String()
 	_, err = db.ExecContext(ctx, `
-		INSERT INTO user_regions (user_id, region_id, status, is_admin, created_at)
-		VALUES (?, ?, 'verified', 0, NOW())
-	`, testUserID, stateOR.ID)
+		INSERT INTO user_regions (id, user_id, region_id, is_admin, verified_at)
+		VALUES (?, ?, ?, 0, NOW())
+	`, userRegionID3, testUserID, stateOR.ID)
 	if err != nil {
 		t.Fatalf("Failed to create user_region for old state: %v", err)
 	}

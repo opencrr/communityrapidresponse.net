@@ -15,6 +15,7 @@ type Issue struct {
 	Name        string
 	ParentChain string
 	Reason      string
+	Category    string
 }
 
 type Counts struct {
@@ -168,6 +169,7 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 				Name:        cityName,
 				ParentChain: parentChain,
 				Reason:      "parent chain does not resolve city→county→state (no parent or non-county parent)",
+				Category:    "a",
 			})
 			counts.BrokenChain++
 			continue
@@ -183,6 +185,7 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 				Name:        cityName,
 				ParentChain: parentChain,
 				Reason:      "parent chain does not resolve city→county→state (parent is not a county)",
+				Category:    "a",
 			})
 			counts.BrokenChain++
 			continue
@@ -196,6 +199,7 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 				Name:        cityName,
 				ParentChain: parentChain,
 				Reason:      "parent chain does not resolve city→county→state (county has no parent or non-state parent)",
+				Category:    "a",
 			})
 			counts.BrokenChain++
 			continue
@@ -211,6 +215,7 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 				Name:        cityName,
 				ParentChain: parentChain,
 				Reason:      "parent chain does not resolve city→county→state (grandparent is not a state)",
+				Category:    "a",
 			})
 			counts.BrokenChain++
 			continue
@@ -225,6 +230,7 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 				Name:        cityName,
 				ParentChain: parentChain,
 				Reason:      fmt.Sprintf("city geometry not contained by state geometry (state: %s)", stateName.String),
+				Category:    "a",
 			})
 			counts.BadGeometry++
 		}
@@ -244,6 +250,7 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 					Name:        cityName,
 					ParentChain: parentChain,
 					Reason:      fmt.Sprintf("city suffix \"%s\" does not match state name \"%s\"", citySuffix, stateName.String),
+					Category:    "a",
 				})
 				counts.BadSuffix++
 			}
@@ -307,6 +314,7 @@ func checkCreatedByRegions(ctx context.Context, db *database.DB, regionByID map[
 				Name:        regionName,
 				ParentChain: parentChain,
 				Reason:      fmt.Sprintf("region geometry not contained by parent %s (%s)", parentName, parentID),
+				Category:    "b",
 			})
 			count++
 		}
@@ -359,6 +367,7 @@ func checkDuplicateCounties(ctx context.Context, db *database.DB, regionByID map
 					Name:        name,
 					ParentChain: parentChain,
 					Reason:      fmt.Sprintf("county name shared with %d other counties", len(ids)-1),
+					Category:    "c",
 				})
 				count++
 			}
