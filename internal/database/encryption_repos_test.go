@@ -2709,7 +2709,9 @@ func TestRevokeGroupSecretKeysForUser_ConnectionChat(t *testing.T) {
 
 	// Test case 2: User1 also admin of group B → should keep key
 	// Add user1 as admin to group B
-	_, _ = db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, TRUE)", uuid.New().String(), groupBID, user1.ID)
+	if _, err := db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, TRUE)", uuid.New().String(), groupBID, user1.ID); err != nil {
+		t.Fatalf("Failed to add user1 as admin of group B: %v", err)
+	}
 
 	// Create new secret for another connection chat
 	secret2 := &models.EncryptedSecret{

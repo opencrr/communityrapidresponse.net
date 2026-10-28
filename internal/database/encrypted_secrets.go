@@ -724,6 +724,7 @@ func (r *EncryptedSecretRepository) RevokeConnectionChatKeysForUser(ctx context.
 		if err != nil {
 			return fmt.Errorf("get connection secrets: %w", err)
 		}
+		defer func() { _ = secretRows.Close() }()
 
 		var secretIDs []string
 		for secretRows.Next() {
@@ -736,7 +737,6 @@ func (r *EncryptedSecretRepository) RevokeConnectionChatKeysForUser(ctx context.
 		if err = secretRows.Err(); err != nil {
 			return fmt.Errorf("iterate secrets: %w", err)
 		}
-		secretRows.Close()
 
 		if len(secretIDs) == 0 {
 			continue
@@ -753,6 +753,7 @@ func (r *EncryptedSecretRepository) RevokeConnectionChatKeysForUser(ctx context.
 				AND gm.user_id = ?
 				AND gm.is_admin = TRUE
 				AND cm.group_id != ?
+				LOCK IN SHARE MODE
 			)
 		`
 		var isEntitled bool
@@ -802,6 +803,7 @@ func (r *EncryptedSecretRepository) RevokeConnectionChatKeysForUser(ctx context.
 				if err != nil {
 					return fmt.Errorf("get surviving users: %w", err)
 				}
+				defer func() { _ = survRows.Close() }()
 
 				var survivingUserIDs []string
 				for survRows.Next() {
@@ -814,7 +816,6 @@ func (r *EncryptedSecretRepository) RevokeConnectionChatKeysForUser(ctx context.
 				if err = survRows.Err(); err != nil {
 					return fmt.Errorf("iterate surviving users: %w", err)
 				}
-				survRows.Close()
 
 				// Flag group_rotation_pending for surviving users
 				if len(survivingUserIDs) > 0 {

@@ -3838,3 +3838,183 @@ func TestGroupRepository_SchoolIDUnique(t *testing.T) {
 		}
 	})
 }
+
+func TestGroupRepository_RemoveMemberRevokesConnectionChatKeys(t *testing.T) {
+	db := testDB(t)
+	grpRepo := NewGroupRepository(db)
+	secretRepo := NewEncryptedSecretRepository(db)
+	ctx := context.Background()
+
+	user1 := createGroupTestUser(t, db, "rcc_u1")
+	user2 := createGroupTestUser(t, db, "rcc_u2")
+	user3 := createGroupTestUser(t, db, "rcc_u3")
+
+	var groupAID, groupBID, connID, sigGroupID string
+	t.Cleanup(func() {
+		// Cleanup: scope deletes to only resources created by this test
+		if sigGroupID != "" {
+			_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", sigGroupID)
+		}
+		if connID != "" {
+			_, _ = db.ExecContext(ctx, "DELETE FROM connection_members WHERE connection_id = ?", connID)
+			_, _ = db.ExecContext(ctx, "DELETE FROM connections WHERE id = ?", connID)
+		}
+		if groupAID != "" || groupBID != "" {
+			cleanupGroupTest(t, db, []string{groupAID, groupBID}, []string{user1, user2, user3}, []string{})
+		}
+	})
+
+	// Create two groups
+	reqA := &models.CreateGroupRequest{
+		Name: "Connection Chat Test Group A",
+	}
+	groupA, err := grpRepo.Create(ctx, reqA, user1)
+	if err != nil {
+		t.Fatalf("Create group A failed: %v", err)
+	}
+	groupAID = groupA.ID
+
+	reqB := &models.CreateGroupRequest{
+		Name: "Connection Chat Test Group B",
+	}
+	groupB, err := grpRepo.Create(ctx, reqB, user1)
+	if err != nil {
+		t.Fatalf("Create group B failed: %v", err)
+	}
+	groupBID = groupB.ID
+
+	// Add user2 and user3 to group A
+	if err := grpRepo.AddMember(ctx, groupAID, user2, false, false); err != nil {
+		t.Fatalf("Add user2 to group A failed: %v", err)
+	}
+	if err := grpRepo.AddMember(ctx, groupAID, user3, false, false); err != nil {
+		t.Fatalf("Add user3 to group A failed: %v", err)
+	}
+
+	// Add user2 to group B as well
+	if err := grpRepo.AddMember(ctx, groupBID, user2, false, false); err != nil {
+		t.Fatalf("Add user2 to group B failed: %v", err)
+	}
+
+	// Create a connection with both groups
+	connID = uuid.New().String()
+	if _, err := db.ExecContext(ctx, "INSERT INTO connections (id, name) VALUES (?, ?)", connID, "Test Connection"); err != nil {
+		t.Fatalf("Create connection failed: %v", err)
+	}
+
+	// Add both groups to the connection
+	if _, err := db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id, created_at) VALUES (?, ?, ?, NOW())", uuid.New().String(), connID, groupAID); err != nil {
+		t.Fatalf("Failed to add group A to connection: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id, created_at) VALUES (?, ?, ?, NOW())", uuid.New().String(), connID, groupBID); err != nil {
+		t.Fatalf("Failed to add group B to connection: %v", err)
+	}
+
+	// Create a connection chat signal group
+	sigGroupID = uuid.New().String()
+	if _, err := db.ExecContext(ctx, `INSERT INTO signal_groups (id, connection_id, group_name, created_by, created_at, is_active)
+		VALUES (?, ?, 'test_conn_chat', ?, NOW(), TRUE)`, sigGroupID, connID, user1); err != nil {
+		t.Fatalf("Failed to insert signal group: %v", err)
+	}
+
+	// Create an encrypted secret for the connection chat
+	secret := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    &sigGroupID,
+		EncryptedPayload: "rcc_payload",
+		EncryptionIV:     "rcc_iv_12345678",
+		UpdatedBy:        user1,
+	}
+	wrappedKeys := []models.WrappedKeyEntry{
+		{UserID: user1, WrappedDEK: "dek_rcc_u1"},
+		{UserID: user2, WrappedDEK: "dek_rcc_u2"},
+		{UserID: user3, WrappedDEK: "dek_rcc_u3"},
+	}
+	if err := secretRepo.Create(ctx, secret, wrappedKeys); err != nil {
+		t.Fatalf("Create connection chat secret failed: %v", err)
+	}
+
+	// Test case 1: Remove user1 from group A
+	// user1 is not an admin anywhere, so this shouldn't affect connection-chat keys
+	// (admins are what matters for connection-chat access)
+	// Actually, let's make user1 an admin first
+	if _, err := db.ExecContext(ctx, "UPDATE group_members SET is_admin = TRUE WHERE group_id = ? AND user_id = ?", groupAID, user1); err != nil {
+		t.Fatalf("Failed to make user1 admin of group A: %v", err)
+	}
+
+	// Now remove user1 from group A
+	if err := grpRepo.RemoveMember(ctx, groupAID, user1); err != nil {
+		t.Fatalf("RemoveMember user1 from A failed: %v", err)
+	}
+
+	// Verify user1's connection-chat key is deleted (no longer admin of any member group)
+	_, err = secretRepo.GetWrappedDEK(ctx, secret.ID, user1)
+	if err == nil {
+		t.Error("Expected user1's connection-chat key to be revoked after removal from group A")
+	}
+
+	// Verify survivors are flagged for rotation
+	for _, uid := range []string{user2, user3} {
+		var groupRotationPending bool
+		if err := db.QueryRowContext(ctx, `
+			SELECT group_rotation_pending FROM encrypted_secret_keys
+			WHERE secret_id = ? AND user_id = ?
+		`, secret.ID, uid).Scan(&groupRotationPending); err != nil {
+			t.Fatalf("Failed to check group rotation flag for %s: %v", uid, err)
+		}
+		if !groupRotationPending {
+			t.Errorf("Expected user %s to have group_rotation_pending=true after user1 removal", uid)
+		}
+	}
+
+	// Test case 2: User1 also admin of group B → should keep key
+	// Add user1 as admin to group B
+	if _, err := db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, TRUE)", uuid.New().String(), groupBID, user1); err != nil {
+		t.Fatalf("Failed to add user1 as admin of group B: %v", err)
+	}
+
+	// Create a new secret for another snapshot
+	secret2 := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    &sigGroupID,
+		EncryptedPayload: "rcc_payload_2",
+		EncryptionIV:     "rcc_iv_87654321",
+		UpdatedBy:        user1,
+	}
+	wrappedKeys2 := []models.WrappedKeyEntry{
+		{UserID: user1, WrappedDEK: "dek_rcc_u1_v2"},
+		{UserID: user2, WrappedDEK: "dek_rcc_u2_v2"},
+		{UserID: user3, WrappedDEK: "dek_rcc_u3_v2"},
+	}
+	if err := secretRepo.Create(ctx, secret2, wrappedKeys2); err != nil {
+		t.Fatalf("Create second secret failed: %v", err)
+	}
+
+	// Remove user1 from group A again
+	if err := grpRepo.RemoveMember(ctx, groupAID, user1); err != nil {
+		t.Fatalf("RemoveMember user1 from A (second call) failed: %v", err)
+	}
+
+	// Verify user1's key is NOT deleted (still entitled through group B as admin)
+	dek1_v2, err := secretRepo.GetWrappedDEK(ctx, secret2.ID, user1)
+	if err != nil {
+		t.Fatalf("user1 (still admin of group B) key should be present: %v", err)
+	}
+	if dek1_v2 != "dek_rcc_u1_v2" {
+		t.Errorf("user1 (survivor) key should be unchanged, got '%s'", dek1_v2)
+	}
+
+	// Verify no survivors are flagged in case 2 (no keys deleted for user1)
+	for _, uid := range []string{user2, user3} {
+		var groupRotationPending bool
+		if err := db.QueryRowContext(ctx, `
+			SELECT group_rotation_pending FROM encrypted_secret_keys
+			WHERE secret_id = ? AND user_id = ?
+		`, secret2.ID, uid).Scan(&groupRotationPending); err != nil {
+			t.Fatalf("Failed to check group rotation flag for %s in case 2: %v", uid, err)
+		}
+		if groupRotationPending {
+			t.Errorf("Expected user %s to NOT have group_rotation_pending=true when user1 retains key", uid)
+		}
+	}
+}
