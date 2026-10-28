@@ -1551,8 +1551,7 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		}
 
 		// Cleanup
-		softUserID := getUserIDByEmail(db, "user@deletesofttest.com")
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", softUserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 	})
 
 	t.Run("soft deletes user with blocked_users row", func(t *testing.T) {
