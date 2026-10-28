@@ -3,6 +3,8 @@ package sentry
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 
 	gosentry "github.com/getsentry/sentry-go"
@@ -165,5 +167,111 @@ func TestIntervalSchedule(t *testing.T) {
 	cfg := IntervalSchedule(60, gosentry.MonitorScheduleUnitMinute)
 	if cfg == nil {
 		t.Fatal("IntervalSchedule should return a non-nil MonitorConfig")
+	}
+}
+
+// --- BeforeSend Scrubber ---
+
+func TestBeforeSendScrubsAccessToken(t *testing.T) {
+	event := &gosentry.Event{
+		Message: "request failed: http request to api.mapbox.com failed: access_token=secret123 not authorized",
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if strings.Contains(result.Message, "secret123") {
+		t.Fatalf("beforeSend should scrub token, got: %s", result.Message)
+	}
+	if !strings.Contains(result.Message, "***") {
+		t.Fatalf("beforeSend should replace token with ***, got: %s", result.Message)
+	}
+}
+
+func TestBeforeSendScrubsCoordinates(t *testing.T) {
+	event := &gosentry.Event{
+		Message: "reverse geocoding failed: lat=37.7749&lon=-122.4194 not found",
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if strings.Contains(result.Message, "37.7749") || strings.Contains(result.Message, "122.4194") {
+		t.Fatalf("beforeSend should scrub coordinates, got: %s", result.Message)
+	}
+	if strings.Count(result.Message, "***") < 2 {
+		t.Fatalf("beforeSend should replace both lat and lon with ***, got: %s", result.Message)
+	}
+}
+
+func TestBeforeSendScrubsInURL(t *testing.T) {
+	event := &gosentry.Event{
+		Request: &gosentry.Request{
+			URL: "https://api.mapbox.com/geocoding?query=123MainSt&access_token=sk_test_abc123",
+		},
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if strings.Contains(result.Request.URL, "sk_test_abc123") {
+		t.Fatalf("beforeSend should scrub token in URL, got: %s", result.Request.URL)
+	}
+}
+
+func TestBeforeSendScrubsInException(t *testing.T) {
+	event := &gosentry.Event{
+		Exception: []gosentry.Exception{
+			{
+				Value: "geocoding request failed: lat=40.7128&lon=-74.0060 invalid",
+			},
+		},
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if len(result.Exception) == 0 {
+		t.Fatal("beforeSend should preserve exception structure")
+	}
+
+	if strings.Contains(result.Exception[0].Value, "40.7128") || strings.Contains(result.Exception[0].Value, "74.0060") {
+		t.Fatalf("beforeSend should scrub coordinates in exception, got: %s", result.Exception[0].Value)
+	}
+}
+
+func TestBeforeSendHandlesNilEvent(t *testing.T) {
+	result := beforeSend(nil, nil)
+	if result != nil {
+		t.Fatal("beforeSend should handle nil event gracefully")
+	}
+}
+
+func TestBeforeSendScrubsQueryString(t *testing.T) {
+	httpReq, _ := http.NewRequest("GET", "/api/v1/regions?lat=37.7749&lng=-122.4194&access_token=secret123", nil)
+	req := gosentry.NewRequest(httpReq)
+
+	event := &gosentry.Event{
+		Request: req,
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if strings.Contains(result.Request.QueryString, "37.7749") || strings.Contains(result.Request.QueryString, "122.4194") {
+		t.Fatalf("beforeSend should scrub coordinates in QueryString, got: %s", result.Request.QueryString)
+	}
+	if strings.Contains(result.Request.QueryString, "secret123") {
+		t.Fatalf("beforeSend should scrub token in QueryString, got: %s", result.Request.QueryString)
 	}
 }

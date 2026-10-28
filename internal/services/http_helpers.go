@@ -1,8 +1,12 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/url"
 )
 
 const (
@@ -28,4 +32,27 @@ func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("response body exceeds %d byte limit", limit)
 	}
 	return data, nil
+}
+
+// doSafeRequest performs client.Do and returns errors that never include the request URL.
+// This prevents API tokens, addresses, and coordinates from leaking into logs/Sentry.
+// It unwraps url.Error to extract just the underlying cause and host.
+func doSafeRequest(client *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := client.Do(req)
+	if err == nil {
+		return resp, nil
+	}
+
+	// Extract host from request URL
+	host := req.URL.Hostname()
+	if req.URL.Port() != "" {
+		host = net.JoinHostPort(host, req.URL.Port())
+	}
+
+	// Unwrap url.Error to get the underlying cause
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		return nil, fmt.Errorf("http request to %s failed: %w", host, urlErr.Err)
+	}
+	return nil, fmt.Errorf("http request to %s failed: %w", host, err)
 }

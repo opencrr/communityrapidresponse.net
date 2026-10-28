@@ -127,9 +127,9 @@ func (s *PostgridService) ValidateAddress(ctx context.Context, address *models.A
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-api-key", s.addverAPIKey)
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("address validation request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -139,7 +139,18 @@ func (s *PostgridService) ValidateAddress(ctx context.Context, address *models.A
 	}
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return nil, fmt.Errorf("API error: %s", string(body))
+		// Try to parse provider error code from response
+		var apiErr struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
+		_ = json.Unmarshal(body, &apiErr)
+
+		// Return error with status code and optional provider error code (never full body)
+		if apiErr.Code != "" {
+			return nil, fmt.Errorf("address validation API error (status %d, code %s)", resp.StatusCode, apiErr.Code)
+		}
+		return nil, fmt.Errorf("address validation API error (status %d)", resp.StatusCode)
 	}
 
 	// Parse response
@@ -292,9 +303,9 @@ func (s *PostgridService) SendPostcard(ctx context.Context, address *models.Addr
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-api-key", s.printAPIKey)
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return "", fmt.Errorf("postcard send request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -309,7 +320,7 @@ func (s *PostgridService) SendPostcard(ctx context.Context, address *models.Addr
 			slog.Warn("postgrid print/mail api key is invalid, using mock mode")
 			return "mock_postgrid_" + verificationCode, nil
 		}
-		return "", fmt.Errorf("API error: %s", string(body))
+		return "", fmt.Errorf("postcard send API error (status %d)", resp.StatusCode)
 	}
 
 	// Parse response to get request ID

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
 
 	gosentry "github.com/getsentry/sentry-go"
 	"github.com/getsentry/sentry-go/attribute"
@@ -14,6 +15,52 @@ import (
 // meter holds the global Sentry meter for custom metrics.
 // It is initialized by initMeter() after Sentry SDK init.
 var meter gosentry.Meter
+
+// Patterns to scrub sensitive data from Sentry events.
+var (
+	tokenPattern = regexp.MustCompile(`(?i)access_token\s*=\s*[^\s&"']+`)
+	coordPattern = regexp.MustCompile(`(?i)(lat|lon|lng)\s*=\s*[^\s&"']+`)
+)
+
+// beforeSend scrubs sensitive data from Sentry events to prevent leaking API keys, addresses, and coordinates.
+func beforeSend(event *gosentry.Event, hint *gosentry.EventHint) *gosentry.Event {
+	if event == nil {
+		return nil
+	}
+
+	// Scrub in event message
+	if event.Message != "" {
+		event.Message = tokenPattern.ReplaceAllString(event.Message, "***")
+		event.Message = coordPattern.ReplaceAllString(event.Message, "***")
+	}
+
+	// Scrub in exception values
+	for i := range event.Exception {
+		ex := &event.Exception[i]
+		if ex.Value != "" {
+			ex.Value = tokenPattern.ReplaceAllString(ex.Value, "***")
+			ex.Value = coordPattern.ReplaceAllString(ex.Value, "***")
+		}
+		if ex.Module != "" {
+			ex.Module = tokenPattern.ReplaceAllString(ex.Module, "***")
+			ex.Module = coordPattern.ReplaceAllString(ex.Module, "***")
+		}
+	}
+
+	// Scrub in request URL
+	if event.Request != nil && event.Request.URL != "" {
+		event.Request.URL = tokenPattern.ReplaceAllString(event.Request.URL, "***")
+		event.Request.URL = coordPattern.ReplaceAllString(event.Request.URL, "***")
+	}
+
+	// Scrub in request query string (sentry-go stores RawQuery here)
+	if event.Request != nil && event.Request.QueryString != "" {
+		event.Request.QueryString = tokenPattern.ReplaceAllString(event.Request.QueryString, "***")
+		event.Request.QueryString = coordPattern.ReplaceAllString(event.Request.QueryString, "***")
+	}
+
+	return event
+}
 
 // Init initializes the Sentry SDK. If cfg.DSN is empty, Sentry is disabled (no-op).
 func Init(cfg *config.SentryConfig) error {
@@ -29,6 +76,7 @@ func Init(cfg *config.SentryConfig) error {
 		TracesSampleRate: cfg.TracesSampleRate,
 		EnableTracing:    cfg.TracesSampleRate > 0,
 		Debug:            cfg.Debug,
+		BeforeSend:       beforeSend,
 	}
 
 	err := gosentry.Init(opts)

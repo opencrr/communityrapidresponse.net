@@ -99,9 +99,9 @@ func (s *MapboxService) geocodeAddressWithURL(ctx context.Context, apiURL string
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("geocoding request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -111,7 +111,7 @@ func (s *MapboxService) geocodeAddressWithURL(ctx context.Context, apiURL string
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error: %s", string(body))
+		return nil, fmt.Errorf("geocoding API error (status %d)", resp.StatusCode)
 	}
 
 	// Parse response
@@ -205,14 +205,19 @@ func (s *MapboxService) ReverseGeocode(ctx context.Context, lat, lng float64) (*
 		s.secretToken,
 	)
 
+	return s.getReverseGeocodeWithURL(ctx, apiURL, lat, lng)
+}
+
+// getReverseGeocodeWithURL performs reverse geocoding with a custom URL (for testing)
+func (s *MapboxService) getReverseGeocodeWithURL(ctx context.Context, apiURL string, lat, lng float64) (*GeocodeResult, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("reverse geocoding request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -222,7 +227,7 @@ func (s *MapboxService) ReverseGeocode(ctx context.Context, lat, lng float64) (*
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error: %s", string(body))
+		return nil, fmt.Errorf("reverse geocoding API error (status %d)", resp.StatusCode)
 	}
 
 	// Parse response
@@ -285,22 +290,18 @@ func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, g
 		ctx = span.Context()
 	}
 
-	addressCity := ""
-	if address != nil {
-		addressCity = address.City
-	}
-	slog.Debug("get city boundary called", "boundary_type", geocodeResult.BoundaryType, "boundary_name", geocodeResult.BoundaryName, "address_city", addressCity)
+	slog.Debug("get city boundary called", "boundary_type", geocodeResult.BoundaryType, "boundary_name", geocodeResult.BoundaryName)
 
 	// Always try city name lookup first if we have a city in the address
 	// This is more reliable than coordinate-based lookup which may return county boundaries
 	if address != nil && address.City != "" {
 		cityBoundary, err := s.fetchCityBoundaryByName(ctx, address.City, address.State, lat, lng)
 		if err == nil && cityBoundary != nil {
-			slog.Debug("found city boundary via name lookup", "city", address.City)
+			slog.Debug("found city boundary via name lookup")
 			return cityBoundary, nil
 		}
 		if err != nil {
-			slog.Warn("city name lookup failed, trying coordinate-based lookup", "city", address.City, "error", err)
+			slog.Warn("city name lookup failed, trying coordinate-based lookup", "error", err)
 		}
 	}
 
@@ -359,9 +360,9 @@ func (s *MapboxService) fetchOSMBoundary(ctx context.Context, lat, lng float64, 
 	// Nominatim requires a User-Agent header
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("osm boundary request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -371,7 +372,7 @@ func (s *MapboxService) fetchOSMBoundary(ctx context.Context, lat, lng float64, 
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("osm boundary api error (status %d)", resp.StatusCode)
 	}
 
 	// Parse response
@@ -470,7 +471,7 @@ func (s *MapboxService) fetchCityBoundaryByName(ctx context.Context, cityName, s
 		searchQuery = cityName + ", USA"
 	}
 
-	slog.Debug("searching osm for city boundary", "query", searchQuery)
+	slog.Debug("searching osm for city boundary")
 
 	// Use Nominatim search API with polygon output and address details
 	// Don't use featuretype filter as it's too restrictive - let OSM find the best match
@@ -491,9 +492,9 @@ func (s *MapboxService) fetchCityBoundaryByNameWithURL(ctx context.Context, apiU
 
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("city boundary search request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -503,7 +504,7 @@ func (s *MapboxService) fetchCityBoundaryByNameWithURL(ctx context.Context, apiU
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("osm city boundary search api error (status %d)", resp.StatusCode)
 	}
 
 	// Parse response - search returns an array
@@ -620,16 +621,16 @@ func (s *MapboxService) GetStateBoundary(ctx context.Context, stateName string, 
 	}
 
 	for _, searchQuery := range searchQueries {
-		slog.Debug("searching osm for state boundary", "query", searchQuery)
+		slog.Debug("searching osm for state boundary")
 
 		result, err := s.searchStateBoundary(ctx, searchQuery, stateName, lat, lng)
 		if err == nil && result != nil {
 			return result, nil
 		}
 		if err != nil {
-			slog.Debug("state boundary search failed", "query", searchQuery, "error", err)
+			slog.Debug("state boundary search failed", "error", err)
 		} else {
-			slog.Debug("state boundary search did not find valid result, trying next", "query", searchQuery)
+			slog.Debug("state boundary search did not find valid result, trying next")
 		}
 	}
 
@@ -654,9 +655,9 @@ func (s *MapboxService) searchStateBoundaryWithURL(ctx context.Context, apiURL, 
 
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("state boundary search request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -666,7 +667,7 @@ func (s *MapboxService) searchStateBoundaryWithURL(ctx context.Context, apiURL, 
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("osm state boundary search api error (status %d)", resp.StatusCode)
 	}
 
 	// Note: jsonv2 format uses "category" instead of "class"
@@ -759,7 +760,7 @@ func (s *MapboxService) GetCountyBoundary(ctx context.Context, countyName, state
 	} else {
 		searchQuery = countyName + ", USA"
 	}
-	slog.Debug("searching osm for county boundary", "query", searchQuery)
+	slog.Debug("searching osm for county boundary")
 
 	apiURL := fmt.Sprintf(
 		"https://nominatim.openstreetmap.org/search?format=jsonv2&q=%s&polygon_geojson=1&limit=5&countrycodes=us&addressdetails=1",
@@ -778,9 +779,9 @@ func (s *MapboxService) getCountyBoundaryWithURL(ctx context.Context, apiURL, co
 
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("county boundary request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -790,7 +791,7 @@ func (s *MapboxService) getCountyBoundaryWithURL(ctx context.Context, apiURL, co
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("osm county boundary search api error (status %d)", resp.StatusCode)
 	}
 
 	// Note: jsonv2 format uses "category" instead of "class"
@@ -874,9 +875,9 @@ func (s *MapboxService) GetCountyForCoordinates(ctx context.Context, lat, lng fl
 
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("county lookup request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -886,7 +887,7 @@ func (s *MapboxService) GetCountyForCoordinates(ctx context.Context, lat, lng fl
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("county lookup api error (status %d)", resp.StatusCode)
 	}
 
 	var osmResp struct {
@@ -962,7 +963,7 @@ func (s *MapboxService) GetLocalityBoundary(ctx context.Context, localityName, c
 		searchQuery = localityName + ", USA"
 	}
 
-	slog.Debug("searching osm for locality boundary", "query", searchQuery)
+	slog.Debug("searching osm for locality boundary")
 
 	apiURL := fmt.Sprintf(
 		"https://nominatim.openstreetmap.org/search?format=jsonv2&q=%s&polygon_geojson=1&limit=5&countrycodes=us&addressdetails=1",
@@ -981,9 +982,9 @@ func (s *MapboxService) getLocalityBoundaryWithURL(ctx context.Context, apiURL, 
 
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("locality boundary request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -993,7 +994,7 @@ func (s *MapboxService) getLocalityBoundaryWithURL(ctx context.Context, apiURL, 
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("osm locality boundary search api error (status %d)", resp.StatusCode)
 	}
 
 	var osmResults []struct {
@@ -1121,7 +1122,7 @@ func (s *MapboxService) GetNeighborhoodBoundary(ctx context.Context, neighborhoo
 		searchQuery = neighborhoodName + ", " + stateName + ", USA"
 	}
 
-	slog.Debug("searching osm for neighborhood boundary", "query", searchQuery)
+	slog.Debug("searching osm for neighborhood boundary")
 
 	apiURL := fmt.Sprintf(
 		"https://nominatim.openstreetmap.org/search?format=jsonv2&q=%s&polygon_geojson=1&limit=5&countrycodes=us",
@@ -1135,9 +1136,9 @@ func (s *MapboxService) GetNeighborhoodBoundary(ctx context.Context, neighborhoo
 
 	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
 
-	resp, err := s.client.Do(req)
+	resp, err := doSafeRequest(s.client, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("neighborhood boundary request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1147,7 +1148,7 @@ func (s *MapboxService) GetNeighborhoodBoundary(ctx context.Context, neighborhoo
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("osm neighborhood boundary search api error (status %d)", resp.StatusCode)
 	}
 
 	var osmResults []struct {

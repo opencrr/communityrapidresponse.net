@@ -408,3 +408,97 @@ func TestGeocodeAddress_ContextExtraction(t *testing.T) {
 		})
 	}
 }
+
+// TestGeocodeAddressWithURL_ClosedListener verifies that connection errors don't leak tokens or addresses
+func TestGeocodeAddressWithURL_ClosedListener(t *testing.T) {
+	svc := &MapboxService{
+		secretToken: "sk_test_mapbox_secret_token",
+		client: &http.Client{},
+	}
+
+	address := &models.Address{
+		Line1:      "100 Market Street",
+		City:       "San Francisco",
+		State:      "CA",
+		PostalCode: "94105",
+	}
+
+	// Use a URL that connects to a closed listener (will fail with connection refused)
+	url := "http://127.0.0.1:1/geocoding/v5/mapbox.places/100%20Market%20Street.json?access_token=sk_test_mapbox_secret_token&country=US&types=address"
+
+	result, err := svc.geocodeAddressWithURL(context.Background(), url, address)
+
+	if err == nil {
+		t.Fatal("Expected error from closed listener, got nil")
+	}
+
+	errStr := err.Error()
+
+	// Verify sensitive data is NOT in the error message (check both encoded and decoded forms)
+	if strings.Contains(errStr, "sk_test_mapbox_secret_token") {
+		t.Errorf("Error message leaked access token: %s", errStr)
+	}
+	if strings.Contains(errStr, "100%20Market%20Street") || strings.Contains(errStr, "100 Market Street") {
+		t.Errorf("Error message leaked street address: %s", errStr)
+	}
+	if strings.Contains(errStr, "San Francisco") {
+		t.Errorf("Error message leaked city: %s", errStr)
+	}
+
+	// Verify error still contains useful debug info
+	if !strings.Contains(errStr, "http request") {
+		t.Errorf("Error message missing operation info: %s", errStr)
+	}
+
+	if result != nil {
+		t.Errorf("Expected nil result, got %+v", result)
+	}
+}
+
+// TestGetReverseGeocodeWithURL_ClosedListener_CoordinatesNotLeaked verifies that reverse geocoding errors
+// with coordinates in the URL don't leak the coordinates or token in error messages
+func TestGetReverseGeocodeWithURL_ClosedListener_CoordinatesNotLeaked(t *testing.T) {
+	svc := &MapboxService{
+		secretToken: "sk_test_reverse_geocode_secret",
+		client:      &http.Client{},
+	}
+
+	// Use coordinates that would be distinctive in the URL if they were leaked
+	lat := 37.7749
+	lng := -122.4194
+	latStr := "37.774900"
+	lngStr := "-122.419400"
+
+	// Build a URL with coordinates that would appear in a real request
+	url := "http://127.0.0.1:1/geocoding/v5/mapbox.places/" + lngStr + "," + latStr + ".json?access_token=sk_test_reverse_geocode_secret&types=place,district,region"
+
+	result, err := svc.getReverseGeocodeWithURL(context.Background(), url, lat, lng)
+
+	if err == nil {
+		t.Fatal("Expected error from closed listener, got nil")
+	}
+
+	errStr := err.Error()
+
+	// Verify sensitive data is NOT in the error message
+	if strings.Contains(errStr, "sk_test_reverse_geocode_secret") {
+		t.Errorf("Error message leaked access token: %s", errStr)
+	}
+	// Check for both truncated and full coordinate strings
+	if strings.Contains(errStr, latStr) || strings.Contains(errStr, lngStr) {
+		t.Errorf("Error message leaked coordinates: %s", errStr)
+	}
+	// Also check for partial coordinate patterns
+	if strings.Contains(errStr, "37.77") || strings.Contains(errStr, "-122.4") {
+		t.Errorf("Error message leaked coordinate values: %s", errStr)
+	}
+
+	// Verify error still contains useful debug info
+	if !strings.Contains(errStr, "http request") {
+		t.Errorf("Error message missing operation info: %s", errStr)
+	}
+
+	if result != nil {
+		t.Errorf("Expected nil result, got %+v", result)
+	}
+}

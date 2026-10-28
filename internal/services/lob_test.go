@@ -1062,3 +1062,48 @@ func TestLobFixture_AddressTypeVariants(t *testing.T) {
 		})
 	}
 }
+
+// TestLobService_ValidateAddress_ErrorBodyNotLeaked verifies that non-2xx response bodies don't leak into errors
+func TestLobService_ValidateAddress_ErrorBodyNotLeaked(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Simulate API error with sensitive data in response body
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Header().Set("Content-Type", "application/json")
+		sensitiveBody := `{"error": {"message": "Invalid credentials for API key test_secret_key_12345"}}`
+		_, _ = w.Write([]byte(sensitiveBody))
+	}))
+	defer server.Close()
+
+	service := NewLobService(&config.LobConfig{
+		APIKey:  "test_secret_key_12345",
+		BaseURL: server.URL,
+	})
+
+	_, err := service.ValidateAddress(context.Background(), &models.Address{
+		Line1: "123 Main Street",
+		City:  "Springfield",
+		State: "IL",
+	})
+
+	if err == nil {
+		t.Fatal("Expected error from API, got nil")
+	}
+
+	errStr := err.Error()
+
+	// Verify sensitive data is NOT in the error message
+	if strings.Contains(errStr, "test_secret_key_12345") {
+		t.Errorf("Error message leaked API key: %s", errStr)
+	}
+	if strings.Contains(errStr, "123 Main Street") {
+		t.Errorf("Error message leaked street address: %s", errStr)
+	}
+	if strings.Contains(errStr, "Springfield") {
+		t.Errorf("Error message leaked city: %s", errStr)
+	}
+
+	// Verify error still contains useful debug info (status code)
+	if !strings.Contains(errStr, "401") && !strings.Contains(errStr, "api error") {
+		t.Errorf("Error message missing status code info: %s", errStr)
+	}
+}
