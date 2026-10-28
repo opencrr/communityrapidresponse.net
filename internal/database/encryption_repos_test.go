@@ -2577,37 +2577,72 @@ func TestRevokeGroupSecretKeysForUser_ConnectionChat(t *testing.T) {
 	user2 := encCreateUser(t, db, "conn_revoke_u2")
 	user3 := encCreateUser(t, db, "conn_revoke_u3")
 
-	defer func() {
-		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE connection_id IS NOT NULL")
-		_, _ = db.ExecContext(ctx, "DELETE FROM group_members WHERE group_id IN (SELECT id FROM `groups` WHERE name LIKE 'conn_revoke_%')")
-		_, _ = db.ExecContext(ctx, "DELETE FROM `groups` WHERE name LIKE 'conn_revoke_%'")
-		_, _ = db.ExecContext(ctx, "DELETE FROM connection_members")
-		_, _ = db.ExecContext(ctx, "DELETE FROM connections")
-		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?, ?)", user1.ID, user2.ID, user3.ID)
-	}()
-
 	connID := uuid.New().String()
-	_, _ = db.ExecContext(ctx, "INSERT INTO connections (id, name) VALUES (?, ?)", connID, "test_connection")
+	if _, err := db.ExecContext(ctx, "INSERT INTO connections (id, name) VALUES (?, ?)", connID, "test_connection"); err != nil {
+		t.Fatalf("Failed to insert connection: %v", err)
+	}
 
 	groupAID := uuid.New().String()
 	groupBID := uuid.New().String()
-	_, _ = db.ExecContext(ctx, `INSERT INTO `+"`groups`"+` (id, name, status) VALUES (?, ?, 'active')`, groupAID, "conn_revoke_group_a")
-	_, _ = db.ExecContext(ctx, `INSERT INTO `+"`groups`"+` (id, name, status) VALUES (?, ?, 'active')`, groupBID, "conn_revoke_group_b")
+	if _, err := db.ExecContext(ctx, `INSERT INTO `+"`groups`"+` (id, name, status) VALUES (?, ?, 'active')`, groupAID, "conn_revoke_group_a"); err != nil {
+		t.Fatalf("Failed to insert group A: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO `+"`groups`"+` (id, name, status) VALUES (?, ?, 'active')`, groupBID, "conn_revoke_group_b"); err != nil {
+		t.Fatalf("Failed to insert group B: %v", err)
+	}
 
-	_, _ = db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id) VALUES (?, ?, ?)", uuid.New().String(), connID, groupAID)
-	_, _ = db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id) VALUES (?, ?, ?)", uuid.New().String(), connID, groupBID)
+	connMemberAID := uuid.New().String()
+	connMemberBID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id) VALUES (?, ?, ?)", connMemberAID, connID, groupAID); err != nil {
+		t.Fatalf("Failed to insert connection member A: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id) VALUES (?, ?, ?)", connMemberBID, connID, groupBID); err != nil {
+		t.Fatalf("Failed to insert connection member B: %v", err)
+	}
 
 	// user1 is admin of group A (and will be removed)
-	_, _ = db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, TRUE)", uuid.New().String(), groupAID, user1.ID)
+	gmUser1AID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, TRUE)", gmUser1AID, groupAID, user1.ID); err != nil {
+		t.Fatalf("Failed to insert group member user1: %v", err)
+	}
 	// user2 is admin of group B (survivor in connection)
-	_, _ = db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, TRUE)", uuid.New().String(), groupBID, user2.ID)
+	gmUser2BID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, TRUE)", gmUser2BID, groupBID, user2.ID); err != nil {
+		t.Fatalf("Failed to insert group member user2: %v", err)
+	}
 	// user3 is member of group B (survivor in connection)
-	_, _ = db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, FALSE)", uuid.New().String(), groupBID, user3.ID)
+	gmUser3BID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, FALSE)", gmUser3BID, groupBID, user3.ID); err != nil {
+		t.Fatalf("Failed to insert group member user3: %v", err)
+	}
 
 	// Create connection chat signal group
 	sigGroupID := uuid.New().String()
-	_, _ = db.ExecContext(ctx, `INSERT INTO signal_groups (id, connection_id, group_name, created_by, created_at, is_active)
-		VALUES (?, ?, 'test_conn_chat', ?, NOW(), TRUE)`, sigGroupID, connID, user1.ID)
+	if _, err := db.ExecContext(ctx, `INSERT INTO signal_groups (id, connection_id, group_name, created_by, created_at, is_active)
+		VALUES (?, ?, 'test_conn_chat', ?, NOW(), TRUE)`, sigGroupID, connID, user1.ID); err != nil {
+		t.Fatalf("Failed to insert signal group: %v", err)
+	}
+
+	defer func() {
+		if _, err := db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", sigGroupID); err != nil {
+			t.Logf("Failed to cleanup signal group: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, "DELETE FROM group_members WHERE group_id IN (?, ?)", groupAID, groupBID); err != nil {
+			t.Logf("Failed to cleanup group members: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, "DELETE FROM `groups` WHERE id IN (?, ?)", groupAID, groupBID); err != nil {
+			t.Logf("Failed to cleanup groups: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, "DELETE FROM connection_members WHERE id IN (?, ?)", connMemberAID, connMemberBID); err != nil {
+			t.Logf("Failed to cleanup connection members: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, "DELETE FROM connections WHERE id = ?", connID); err != nil {
+			t.Logf("Failed to cleanup connection: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?, ?)", user1.ID, user2.ID, user3.ID); err != nil {
+			t.Logf("Failed to cleanup users: %v", err)
+		}
+	}()
 
 	// Create secret for connection chat with all three users having keys
 	secret := &models.EncryptedSecret{
@@ -2708,5 +2743,19 @@ func TestRevokeGroupSecretKeysForUser_ConnectionChat(t *testing.T) {
 	}
 	if dek1_v2 != "dek_u1_v2" {
 		t.Errorf("user1 (survivor) key should be unchanged, got '%s'", dek1_v2)
+	}
+
+	// Verify no survivors are flagged in case 2 (no keys were deleted for user1)
+	for _, uid := range []string{user2.ID, user3.ID} {
+		var groupRotationPending bool
+		if err := db.QueryRowContext(ctx, `
+			SELECT group_rotation_pending FROM encrypted_secret_keys
+			WHERE secret_id = ? AND user_id = ?
+		`, secret2.ID, uid).Scan(&groupRotationPending); err != nil {
+			t.Fatalf("Failed to query group_rotation_pending for case 2, user %s: %v", uid, err)
+		}
+		if groupRotationPending {
+			t.Errorf("case 2: user %s should NOT have group_rotation_pending=true (no keys deleted)", uid)
+		}
 	}
 }

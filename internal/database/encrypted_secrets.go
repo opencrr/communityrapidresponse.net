@@ -712,18 +712,18 @@ func (r *EncryptedSecretRepository) RevokeConnectionChatKeysForUser(ctx context.
 	// For each connection, revoke the user's keys if not entitled through another group
 	for _, connID := range connectionIDs {
 		// Get all encrypted secrets for this connection
-		secretIDsQuery := `
+		// #nosec G101 -- variable name matches "secret" pattern, not a credential
+		connSecretsQuery := `
 			SELECT DISTINCT es.id
 			FROM encrypted_secrets es
 			INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
 			WHERE sg.connection_id = ?
 			LOCK IN SHARE MODE
 		`
-		secretRows, err := tx.QueryContext(ctx, secretIDsQuery, connID)
+		secretRows, err := tx.QueryContext(ctx, connSecretsQuery, connID)
 		if err != nil {
 			return fmt.Errorf("get connection secrets: %w", err)
 		}
-		defer func() { _ = secretRows.Close() }()
 
 		var secretIDs []string
 		for secretRows.Next() {
@@ -736,6 +736,7 @@ func (r *EncryptedSecretRepository) RevokeConnectionChatKeysForUser(ctx context.
 		if err = secretRows.Err(); err != nil {
 			return fmt.Errorf("iterate secrets: %w", err)
 		}
+		secretRows.Close()
 
 		if len(secretIDs) == 0 {
 			continue
@@ -761,16 +762,21 @@ func (r *EncryptedSecretRepository) RevokeConnectionChatKeysForUser(ctx context.
 
 		// If user is not entitled through another group, delete their keys
 		if !isEntitled {
-			deleteQuery := `
-				DELETE FROM encrypted_secret_keys
-				WHERE user_id = ?
-				AND secret_id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(secretIDs)), ",") + `)
-			`
+			secretPlaceholders := make([]string, len(secretIDs))
 			args := make([]interface{}, 0, len(secretIDs)+1)
 			args = append(args, userID)
-			for _, sID := range secretIDs {
+
+			for i, sID := range secretIDs {
+				secretPlaceholders[i] = "?"
 				args = append(args, sID)
 			}
+
+			// #nosec G201 -- SQL string is parameterized with ? placeholders; no user input in format
+			deleteQuery := fmt.Sprintf(`
+				DELETE FROM encrypted_secret_keys
+				WHERE user_id = ?
+				AND secret_id IN (%s)
+			`, strings.Join(secretPlaceholders, ","))
 
 			result, err := tx.ExecContext(ctx, deleteQuery, args...)
 			if err != nil {
@@ -796,7 +802,6 @@ func (r *EncryptedSecretRepository) RevokeConnectionChatKeysForUser(ctx context.
 				if err != nil {
 					return fmt.Errorf("get surviving users: %w", err)
 				}
-				defer func() { _ = survRows.Close() }()
 
 				var survivingUserIDs []string
 				for survRows.Next() {
@@ -809,6 +814,7 @@ func (r *EncryptedSecretRepository) RevokeConnectionChatKeysForUser(ctx context.
 				if err = survRows.Err(); err != nil {
 					return fmt.Errorf("iterate surviving users: %w", err)
 				}
+				survRows.Close()
 
 				// Flag group_rotation_pending for surviving users
 				if len(survivingUserIDs) > 0 {
