@@ -627,27 +627,104 @@ func TestAuthHandler_Login_MFAFlow(t *testing.T) {
 func TestAuthHandler_Logout(t *testing.T) {
 	db := testDB(t)
 	userRepo := database.NewUserRepository(db)
+	auditRepo := database.NewAuditRepository(db)
 	jwtAuth := testJWTAuth()
-	handler := NewAuthHandler(userRepo, jwtAuth)
+	handler := NewAuthHandlerWithEmailService(
+		db, userRepo, jwtAuth, nil, "test_secret_key_at_least_32_characters_long",
+		false, false, auditRepo, nil, nil, "http://localhost:3000", nil,
+	)
 
-	req := httptest.NewRequest("POST", "/api/v1/auth/logout", nil)
-	rec := httptest.NewRecorder()
+	t.Run("anonymous logout returns 200", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "/api/v1/auth/logout", nil)
+		rec := httptest.NewRecorder()
 
-	handler.Logout(rec, req)
+		handler.Logout(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Errorf("Expected status 200, got %d", rec.Code)
-	}
+		if rec.Code != http.StatusOK {
+			t.Errorf("Expected status 200, got %d", rec.Code)
+		}
 
-	// Check cookie is cleared
-	cookies := rec.Result().Cookies()
-	for _, c := range cookies {
-		if c.Name == "token" {
-			if c.MaxAge >= 0 {
-				t.Error("Expected MaxAge to be negative (cookie deletion)")
+		// Check cookie is cleared
+		cookies := rec.Result().Cookies()
+		for _, c := range cookies {
+			if c.Name == "token" {
+				if c.MaxAge >= 0 {
+					t.Error("Expected MaxAge to be negative (cookie deletion)")
+				}
 			}
 		}
-	}
+	})
+
+	t.Run("authenticated logout invalidates token", func(t *testing.T) {
+		// Create and login a test user
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@logouttest.com'")
+		registerBody := map[string]string{
+			"username": "logouttest",
+			"email":    "user@logouttest.com",
+			"password": "securepassword123",
+		}
+		registerBytes, _ := json.Marshal(registerBody)
+		registerReq := httptest.NewRequest("POST", "/api/v1/auth/register", bytes.NewReader(registerBytes))
+		registerReq.Header.Set("Content-Type", "application/json")
+		registerRec := httptest.NewRecorder()
+		handler.Register(registerRec, registerReq)
+
+		var registerResp models.RegisterResponse
+		_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
+
+		// Disable MFA requirement for this user
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", registerResp.UserID)
+
+		// Login to get token
+		loginBody := map[string]string{
+			"email":    "user@logouttest.com",
+			"password": "securepassword123",
+		}
+		loginBytes, _ := json.Marshal(loginBody)
+		loginReq := httptest.NewRequest("POST", "/api/v1/auth/login", bytes.NewReader(loginBytes))
+		loginReq.Header.Set("Content-Type", "application/json")
+		loginRec := httptest.NewRecorder()
+		handler.Login(loginRec, loginReq)
+
+		var loginResp models.LoginResponse
+		_ = json.NewDecoder(loginRec.Body).Decode(&loginResp)
+
+		// Check token_invalidated_at is NULL before logout
+		var tokenInvalidatedBefore *time.Time
+		_ = db.QueryRowContext(context.Background(), "SELECT token_invalidated_at FROM users WHERE id = ?", registerResp.UserID).Scan(&tokenInvalidatedBefore)
+		if tokenInvalidatedBefore != nil {
+			t.Error("Expected token_invalidated_at to be NULL before logout")
+		}
+
+		// Logout with authenticated token
+		logoutReq := httptest.NewRequest("POST", "/api/v1/auth/logout", nil)
+		logoutReq.Header.Set("Authorization", "Bearer "+loginResp.Token)
+		logoutRec := httptest.NewRecorder()
+
+		// Wrap with auth middleware
+		jwtAuth.OptionalAuthenticate(http.HandlerFunc(handler.Logout)).ServeHTTP(logoutRec, logoutReq)
+
+		if logoutRec.Code != http.StatusOK {
+			t.Errorf("Expected status 200, got %d", logoutRec.Code)
+		}
+
+		// Check token_invalidated_at is set
+		var tokenInvalidatedAfter *time.Time
+		_ = db.QueryRowContext(context.Background(), "SELECT token_invalidated_at FROM users WHERE id = ?", registerResp.UserID).Scan(&tokenInvalidatedAfter)
+		if tokenInvalidatedAfter == nil {
+			t.Error("Expected token_invalidated_at to be set after logout")
+		}
+
+		// Check audit log entry was written
+		var auditCount int
+		_ = db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM audit_log WHERE user_id = ? AND action = ?", registerResp.UserID, models.AuditActionUserLogout).Scan(&auditCount)
+		if auditCount == 0 {
+			t.Error("Expected audit log entry for user logout")
+		}
+
+		// Cleanup
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+	})
 }
 
 func TestAuthHandler_GetCurrentUser(t *testing.T) {
