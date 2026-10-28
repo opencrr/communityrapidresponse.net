@@ -306,6 +306,38 @@ func (r *EncryptedSecretRepository) SubmitRekey(ctx context.Context, secretID, t
 	return nil
 }
 
+// InsertMembershipPlaceholders inserts placeholder encrypted_secret_keys rows for a user
+// granted access to a membership tier in a group. It covers all encrypted secrets of
+// signal groups owned by the group that have the specified access_tier.
+// Only inserts if the user has a user_encryption_keys row; otherwise rotation would wedge.
+// Uses INSERT IGNORE semantics to handle duplicates idempotently.
+func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Context, tx *sql.Tx, userID, groupID string, accessTier models.AccessTier) error {
+	// Check if user has encryption keys
+	var hasKeys int
+	if err := tx.QueryRowContext(ctx, "SELECT 1 FROM user_encryption_keys WHERE user_id = ?", userID).Scan(&hasKeys); err != nil {
+		if err == sql.ErrNoRows {
+			return nil // User has no encryption keys, skip
+		}
+		return fmt.Errorf("check user encryption keys: %w", err)
+	}
+
+	// Convert access tier to string for SQL query
+	tierStr := string(accessTier)
+
+	// Find all encrypted secrets for signal groups owned by this group with the matching access tier
+	// and insert placeholder rows with empty wrapped_dek and rekey_needed=TRUE.
+	query := `
+		INSERT IGNORE INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at)
+		SELECT es.id, ?, '', TRUE, NOW()
+		FROM encrypted_secrets es
+		INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
+		WHERE sg.owner_group_id = ? AND sg.access_tier = ?
+	`
+
+	_, err := tx.ExecContext(ctx, query, userID, groupID, tierStr)
+	return err
+}
+
 // PendingRekey represents a pending re-key operation
 type PendingRekey struct {
 	SecretID         string  `json:"secret_id"`
