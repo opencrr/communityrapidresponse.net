@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -2634,7 +2635,6 @@ func TestEncryptionHandler_SubmitRekeys_SkipsEntriesWithMissingFields(t *testing
 		Rekeys: []models.RekeyEntry{
 			{SecretID: "", TargetUserID: "u1", WrappedDEK: generateTestWrappedDEK()},
 			{SecretID: "s2", TargetUserID: "", WrappedDEK: generateTestWrappedDEK()},
-			{SecretID: "s3", TargetUserID: "u3", WrappedDEK: ""},
 		},
 	})
 
@@ -2659,6 +2659,25 @@ func TestEncryptionHandler_SubmitRekeys_SkipsEntriesWithMissingFields(t *testing
 	// No DB calls should have been made for the secret mock
 	if err := suite.secretMock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unmet mock expectations: %v", err)
+	}
+}
+
+func TestEncryptionHandler_SubmitRekeys_EmptyWrappedDEKRejected(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
+		Rekeys: []models.RekeyEntry{{SecretID: "s1", TargetUserID: "u1", WrappedDEK: ""}},
+	})
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/rekey", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.SubmitRekeys(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected status 400, got %d", recorder.Code)
+	}
+	if !strings.Contains(recorder.Body.String(), "invalid_wrapped_key") {
+		t.Errorf("expected invalid_wrapped_key, got %s", recorder.Body.String())
 	}
 }
 

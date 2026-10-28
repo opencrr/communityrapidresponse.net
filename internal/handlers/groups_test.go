@@ -2446,7 +2446,7 @@ func TestGroupHandler_CreateSignalGroup_RestrictedTierWrongLengthWrappedKey(t *t
 	payload := "encrypted_payload_data"
 	iv := "encryption_iv_data"
 	wrappedKeys := []models.WrappedKeyEntry{
-		{UserID: user.ID, WrappedDEK: "wrapped_dek_value"},
+		{UserID: user.ID, WrappedDEK: generateTestWrappedDEK()},
 	}
 
 	claims := suite.claimsForUser(user)
@@ -2578,7 +2578,7 @@ func TestGroupHandler_CreateSignalGroup_OpenTierWithBundleRejected(t *testing.T)
 	payload := "encrypted_payload_data"
 	iv := "encryption_iv_data"
 	wrappedKeys := []models.WrappedKeyEntry{
-		{UserID: user.ID, WrappedDEK: "wrapped_dek_value"},
+		{UserID: user.ID, WrappedDEK: generateTestWrappedDEK()},
 	}
 
 	claims := suite.claimsForUser(user)

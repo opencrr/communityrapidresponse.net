@@ -686,7 +686,7 @@ func TestConnectionHandler_ProposeSignalChat_AdminOnly_RequiresEncryption(t *tes
 		AccessLevel:      "admin_only",
 		EncryptedPayload: &payload,
 		EncryptionIV:     &iv,
-		WrappedKeys:      []models.WrappedKeyEntry{{UserID: "user1", WrappedDEK: "wrapped_dek_1"}},
+		WrappedKeys:      []models.WrappedKeyEntry{{UserID: "user1", WrappedDEK: generateTestWrappedDEK()}},
 	})
 	badReq := httptest.NewRequest(http.MethodPost,
 		"/api/v1/connections/"+connectionID+"/signal-group-proposals?id="+connectionID+"&proposer_group_id="+groupA.ID,

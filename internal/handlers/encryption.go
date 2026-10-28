@@ -504,11 +504,9 @@ func (h *EncryptionHandler) SubmitRekeys(w http.ResponseWriter, r *http.Request)
 
 	// Validate all wrapped keys upfront
 	for _, entry := range req.Rekeys {
-		if entry.WrappedDEK != "" {
-			if err := validateWrappedDEK(entry.WrappedDEK); err != nil {
-				writeError(w, http.StatusBadRequest, "invalid_wrapped_key", err.Error())
-				return
-			}
+		if err := validateWrappedDEK(entry.WrappedDEK); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_wrapped_key", err.Error())
+			return
 		}
 	}
 

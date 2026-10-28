@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -3109,7 +3110,7 @@ func TestE2E_GroupSignalGroups(t *testing.T) {
 			"encrypted_payload": "dGVzdHBheWxvYWQ=",
 			"encryption_iv":     "dGVzdGl2",
 			"wrapped_keys": []map[string]interface{}{
-				{"user_id": userID, "wrapped_dek": "dGVzdHdyYXBwZWRkZWs="},
+				{"user_id": userID, "wrapped_dek": e2eWrappedDEK("a")},
 			},
 		}, token)
 		defer func() { _ = sgResp.Body.Close() }()
@@ -3259,7 +3260,7 @@ func TestE2E_GroupSignalGroups(t *testing.T) {
 				body["encrypted_payload"] = "dGVzdHBheWxvYWQ="
 				body["encryption_iv"] = "dGVzdGl2"
 				body["wrapped_keys"] = []map[string]interface{}{
-					{"user_id": adminID, "wrapped_dek": "dGVzdHdyYXBwZWRkZWs="},
+					{"user_id": adminID, "wrapped_dek": e2eWrappedDEK("a")},
 				}
 			}
 			resp := suite.request("POST", "/api/v1/groups/"+groupID+"/signal-groups", body, adminToken)
@@ -5006,7 +5007,7 @@ func TestE2E_EncryptedChatLifecycle(t *testing.T) {
 			"encrypted_payload": "dGVzdHBheWxvYWQ=",
 			"encryption_iv":     "dGVzdGl2MTIzNDU2",
 			"wrapped_keys": []map[string]interface{}{
-				{"user_id": user1ID, "wrapped_dek": "dXNlcjF3cmFwcGVkZGVr"},
+				{"user_id": user1ID, "wrapped_dek": e2eWrappedDEK("u1")},
 			},
 		}, user1Token)
 		defer func() { _ = sgResp.Body.Close() }()
@@ -5057,8 +5058,8 @@ func TestE2E_EncryptedChatLifecycle(t *testing.T) {
 		err := suite.encryptedSecretRepo.UpdatePayloadAndKeys(ctx, secretID,
 			"dGVzdHBheWxvYWQ=", "dGVzdGl2MTIzNDU2", user1ID,
 			[]models.WrappedKeyEntry{
-				{UserID: user1ID, WrappedDEK: "dXNlcjF3cmFwcGVkZGVr"},
-				{UserID: user2ID, WrappedDEK: "dXNlcjJ3cmFwcGVkZGVr"},
+				{UserID: user1ID, WrappedDEK: e2eWrappedDEK("u1")},
+				{UserID: user2ID, WrappedDEK: e2eWrappedDEK("u2")},
 			},
 		)
 		if err != nil {
@@ -5119,4 +5120,12 @@ func TestE2E_EncryptedChatLifecycle(t *testing.T) {
 			t.Errorf("Expected 403 for removed user2 secret fetch, got %d", secretRespAfter.StatusCode)
 		}
 	})
+}
+
+// e2eWrappedDEK returns a base64 value decoding to exactly 256 bytes (the
+// RSA-2048 ciphertext length the server requires), distinct per seed.
+func e2eWrappedDEK(seed string) string {
+	b := make([]byte, 256)
+	copy(b, seed)
+	return base64.StdEncoding.EncodeToString(b)
 }
