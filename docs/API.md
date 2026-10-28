@@ -136,6 +136,25 @@ Note: the public API uses `/api/v1/communities/...`. Internally these are called
 | GET    | `/api/v1/invitations`                        | `full` | List own invitations |
 | POST   | `/api/v1/invitations/:id/respond`            | `full` | Accept or decline    |
 
+### Groups
+
+| Method | Path                                              | Auth   | Notes                                |
+|--------|---------------------------------------------------|--------|--------------------------------------|
+| GET    | `/api/v1/groups`                                  | `full` | List groups                          |
+| POST   | `/api/v1/groups`                                  | `full` | Create group                         |
+| GET    | `/api/v1/groups/:id`                              | `full` | Get group detail                     |
+| PUT    | `/api/v1/groups/:id`                              | `full` | Update group (admin)                 |
+| DELETE | `/api/v1/groups/:id`                              | `full` | Delete group (admin)                 |
+| GET    | `/api/v1/groups/browse`                           | `full` | Browse public groups                 |
+| POST   | `/api/v1/groups/join`                             | `full` | Join group via invite link (token in JSON body) |
+| GET    | `/api/v1/groups/:id/invite-links`                 | `full` | List invite links (admin)            |
+| POST   | `/api/v1/groups/:id/invite-links`                 | `full` | Create invite link (admin)           |
+| GET    | `/api/v1/groups/:id/members`                      | `full` | List members                         |
+| POST   | `/api/v1/groups/:id/leave`                        | `full` | Leave group                          |
+| GET    | `/api/v1/groups/:id/signal-groups`                | `full` | List Signal groups in group          |
+| POST   | `/api/v1/groups/:id/signal-groups`                | `full` | Create Signal group (admin)          |
+| POST   | `/api/v1/groups/:id/invitations`                  | `full` | Create invitation (admin)            |
+
 ### Signal Groups
 
 A Signal group belongs to exactly one of a region, a school, or a school district

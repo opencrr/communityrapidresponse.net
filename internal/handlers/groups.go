@@ -836,7 +836,7 @@ func (h *GroupHandler) ListInviteLinks(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// JoinViaLink handles POST /api/v1/groups/join/:token
+// JoinViaLink handles POST /api/v1/groups/join (token in JSON body)
 func (h *GroupHandler) JoinViaLink(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetUserFromContext(r.Context())
 	if claims == nil {
@@ -849,7 +849,15 @@ func (h *GroupHandler) JoinViaLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token := getPathParam(r, "token")
+	var joinReq struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&joinReq); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Invalid request body")
+		return
+	}
+
+	token := joinReq.Token
 	if token == "" {
 		writeError(w, http.StatusBadRequest, "missing_parameter", "Invite token required")
 		return

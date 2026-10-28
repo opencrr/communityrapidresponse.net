@@ -1110,10 +1110,9 @@ func TestGroupHandler_JoinViaLink_Success(t *testing.T) {
 
 	claims := suite.claimsForUser(joiner)
 
-	req := httptest.NewRequest("POST", "/groups/join/"+link.Token, nil)
-	q := req.URL.Query()
-	q.Set("token", link.Token)
-	req.URL.RawQuery = q.Encode()
+	reqBody, _ := json.Marshal(map[string]string{"token": link.Token})
+	req := httptest.NewRequest("POST", "/groups/join", bytes.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	ctx = middleware.ContextWithUser(req.Context(), claims)
 	req = req.WithContext(ctx)
 
@@ -1162,10 +1161,9 @@ func TestGroupHandler_JoinViaLink_UnverifiedUserCanJoin(t *testing.T) {
 
 	claims := suite.claimsForUser(unverified)
 
-	req := httptest.NewRequest("POST", "/groups/join/"+link.Token, nil)
-	q := req.URL.Query()
-	q.Set("token", link.Token)
-	req.URL.RawQuery = q.Encode()
+	reqBody, _ := json.Marshal(map[string]string{"token": link.Token})
+	req := httptest.NewRequest("POST", "/groups/join", bytes.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	ctx = middleware.ContextWithUser(req.Context(), claims)
 	req = req.WithContext(ctx)
 
@@ -1214,10 +1212,9 @@ func TestGroupHandler_JoinViaLink_AlreadyMember(t *testing.T) {
 	// Admin is already a member, tries to join via link
 	claims := suite.claimsForUser(admin)
 
-	req := httptest.NewRequest("POST", "/groups/join/"+link.Token, nil)
-	q := req.URL.Query()
-	q.Set("token", link.Token)
-	req.URL.RawQuery = q.Encode()
+	reqBody, _ := json.Marshal(map[string]string{"token": link.Token})
+	req := httptest.NewRequest("POST", "/groups/join", bytes.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	ctx = middleware.ContextWithUser(req.Context(), claims)
 	req = req.WithContext(ctx)
 
@@ -1275,10 +1272,9 @@ func TestGroupHandler_JoinViaLink_GraduationTrigger(t *testing.T) {
 	// member2 joins via link (3rd member = threshold)
 	claims := suite.claimsForUser(member2)
 
-	req := httptest.NewRequest("POST", "/groups/join/"+link.Token, nil)
-	q := req.URL.Query()
-	q.Set("token", link.Token)
-	req.URL.RawQuery = q.Encode()
+	reqBody, _ := json.Marshal(map[string]string{"token": link.Token})
+	req := httptest.NewRequest("POST", "/groups/join", bytes.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
 	ctx = middleware.ContextWithUser(req.Context(), claims)
 	req = req.WithContext(ctx)
 
@@ -1300,6 +1296,119 @@ func TestGroupHandler_JoinViaLink_GraduationTrigger(t *testing.T) {
 	updatedGroup, _ := suite.groupRepo.GetByID(context.Background(), group.ID)
 	if updatedGroup.Status != models.GroupStatusActive {
 		t.Errorf("Expected group status 'active', got '%s'", updatedGroup.Status)
+	}
+}
+
+func TestGroupHandler_JoinViaLink_MissingToken(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	user := suite.createTestUser("grpjoin_missing_token", models.TierVouched, false)
+	user.VouchVerified = true
+	region := suite.createTestRegion("GrpJoinMissingTokenRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, user.ID, region.ID, false)
+
+	claims := suite.claimsForUser(user)
+
+	// Send request with missing token in body
+	reqBody, _ := json.Marshal(map[string]string{"token": ""})
+	req := httptest.NewRequest("POST", "/groups/join", bytes.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	ctx = middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.JoinViaLink(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("Expected 400 for missing token, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGroupHandler_JoinViaLink_InvalidToken(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	user := suite.createTestUser("grpjoin_invalid_token", models.TierVouched, false)
+	user.VouchVerified = true
+	region := suite.createTestRegion("GrpJoinInvalidTokenRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, user.ID, region.ID, false)
+
+	claims := suite.claimsForUser(user)
+
+	// Send request with invalid token
+	reqBody, _ := json.Marshal(map[string]string{"token": "invalid-token-that-does-not-exist"})
+	req := httptest.NewRequest("POST", "/groups/join", bytes.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	ctx = middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.JoinViaLink(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("Expected 404 for invalid token, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGroupHandler_OldPathRouteReturns404(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	suite.handler.SetRateLimiter(services.NewInMemoryRateLimiter())
+
+	user := suite.createTestUser("grp_old_path_user", models.TierVouched, false)
+	user.VouchVerified = true
+	region := suite.createTestRegion("GrpOldPathRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, user.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Old Path Test Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	admin := suite.createTestUser("grp_old_path_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+
+	linkReq := &models.CreateInviteLinkRequest{}
+	link, err := suite.groupRepo.CreateInviteLink(ctx, group.ID, admin.ID, linkReq)
+	if err != nil {
+		t.Fatalf("Failed to create invite link: %v", err)
+	}
+
+	defer suite.cleanup([]string{user.ID, admin.ID}, []string{region.ID}, []string{group.ID})
+
+	// Test that the old path-based route /api/v1/groups/join/{token} returns 404
+	// by calling the router's handleGroupByID directly with the old path format
+	claims := suite.claimsForUser(user)
+	oldPathReq := httptest.NewRequest("POST", "/api/v1/groups/join/"+link.Token, nil)
+	oldPathReq = oldPathReq.WithContext(middleware.ContextWithUser(oldPathReq.Context(), claims))
+
+	// Create a minimal router to test routing behavior
+	router := &Router{groups: suite.handler}
+	rec := httptest.NewRecorder()
+	router.handleGroupByID(rec, oldPathReq)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("Expected 404 for old path route, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Also test that GET to old path returns 404
+	oldPathGetReq := httptest.NewRequest("GET", "/api/v1/groups/join/"+link.Token, nil)
+	oldPathGetReq = oldPathGetReq.WithContext(middleware.ContextWithUser(oldPathGetReq.Context(), claims))
+	recGet := httptest.NewRecorder()
+	router.handleGroupByID(recGet, oldPathGetReq)
+
+	if recGet.Code != http.StatusNotFound {
+		t.Fatalf("Expected 404 for GET to old path route, got %d: %s", recGet.Code, recGet.Body.String())
 	}
 }
 
@@ -3162,7 +3271,9 @@ func TestGroupHandler_JoinViaLink_RateLimited(t *testing.T) {
 	claims := suite.claimsForUser(user)
 
 	call := func() int {
-		req := httptest.NewRequest("POST", "/api/v1/groups/join/bogus-token?token=bogus-token", nil)
+		reqBody, _ := json.Marshal(map[string]string{"token": "bogus-token"})
+		req := httptest.NewRequest("POST", "/groups/join", bytes.NewReader(reqBody))
+		req.Header.Set("Content-Type", "application/json")
 		req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
 		rec := httptest.NewRecorder()
 		suite.handler.JoinViaLink(rec, req)
@@ -3231,7 +3342,9 @@ func TestGroupHandler_BlockedUserCannotRejoin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateInviteLink failed: %v", err)
 	}
-	joinReq := httptest.NewRequest("POST", "/api/v1/groups/join/"+link.Token+"?token="+link.Token, nil)
+	reqBody, _ := json.Marshal(map[string]string{"token": link.Token})
+	joinReq := httptest.NewRequest("POST", "/groups/join", bytes.NewReader(reqBody))
+	joinReq.Header.Set("Content-Type", "application/json")
 	joinReq = joinReq.WithContext(middleware.ContextWithUser(joinReq.Context(), suite.claimsForUser(target)))
 	joinRec := httptest.NewRecorder()
 	suite.handler.JoinViaLink(joinRec, joinReq)
@@ -3500,7 +3613,9 @@ func TestGroupHandler_JoinViaLink_DisallowedJoinDoesNotBurnUse(t *testing.T) {
 	}
 
 	join := func(u *models.User) int {
-		req := httptest.NewRequest("POST", "/api/v1/groups/join/"+link.Token+"?token="+link.Token, nil)
+		reqBody, _ := json.Marshal(map[string]string{"token": link.Token})
+		req := httptest.NewRequest("POST", "/groups/join", bytes.NewReader(reqBody))
+		req.Header.Set("Content-Type", "application/json")
 		req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(u)))
 		rec := httptest.NewRecorder()
 		suite.handler.JoinViaLink(rec, req)

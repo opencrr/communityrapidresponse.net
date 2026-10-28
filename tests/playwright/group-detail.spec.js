@@ -185,4 +185,48 @@ test.describe('Group Detail', () => {
         const resourceLink = page.locator('a.resource-item__url:has-text("javascript:alert(1)")');
         await expect(resourceLink).not.toBeVisible();
     });
+
+    test('user can join group via invite token with JSON body', async ({ page }) => {
+        const groupId = 'group-seattle-tenants'; // seeded; Bob is not a member
+        const inviteToken = 'test-invite-token-' + Date.now();
+        let captured = null;
+        let legacyPathUsed = false;
+
+        // Any request to the old path-token shape is a regression
+        await page.route('**/api/v1/groups/join/**', async route => {
+            legacyPathUsed = true;
+            await route.abort();
+        });
+
+        // Single handler: capture the request and fulfill with a mocked success
+        await page.route('**/api/v1/groups/join', async route => {
+            const request = route.request();
+            if (request.method() !== 'POST') {
+                await route.continue();
+                return;
+            }
+            captured = { url: request.url(), postData: request.postDataJSON() };
+            await route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({ group_id: groupId, message: 'Successfully joined group' })
+            });
+        });
+
+        await apiLogin(page, 'bob@test.com');
+        await page.goto(`/groups/${groupId}`);
+
+        const tokenInput = page.locator('#invite-token-input');
+        await expect(tokenInput).toBeVisible();
+        await tokenInput.fill(inviteToken);
+        await page.locator('#join-via-link-btn').click();
+
+        await expect(page.getByText('You have joined the group!')).toBeVisible({ timeout: 5000 });
+
+        expect(captured).not.toBeNull();
+        expect(captured.url).toContain('/api/v1/groups/join');
+        expect(captured.url).not.toContain(inviteToken);
+        expect(captured.postData).toEqual({ token: inviteToken });
+        expect(legacyPathUsed).toBe(false);
+    });
 });

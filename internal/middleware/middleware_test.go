@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +21,37 @@ func TestLogger(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Errorf("Expected status 200, got %d", rec.Code)
+	}
+}
+
+func TestLogger_RedactsGroupJoinTokens(t *testing.T) {
+	// Verify that the Logger middleware redacts tokens in /api/v1/groups/join/* paths
+	var logOutput strings.Builder
+	handler := Logger(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Capture slog output
+	oldDefault := slog.Default()
+	defer slog.SetDefault(oldDefault)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logOutput, nil)))
+
+	sensitiveToken := "sensitive-token-should-be-redacted"
+	req := httptest.NewRequest("GET", "/api/v1/groups/join/"+sensitiveToken, nil)
+	rec := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("Expected status 200, got %d", rec.Code)
+	}
+
+	output := logOutput.String()
+	if !strings.Contains(output, "[REDACTED]") {
+		t.Errorf("Expected log output to contain [REDACTED], but got: %s", output)
+	}
+	if strings.Contains(output, sensitiveToken) {
+		t.Errorf("Expected log output to NOT contain the sensitive token, but got: %s", output)
 	}
 }
 
