@@ -709,3 +709,28 @@ func TestGeocodeAddressWithURL_ClosedListenerHideSensitiveData(t *testing.T) {
 		t.Errorf("Expected nil result, got %+v", result)
 	}
 }
+
+func TestFetchCityBoundaryByName_NoResultsReturnsError(t *testing.T) {
+	// Test that when OSM returns no city results, we get an error
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Return empty results
+		response := []map[string]interface{}{}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(response)
+	}))
+	defer server.Close()
+
+	service := &MapboxService{
+		client: server.Client(),
+	}
+
+	ctx := context.Background()
+	result, err := service.fetchCityBoundaryByNameWithURL(ctx, server.URL, "Nonexistent", "XX", 37.7749, -122.4194)
+
+	if err == nil {
+		t.Error("Expected error when no city results found")
+	}
+	if result != nil {
+		t.Errorf("Expected nil result, got: %+v", result)
+	}
+}

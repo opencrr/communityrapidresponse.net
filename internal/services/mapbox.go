@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -280,9 +279,9 @@ func (s *MapboxService) getReverseGeocodeWithURL(ctx context.Context, apiURL str
 	return result, nil
 }
 
-// GetCityBoundary returns a boundary polygon for the city/place containing the given coordinates
+// GetCityBoundary returns a boundary for the city/place containing the given coordinates
 // Uses OpenStreetMap Nominatim API to get actual administrative boundary polygons
-// Falls back to circular buffer if actual boundary cannot be retrieved
+// Returns empty GeoJSON if actual boundary cannot be retrieved (no geometry; region still valid)
 // If geocoding returns county but address has a city, tries to look up city boundary by name
 func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, geocodeResult *GeocodeResult, address *models.Address) (*CityBoundary, error) {
 	if span := appSentry.StartSpan(ctx, "http.client", "GET nominatim /city-boundary"); span != nil {
@@ -315,25 +314,19 @@ func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, g
 		return boundary, nil
 	}
 
-	// Log the error but fall back to circular buffer
+	// Log the error but continue with empty geometry
 	if err != nil {
-		slog.Warn("failed to fetch osm boundary, falling back to circular buffer", "error", err)
+		slog.Warn("failed to fetch osm boundary, returning region without geometry", "error", err)
 	}
 
-	// Fall back to circular buffer polygon around the point
-	radiusKm := 5.0
-	if geocodeResult.BoundaryType == "county" {
-		radiusKm = 20.0
-	}
-
-	polygon := createCircularPolygon(lat, lng, radiusKm)
-
+	// Return boundary with empty GeoJSON (region without geometry)
+	// This is the standard approach for regions without real boundaries
 	return &CityBoundary{
 		PlaceID: geocodeResult.PlaceID,
 		Name:    geocodeResult.BoundaryName,
 		State:   geocodeResult.BoundaryState,
 		Type:    geocodeResult.BoundaryType,
-		GeoJSON: polygon,
+		GeoJSON: "",
 		Center:  [2]float64{lng, lat},
 	}, nil
 }
@@ -1252,31 +1245,6 @@ func (s *MapboxService) GetNeighborhoodBoundary(ctx context.Context, neighborhoo
 		GeoJSON:  "",
 		Center:   [2]float64{lng, lat},
 	}, nil
-}
-
-// createCircularPolygon creates a GeoJSON polygon approximating a circle
-// lat, lng are the center coordinates, radiusKm is the radius in kilometers
-func createCircularPolygon(lat, lng, radiusKm float64) string {
-	// Convert radius from km to approximate degrees
-	// At the equator, 1 degree ≈ 111 km
-	// Adjust for latitude
-	latRadius := radiusKm / 111.0
-	lngRadius := radiusKm / (111.0 * math.Cos(lat*math.Pi/180.0))
-
-	// Create a 32-point polygon approximating a circle
-	numPoints := 32
-	coordinates := make([]string, numPoints+1)
-
-	for i := 0; i < numPoints; i++ {
-		angle := float64(i) * 2.0 * math.Pi / float64(numPoints)
-		pointLng := lng + lngRadius*math.Cos(angle)
-		pointLat := lat + latRadius*math.Sin(angle)
-		coordinates[i] = fmt.Sprintf("[%f,%f]", pointLng, pointLat)
-	}
-	// Close the polygon
-	coordinates[numPoints] = coordinates[0]
-
-	return fmt.Sprintf(`{"type":"Polygon","coordinates":[[%s]]}`, strings.Join(coordinates, ","))
 }
 
 // GetPublicToken returns the public token for frontend use
