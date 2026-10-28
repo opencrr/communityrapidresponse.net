@@ -4947,3 +4947,173 @@ func TestGroupHandler_GetSignalGroupSecret_SuperuserBypass(t *testing.T) {
 		t.Errorf("Expected SecretID %s, got %s", secret.ID, result.SecretID)
 	}
 }
+
+func TestGroupHandler_CreateResource_RejectsURLWithProblems(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	admin := suite.createTestUser("grpres_url_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	region := suite.createTestRegion("GrpResURLRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Resource URL Test Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create group failed: %v", err)
+	}
+	defer suite.cleanup([]string{admin.ID}, []string{region.ID}, []string{group.ID})
+
+	claims := suite.claimsForUser(admin)
+	badURLs := []string{
+		"javascript:alert(document.cookie)",
+		"data:text/html,<script>alert(1)</script>",
+		"  javascript:alert(1)",
+		"vbscript:msgbox(1)",
+		"notaurl",
+		"/relative/path",
+		"https://example.com/path with spaces",
+		"https://example.com/path\twith\ttabs",
+		`https://example.com/path"with"quotes`,
+	}
+	for _, badURL := range badURLs {
+		body := models.CreateResourceRequest{
+			Title:      "Bad Resource",
+			URL:        badURL,
+			AccessTier: "member",
+		}
+		bodyBytes, _ := json.Marshal(body)
+		req := httptest.NewRequest("POST", "/resources?id="+group.ID, bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+
+		rec := httptest.NewRecorder()
+		suite.handler.CreateResource(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("URL %q: expected 400, got %d: %s", badURL, rec.Code, rec.Body.String())
+		}
+
+		var errResp map[string]interface{}
+		_ = json.NewDecoder(rec.Body).Decode(&errResp)
+		if code, ok := errResp["error"].(string); !ok || code != "invalid_url" {
+			t.Errorf("URL %q: expected error code 'invalid_url', got %v", badURL, errResp["error"])
+		}
+	}
+
+	validURLs := []string{
+		"https://example.com/help",
+		"http://example.com/path",
+		"https://example.com:8443/secure/path",
+		"https://subdomain.example.com/path?query=value",
+	}
+	for _, validURL := range validURLs {
+		body := models.CreateResourceRequest{
+			Title:      "Good Resource",
+			URL:        validURL,
+			AccessTier: "member",
+		}
+		bodyBytes, _ := json.Marshal(body)
+		req := httptest.NewRequest("POST", "/resources?id="+group.ID, bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+
+		rec := httptest.NewRecorder()
+		suite.handler.CreateResource(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Errorf("valid URL %q: expected 201, got %d: %s", validURL, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestGroupHandler_CreateSignalGroup_InvalidInviteLink(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	user := suite.createTestUser("grpsg_invite_link_test", models.TierVouched, false)
+	user.VouchVerified = true
+	region := suite.createTestRegion("GrpSGInviteLinkRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, user.ID, region.ID, true)
+
+	groupID := suite.createActiveGroupForSignalTests(user, region)
+	defer suite.cleanup([]string{user.ID}, []string{region.ID}, []string{groupID})
+
+	claims := suite.claimsForUser(user)
+
+	badInviteLinks := []string{
+		"http://signal.group/#invitelink123",
+		"https://example.com/#invitelink123",
+		"https://signal.invalid/#invitelink123",
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"https://signal.group/#link with spaces",
+		`https://signal.group/#link"with"quotes`,
+		"https://signal.group",
+		"https://signal.me/path",
+	}
+
+	for _, badLink := range badInviteLinks {
+		body := models.CreateGroupSignalGroupRequest{
+			GroupName:  "Test Chat",
+			AccessTier: "open",
+			InviteLink: &badLink,
+		}
+		bodyBytes, _ := json.Marshal(body)
+
+		req := httptest.NewRequest("POST", "/api/v1/groups/"+groupID+"/signal-groups", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		q := req.URL.Query()
+		q.Set("id", groupID)
+		req.URL.RawQuery = q.Encode()
+		req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+
+		rec := httptest.NewRecorder()
+		suite.handler.CreateSignalGroup(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("invite link %q: expected 400, got %d: %s", badLink, rec.Code, rec.Body.String())
+		}
+
+		var errResp map[string]interface{}
+		_ = json.NewDecoder(rec.Body).Decode(&errResp)
+		if code, ok := errResp["error"].(string); !ok || code != "invalid_invite_link" {
+			t.Errorf("invite link %q: expected error code 'invalid_invite_link', got %v", badLink, errResp["error"])
+		}
+	}
+
+	validInviteLinks := []string{
+		"https://signal.group/#invitelink123",
+		"https://signal.me/#invitelink456",
+		"https://signal.group/#",
+		"https://signal.me/#key123",
+	}
+
+	for i, validLink := range validInviteLinks {
+		body := models.CreateGroupSignalGroupRequest{
+			GroupName:  "Test Chat " + strconv.Itoa(i),
+			AccessTier: "open",
+			InviteLink: &validLink,
+		}
+		bodyBytes, _ := json.Marshal(body)
+
+		req := httptest.NewRequest("POST", "/api/v1/groups/"+groupID+"/signal-groups", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		q := req.URL.Query()
+		q.Set("id", groupID)
+		req.URL.RawQuery = q.Encode()
+		req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+
+		rec := httptest.NewRecorder()
+		suite.handler.CreateSignalGroup(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Errorf("valid invite link %q: expected 201, got %d: %s", validLink, rec.Code, rec.Body.String())
+		}
+	}
+}

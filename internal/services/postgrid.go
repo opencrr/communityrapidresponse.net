@@ -25,6 +25,7 @@ type PostgridService struct {
 	printAPIKey   string
 	printBaseURL  string
 	returnAddress *returnAddress
+	allowMock     bool
 	client        *http.Client
 }
 
@@ -39,7 +40,8 @@ type returnAddress struct {
 }
 
 // NewPostgridService creates a new Postgrid service
-func NewPostgridService(cfg *config.PostgridConfig) *PostgridService {
+// allowMock should be true only for non-production environments
+func NewPostgridService(cfg *config.PostgridConfig, allowMock bool) *PostgridService {
 	return &PostgridService{
 		addverAPIKey:  cfg.AddressVerificationAPIKey,
 		addverBaseURL: cfg.AddressVerificationBaseURL,
@@ -53,6 +55,7 @@ func NewPostgridService(cfg *config.PostgridConfig) *PostgridService {
 			Zip:     cfg.ReturnZip,
 			Country: cfg.ReturnCountry,
 		},
+		allowMock: allowMock,
 		client: &http.Client{
 			Timeout: 30 * time.Second,
 		},
@@ -92,6 +95,9 @@ func (s *PostgridService) ValidateAddress(ctx context.Context, address *models.A
 	}
 
 	if s.addverAPIKey == "" {
+		if !s.allowMock {
+			return nil, fmt.Errorf("address verification API key not configured: cannot validate address in production")
+		}
 		// Return mock result for development
 		return &AddressValidationResult{
 			IsDeliverable:       true,
@@ -222,6 +228,9 @@ func (s *PostgridService) SendPostcard(ctx context.Context, address *models.Addr
 	}
 
 	if s.printAPIKey == "" {
+		if !s.allowMock {
+			return "", fmt.Errorf("print and mail API key not configured: cannot send postcard in production")
+		}
 		// Return mock request ID for development
 		slog.Info("postgrid print and mail api key not configured, using mock mode")
 		return "mock_postgrid_" + verificationCode, nil
@@ -315,8 +324,11 @@ func (s *PostgridService) SendPostcard(ctx context.Context, address *models.Addr
 	}
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		// Check if this is an API key error - fall back to mock mode for development
+		// Check if this is an API key error
 		if strings.Contains(string(body), "invalid_api_key") {
+			if !s.allowMock {
+				return "", fmt.Errorf("postcard send API error: invalid API key")
+			}
 			slog.Warn("postgrid print/mail api key is invalid, using mock mode")
 			return "mock_postgrid_" + verificationCode, nil
 		}

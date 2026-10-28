@@ -63,11 +63,96 @@ func isUsernameChar(c rune) bool {
 // frontend, so non-http(s) schemes (notably javascript:) must be rejected at the
 // source to prevent stored XSS.
 func isValidHTTPURL(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if rawURL == "" || len(rawURL) > 2048 {
+		return false
+	}
+	if hasWhitespaceOrControl(rawURL) {
+		return false
+	}
+	if hasUnsafeChars(rawURL) {
+		return false
+	}
+	u, err := url.Parse(rawURL)
 	if err != nil {
 		return false
 	}
-	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	if u.String() != rawURL {
+		return false
+	}
+	return true
+}
+
+// isValidSignalInviteLink reports whether rawURL is a valid Signal invite link.
+// Must be https with host signal.group or signal.me, path "/" or empty, and a fragment (even if empty).
+func isValidSignalInviteLink(rawURL string) bool {
+	if rawURL == "" || len(rawURL) > 2048 {
+		return false
+	}
+	if hasWhitespaceOrControl(rawURL) {
+		return false
+	}
+	if hasUnsafeChars(rawURL) {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Host)
+	if host != "signal.group" && host != "signal.me" {
+		return false
+	}
+	if u.User != nil {
+		return false
+	}
+	if u.Port() != "" {
+		return false
+	}
+	path := u.Path
+	if path != "" && path != "/" {
+		return false
+	}
+	// Check if fragment is present by looking for "#" in the original URL.
+	// url.Parse's Fragment field works correctly for normal links; we just need
+	// to distinguish between no fragment and empty fragment.
+	if !strings.Contains(rawURL, "#") {
+		return false
+	}
+	// url.String() may not preserve empty fragments (e.g., "https://signal.group/#" becomes
+	// "https://signal.group/"), so we check if the parsed form matches the original
+	// OR if the original has an empty fragment (ends with "#").
+	expectedStr := u.String()
+	if rawURL != expectedStr && !strings.HasSuffix(rawURL, "#") {
+		return false
+	}
+	return true
+}
+
+// hasWhitespaceOrControl checks if string contains any whitespace or control characters.
+func hasWhitespaceOrControl(s string) bool {
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7F {
+			return true
+		}
+	}
+	return false
+}
+
+// hasUnsafeChars checks if string contains quote, angle bracket, backtick, or backslash.
+func hasUnsafeChars(s string) bool {
+	for _, r := range s {
+		switch r {
+		case '"', '\'', '<', '>', '`', '\\':
+			return true
+		}
+	}
+	return false
 }
 
 // formatFieldError converts a single field validation error into a readable message.

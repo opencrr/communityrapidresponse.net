@@ -19,7 +19,7 @@ func TestPostgridService_ValidateAddress_MockMode(t *testing.T) {
 		AddressVerificationBaseURL: "https://api.postgrid.com/v1",
 		PrintMailAPIKey:            "",
 		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
-	})
+	}, true)
 
 	ctx := context.Background()
 
@@ -119,7 +119,7 @@ func TestPostgridService_ValidateAddress_WithAPI(t *testing.T) {
 		AddressVerificationBaseURL: server.URL,
 		PrintMailAPIKey:            "",
 		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -165,7 +165,7 @@ func TestPostgridService_ValidateAddress_POBox(t *testing.T) {
 		AddressVerificationBaseURL: server.URL,
 		PrintMailAPIKey:            "",
 		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "PO Box 123",
@@ -205,7 +205,7 @@ func TestPostgridService_ValidateAddress_CMRA(t *testing.T) {
 		AddressVerificationBaseURL: server.URL,
 		PrintMailAPIKey:            "",
 		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St #PMB456",
@@ -248,7 +248,7 @@ func TestPostgridService_ValidateAddress_Commercial(t *testing.T) {
 		AddressVerificationBaseURL: server.URL,
 		PrintMailAPIKey:            "",
 		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "456 Corporate Blvd",
@@ -297,7 +297,7 @@ func TestPostgridService_ValidateAddress_Residential(t *testing.T) {
 		AddressVerificationBaseURL: server.URL,
 		PrintMailAPIKey:            "",
 		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -342,7 +342,7 @@ func TestPostgridService_ValidateAddress_Undeliverable(t *testing.T) {
 		AddressVerificationBaseURL: server.URL,
 		PrintMailAPIKey:            "",
 		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "99999 Nonexistent St",
@@ -373,7 +373,7 @@ func TestPostgridService_SendPostcard_MockMode(t *testing.T) {
 		ReturnState:                "CA",
 		ReturnZip:                  "94102",
 		ReturnCountry:              "US",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -442,7 +442,7 @@ func TestPostgridService_SendPostcard_WithAPI(t *testing.T) {
 		ReturnState:                "CA",
 		ReturnZip:                  "94102",
 		ReturnCountry:              "US",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -492,7 +492,7 @@ func TestPostgridService_SendPostcard_MissingReturnAddress(t *testing.T) {
 		PrintMailAPIKey:            "test_print_api_key",
 		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
 		// No return address configured
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -519,7 +519,7 @@ func TestPostgridService_APIError(t *testing.T) {
 		AddressVerificationBaseURL: server.URL,
 		PrintMailAPIKey:            "",
 		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1: "123 Main St",
@@ -559,7 +559,7 @@ func TestPostgridService_ValidateAddress_CorrectedStatus(t *testing.T) {
 		AddressVerificationBaseURL: server.URL,
 		PrintMailAPIKey:            "",
 		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -600,7 +600,7 @@ func TestPostgridService_ValidateAddress_MalformedJSON(t *testing.T) {
 		AddressVerificationBaseURL: server.URL,
 		PrintMailAPIKey:            "",
 		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1: "123 Main St",
@@ -635,7 +635,7 @@ func TestPostgridService_SendPostcard_APIError(t *testing.T) {
 		ReturnState:                "CA",
 		ReturnZip:                  "94102",
 		ReturnCountry:              "US",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -672,7 +672,7 @@ func TestPostgridService_SendPostcard_InvalidAPIKeyFallback(t *testing.T) {
 		ReturnState:                "CA",
 		ReturnZip:                  "94102",
 		ReturnCountry:              "US",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -709,7 +709,7 @@ func TestPostgridService_SendPostcard_MalformedJSON(t *testing.T) {
 		ReturnState:                "CA",
 		ReturnZip:                  "94102",
 		ReturnCountry:              "US",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -751,7 +751,7 @@ func TestPostgridService_ValidateAddress_ErrorReasonExtraction(t *testing.T) {
 		AddressVerificationBaseURL: server.URL,
 		PrintMailAPIKey:            "",
 		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
-	})
+	}, true)
 
 	result, err := service.ValidateAddress(context.Background(), &models.Address{
 		Line1:      "123 Main St",
@@ -787,7 +787,7 @@ func TestPostgridService_ValidateAddress_ErrorBodyNotLeaked(t *testing.T) {
 		AddressVerificationBaseURL: server.URL,
 		PrintMailAPIKey:            "",
 		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
-	})
+	}, true)
 
 	_, err := service.ValidateAddress(context.Background(), &models.Address{
 		Line1:      "123 Main Street",
@@ -819,5 +819,98 @@ func TestPostgridService_ValidateAddress_ErrorBodyNotLeaked(t *testing.T) {
 	// Verify error still contains useful debug info (status code)
 	if !strings.Contains(errStr, "400") && !strings.Contains(errStr, "api error") {
 		t.Errorf("Error message missing status code info: %s", errStr)
+	}
+}
+
+func TestPostgridService_ValidateAddress_NoMockMode(t *testing.T) {
+	// With allowMock=false and no API key, service should return error
+	service := NewPostgridService(&config.PostgridConfig{
+		AddressVerificationAPIKey:  "",
+		AddressVerificationBaseURL: "https://api.postgrid.com/v1",
+		PrintMailAPIKey:            "",
+		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
+	}, false)
+
+	ctx := context.Background()
+	address := &models.Address{
+		Line1:      "123 Main St",
+		City:       "San Francisco",
+		State:      "CA",
+		PostalCode: "94102",
+	}
+
+	result, err := service.ValidateAddress(ctx, address)
+	if err == nil {
+		t.Fatalf("Expected error when allowMock=false and no API key, got result: %v", result)
+	}
+	if !strings.Contains(err.Error(), "API key not configured") {
+		t.Errorf("Expected 'API key not configured' in error, got: %v", err)
+	}
+}
+
+func TestPostgridService_SendPostcard_NoMockMode(t *testing.T) {
+	// With allowMock=false and no API key, service should return error
+	service := NewPostgridService(&config.PostgridConfig{
+		AddressVerificationAPIKey:  "",
+		AddressVerificationBaseURL: "https://api.postgrid.com/v1",
+		PrintMailAPIKey:            "",
+		PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
+	}, false)
+
+	ctx := context.Background()
+	address := &models.Address{
+		Line1:      "123 Main St",
+		City:       "San Francisco",
+		State:      "CA",
+		PostalCode: "94102",
+	}
+
+	result, err := service.SendPostcard(ctx, address, "ABC123", "ref-123")
+	if err == nil {
+		t.Fatalf("Expected error when allowMock=false and no API key, got result: %s", result)
+	}
+	if !strings.Contains(err.Error(), "API key not configured") {
+		t.Errorf("Expected 'API key not configured' in error, got: %v", err)
+	}
+}
+
+func TestPostgridService_SendPostcard_InvalidKeyNoMockMode(t *testing.T) {
+	// Create a mock server that returns invalid_api_key error
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"error": "invalid_api_key",
+		})
+	}))
+	defer server.Close()
+
+	// With allowMock=false, invalid API key should return error, not mock
+	service := NewPostgridService(&config.PostgridConfig{
+		AddressVerificationAPIKey:  "valid_key",
+		AddressVerificationBaseURL: "https://api.postgrid.com/v1",
+		PrintMailAPIKey:            "invalid_key",
+		PrintMailBaseURL:           server.URL,
+		ReturnName:                 "Test Org",
+		ReturnLine1:                "123 Test St",
+		ReturnCity:                 "Test City",
+		ReturnState:                "TS",
+		ReturnZip:                  "12345",
+	}, false)
+
+	ctx := context.Background()
+	address := &models.Address{
+		Line1:      "123 Main St",
+		City:       "San Francisco",
+		State:      "CA",
+		PostalCode: "94102",
+	}
+
+	result, err := service.SendPostcard(ctx, address, "ABC123", "ref-123")
+	if err == nil {
+		t.Fatalf("Expected error when allowMock=false and API key is invalid, got result: %s", result)
+	}
+	if !strings.Contains(err.Error(), "invalid API key") {
+		t.Errorf("Expected 'invalid API key' in error, got: %v", err)
 	}
 }

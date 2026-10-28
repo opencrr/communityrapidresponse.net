@@ -213,7 +213,7 @@ func TestMailProvider_FactoryReturnsCorrectType(t *testing.T) {
 			},
 		}
 
-		service, err := services.NewMailService(cfg)
+		service, err := services.NewMailService(cfg, true)
 		if err != nil {
 			t.Fatalf("Unexpected error: %v", err)
 		}
@@ -232,7 +232,7 @@ func TestMailProvider_FactoryReturnsCorrectType(t *testing.T) {
 			},
 		}
 
-		service, err := services.NewMailService(cfg)
+		service, err := services.NewMailService(cfg, true)
 		if err != nil {
 			t.Fatalf("Unexpected error: %v", err)
 		}
@@ -251,7 +251,7 @@ func TestMailProvider_FactoryReturnsCorrectType(t *testing.T) {
 			},
 		}
 
-		service, err := services.NewMailService(cfg)
+		service, err := services.NewMailService(cfg, true)
 		if err != nil {
 			t.Fatalf("Unexpected error: %v", err)
 		}
@@ -267,7 +267,7 @@ func TestMailProvider_FactoryReturnsCorrectType(t *testing.T) {
 			MailProvider: "invalid",
 		}
 
-		_, err := services.NewMailService(cfg)
+		_, err := services.NewMailService(cfg, true)
 		if err == nil {
 			t.Error("Expected error for invalid mail provider")
 		}
@@ -626,7 +626,7 @@ func TestLobService_DeliverabilityStatus(t *testing.T) {
 			service := services.NewLobService(&config.LobConfig{
 				APIKey:  "test_key",
 				BaseURL: server.URL,
-			})
+			}, true)
 
 			result, err := service.ValidateAddress(context.Background(), &models.Address{
 				Line1:      "123 Test St",
@@ -684,7 +684,7 @@ func TestLobService_ZipCodeType_POBoxDetection(t *testing.T) {
 			service := services.NewLobService(&config.LobConfig{
 				APIKey:  "test_key",
 				BaseURL: server.URL,
-			})
+			}, true)
 
 			result, err := service.ValidateAddress(context.Background(), &models.Address{
 				Line1:      "123 Test St",
@@ -741,7 +741,7 @@ func TestLobService_CMRA_Detection(t *testing.T) {
 			service := services.NewLobService(&config.LobConfig{
 				APIKey:  "test_key",
 				BaseURL: server.URL,
-			})
+			}, true)
 
 			result, err := service.ValidateAddress(context.Background(), &models.Address{
 				Line1:      "123 Test St",
@@ -785,7 +785,7 @@ func TestLobService_PostcardRequest_Format(t *testing.T) {
 		ReturnState:   "CA",
 		ReturnZip:     "94000",
 		ReturnCountry: "US",
-	})
+	}, true)
 
 	_, err := service.SendPostcard(context.Background(), &models.Address{
 		Line1:      "456 Recipient Ave",
@@ -855,7 +855,7 @@ func TestLobService_BasicAuth_Header(t *testing.T) {
 	service := services.NewLobService(&config.LobConfig{
 		APIKey:  "test_lob_api_key_12345",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	_, err := service.ValidateAddress(context.Background(), &models.Address{
 		Line1: "123 Test St",
