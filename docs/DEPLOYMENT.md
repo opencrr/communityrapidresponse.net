@@ -210,6 +210,30 @@ is known-safe for production data):
 just db-migrate-down prod 1
 ```
 
+## Auditing Region Data Integrity
+
+Before S10/S11, counties could be reused across states and region parents were
+accepted unchecked. Deployed databases may contain mis-parented regions that grant
+cross-state residency or admin access through parent traversal. Run the audit to
+detect these issues:
+
+```bash
+just audit-regions              # audit dev database
+just audit-regions test        # audit test database
+just audit-regions staging     # audit staging database
+```
+
+The command performs three checks and prints issues by category:
+
+- **(a) Cities with bad geometry**: Cities whose state geometry doesn't contain them,
+  or whose name suffix disagrees with the state name.
+- **(b) Mis-contained regions**: Regions with `created_by` set whose parent geometry
+  doesn't contain them.
+- **(c) Duplicate county names**: Counties that share a name across different states.
+
+For each issue, the output includes the region ID, type, name, parent chain, and
+reason. The command makes no writes — it is safe to run against production.
+
 ## Bootstrapping the First Superuser
 
 A superuser cannot be created via the API. Create one directly in the database

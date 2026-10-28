@@ -1,0 +1,320 @@
+package tests
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/opencrr/communityrapidresponse.net/internal/audit"
+	"github.com/opencrr/communityrapidresponse.net/internal/config"
+	"github.com/opencrr/communityrapidresponse.net/internal/database"
+	"github.com/opencrr/communityrapidresponse.net/internal/models"
+)
+
+func testNow() time.Time {
+	return time.Now().UTC()
+}
+
+// TestIntegrationAuditRegionsDetectsMisparentedCity tests that the audit logic detects cities mis-parented across states
+// with real geometries using point-on-surface containment checks
+func TestIntegrationAuditRegionsDetectsMisparentedCity(t *testing.T) {
+	host := os.Getenv("TEST_DB_HOST")
+	if host == "" {
+		t.Skip("TEST_DB_HOST not set, skipping audit regions test")
+	}
+
+	ctx := context.Background()
+
+	// Connect to test database
+	cfg := &config.DatabaseConfig{
+		Host:     host,
+		Port:     getIntEnvOrDefault("TEST_DB_PORT", 3306),
+		User:     getEnvOrDefault("TEST_DB_USER", "test"),
+		Password: getEnvOrDefault("TEST_DB_PASSWORD", "testpassword"),
+		Name:     getEnvOrDefault("TEST_DB_NAME", "communityrapidresponse_test"),
+		Charset:  "utf8mb4",
+	}
+
+	db, err := database.New(cfg)
+	if err != nil {
+		t.Fatalf("Failed to connect to test database: %v", err)
+	}
+	defer db.Close()
+
+	// Create test regions - geometry will be set via the CreateWithOptionalGeometry method
+	stateCA := &models.GeographicRegion{
+		Name:       "California",
+		RegionType: models.RegionTypeState,
+		CreatedAt:  testNow(),
+	}
+
+	stateOR := &models.GeographicRegion{
+		Name:       "Oregon",
+		RegionType: models.RegionTypeState,
+		CreatedAt:  testNow(),
+	}
+
+	// Insert state regions first
+	regionRepo := database.NewRegionRepository(db)
+
+	stateCAGeo := `{"type": "Polygon", "coordinates": [[[-125, 32], [-114, 32], [-114, 42], [-125, 42], [-125, 32]]]}`
+	stateORGeo := `{"type": "Polygon", "coordinates": [[[-124, 42], [-116, 42], [-116, 46], [-124, 46], [-124, 42]]]}`
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, stateCA, stateCAGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert state CA: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", stateCA.ID)
+	})
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, stateOR, stateORGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert state OR: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", stateOR.ID)
+	})
+
+	// Create county regions with correct parent references
+	countyOrangeCA := &models.GeographicRegion{
+		Name:           "Orange County",
+		RegionType:     models.RegionTypeCounty,
+		ParentRegionID: &stateCA.ID,
+		CreatedAt:      testNow(),
+	}
+
+	countyOrangeOR := &models.GeographicRegion{
+		Name:           "Orange County",
+		RegionType:     models.RegionTypeCounty,
+		ParentRegionID: &stateOR.ID,
+		CreatedAt:      testNow(),
+	}
+
+	countyOrangeCAGeo := `{"type": "Polygon", "coordinates": [[[-118.5, 33], [-117, 33], [-117, 34.5], [-118.5, 34.5], [-118.5, 33]]]}`
+	countyOrangeORGeo := `{"type": "Polygon", "coordinates": [[[-123, 44], [-122, 44], [-122, 45], [-123, 45], [-123, 44]]]}`
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, countyOrangeCA, countyOrangeCAGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert county Orange CA: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", countyOrangeCA.ID)
+	})
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, countyOrangeOR, countyOrangeORGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert county Orange OR: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", countyOrangeOR.ID)
+	})
+
+	// Create city regions with correct parent references
+	cityLACorrect := &models.GeographicRegion{
+		Name:           "Los Angeles, California",
+		RegionType:     models.RegionTypeCity,
+		ParentRegionID: &countyOrangeCA.ID,
+		CreatedAt:      testNow(),
+	}
+
+	cityLAMisparented := &models.GeographicRegion{
+		Name:           "Los Angeles, California",
+		RegionType:     models.RegionTypeCity,
+		ParentRegionID: &countyOrangeOR.ID,
+		CreatedAt:      testNow(),
+	}
+
+	cityGeo := `{"type": "Polygon", "coordinates": [[[-118.3, 33.9], [-118.1, 33.9], [-118.1, 34.1], [-118.3, 34.1], [-118.3, 33.9]]]}`
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, cityLACorrect, cityGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert city LA correct: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", cityLACorrect.ID)
+	})
+
+	err = regionRepo.CreateWithOptionalGeometry(ctx, cityLAMisparented, cityGeo)
+	if err != nil {
+		t.Fatalf("Failed to insert city LA misparented: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", cityLAMisparented.ID)
+	})
+
+	t.Run("DetectMisparentedCityGeometry", func(t *testing.T) {
+		// Get initial row count to verify audit makes no writes
+		var initialCount int
+		err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM geographic_regions").Scan(&initialCount)
+		if err != nil {
+			t.Fatalf("Failed to count initial regions: %v", err)
+		}
+
+		// Run the actual audit command
+		issues, counts, err := audit.Run(ctx, db)
+		if err != nil {
+			t.Fatalf("Audit failed: %v", err)
+		}
+
+		// Verify no writes were made
+		var finalCount int
+		err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM geographic_regions").Scan(&finalCount)
+		if err != nil {
+			t.Fatalf("Failed to count final regions: %v", err)
+		}
+		if initialCount != finalCount {
+			t.Errorf("Audit made writes: initial count %d, final count %d", initialCount, finalCount)
+		}
+
+		// Verify the mis-parented city is reported (geometry in CA but parented to OR)
+		foundMisparented := false
+		foundCorrect := false
+
+		for _, issue := range issues {
+			if issue.RegionID == cityLAMisparented.ID {
+				foundMisparented = true
+				// Should be flagged for bad geometry (city in CA but parented to OR's county)
+				if issue.Type != "city" {
+					t.Errorf("Expected type 'city', got %s", issue.Type)
+				}
+			}
+			if issue.RegionID == cityLACorrect.ID {
+				foundCorrect = true
+			}
+		}
+
+		if !foundMisparented {
+			t.Error("Expected to find the mis-parented city in audit results")
+		}
+		if foundCorrect {
+			t.Error("Should not report the correctly-parented city as an issue")
+		}
+
+		// Verify duplicate county detection works
+		if counts.DuplicateCountyNames != 2 {
+			t.Errorf("Expected 2 duplicate county issues (Orange County appears twice), got %d", counts.DuplicateCountyNames)
+		}
+	})
+
+	t.Run("TestCityWithBadStateSuffix", func(t *testing.T) {
+		// Create a city with mismatched state suffix
+		cityBadSuffix := &models.GeographicRegion{
+			Name:           "Portland, Oregon", // Says Oregon but parented to CA county
+			RegionType:     models.RegionTypeCity,
+			ParentRegionID: &countyOrangeCA.ID, // Parented to CA county
+			CreatedAt:      testNow(),
+		}
+
+		cityGeoWithoutSuffix := `{"type": "Polygon", "coordinates": [[[-118.3, 33.9], [-118.1, 33.9], [-118.1, 34.1], [-118.3, 34.1], [-118.3, 33.9]]]}`
+		if err := regionRepo.CreateWithOptionalGeometry(ctx, cityBadSuffix, cityGeoWithoutSuffix); err != nil {
+			t.Fatalf("Failed to insert city with bad suffix: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", cityBadSuffix.ID)
+		})
+
+		issues, _, err := audit.Run(ctx, db)
+		if err != nil {
+			t.Fatalf("Audit failed: %v", err)
+		}
+
+		// Should find an issue with the bad suffix city
+		foundBadSuffix := false
+		for _, issue := range issues {
+			if issue.RegionID == cityBadSuffix.ID && issue.Type == "city" {
+				foundBadSuffix = true
+				break
+			}
+		}
+
+		if !foundBadSuffix {
+			t.Error("Expected to find the city with bad state suffix in audit results")
+		}
+	})
+
+	t.Run("TestDuplicateCountyDetection", func(t *testing.T) {
+		issues, counts, err := audit.Run(ctx, db)
+		if err != nil {
+			t.Fatalf("Audit failed: %v", err)
+		}
+
+		// We should find the duplicate Orange County issue
+		foundOrangeCounty := false
+		for _, issue := range issues {
+			if issue.Type == "county" && issue.Name == "Orange County" {
+				foundOrangeCounty = true
+				break
+			}
+		}
+
+		if !foundOrangeCounty {
+			t.Error("Expected to find duplicate Orange County issue")
+		}
+
+		// Should report 2 duplicate counties (Orange County in both CA and OR)
+		if counts.DuplicateCountyNames < 2 {
+			t.Errorf("Expected at least 2 duplicate county issues, got %d", counts.DuplicateCountyNames)
+		}
+	})
+}
+
+// TestIntegrationAuditCommandMakesNoWrites verifies that the audit command is read-only
+func TestIntegrationAuditCommandMakesNoWrites(t *testing.T) {
+	host := os.Getenv("TEST_DB_HOST")
+	if host == "" {
+		t.Skip("TEST_DB_HOST not set, skipping audit regions test")
+	}
+
+	ctx := context.Background()
+
+	cfg := &config.DatabaseConfig{
+		Host:     host,
+		Port:     getIntEnvOrDefault("TEST_DB_PORT", 3306),
+		User:     getEnvOrDefault("TEST_DB_USER", "test"),
+		Password: getEnvOrDefault("TEST_DB_PASSWORD", "testpassword"),
+		Name:     getEnvOrDefault("TEST_DB_NAME", "communityrapidresponse_test"),
+		Charset:  "utf8mb4",
+	}
+
+	db, err := database.New(cfg)
+	if err != nil {
+		t.Fatalf("Failed to connect to test database: %v", err)
+	}
+	defer db.Close()
+
+	// Get initial checksum of geographic_regions table
+	var tbl string
+	var initialChecksum sql.NullInt64
+	if err := db.QueryRowContext(ctx, "CHECKSUM TABLE geographic_regions").Scan(&tbl, &initialChecksum); err != nil {
+		t.Fatalf("Failed to get initial checksum: %v", err)
+	}
+
+	// Run the audit
+	_, _, err = audit.Run(ctx, db)
+	if err != nil {
+		t.Fatalf("Audit failed: %v", err)
+	}
+
+	// Verify table is unchanged by comparing checksums
+	var finalChecksum sql.NullInt64
+	if err := db.QueryRowContext(ctx, "CHECKSUM TABLE geographic_regions").Scan(&tbl, &finalChecksum); err != nil {
+		t.Fatalf("Failed to get final checksum: %v", err)
+	}
+
+	if initialChecksum != finalChecksum {
+		t.Errorf("Audit made writes: initial checksum %v, final checksum %v", initialChecksum, finalChecksum)
+	}
+}
+
+func getIntEnvOrDefault(key string, defaultValue int) int {
+	if val := os.Getenv(key); val != "" {
+		if intVal, err := strconv.Atoi(val); err == nil {
+			return intVal
+		}
+	}
+	return defaultValue
+}
