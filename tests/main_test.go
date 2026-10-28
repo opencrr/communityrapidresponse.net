@@ -58,7 +58,6 @@ func truncateTestDatabase(host string) {
 		"invite_link_update_proposals",
 		"blocklist_votes",
 		"blocked_users",
-		"blocked_addresses",
 		"blocklist_proposals",
 		"sub_region_membership_votes",
 		"sub_region_membership_requests",

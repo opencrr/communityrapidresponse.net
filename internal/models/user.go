@@ -33,7 +33,6 @@ type User struct {
 	BlockedAt           *time.Time       `json:"blocked_at,omitempty" db:"blocked_at"`
 	BlockedBy           *string          `json:"blocked_by,omitempty" db:"blocked_by"`
 	BlockReason         *string          `json:"block_reason,omitempty" db:"block_reason"`
-	AddressHash         *string          `json:"-" db:"address_hash"` // SHA-256 hash of verified address (never exposed)
 	CreatedAt           time.Time        `json:"created_at" db:"created_at"`
 	LastLogin           *time.Time       `json:"last_login,omitempty" db:"last_login"`
 	DeletedAt           *time.Time       `json:"-" db:"deleted_at"`

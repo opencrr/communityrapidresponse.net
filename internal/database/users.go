@@ -90,7 +90,7 @@ func (r *UserRepository) GetByID(ctx context.Context, id string) (*models.User, 
 		       mfa_secret, mfa_enabled, mfa_backup_codes, mfa_setup_required,
 		       email_verified, email_normalized,
 		       is_blocked, blocked_at, blocked_by, block_reason,
-		       address_hash, created_at, last_login, deleted_at,
+		       created_at, last_login, deleted_at,
 		       failed_login_attempts, locked_until, failed_mfa_attempts
 		FROM users WHERE id = ?
 	`
@@ -115,7 +115,6 @@ func (r *UserRepository) GetByID(ctx context.Context, id string) (*models.User, 
 		&user.BlockedAt,
 		&user.BlockedBy,
 		&user.BlockReason,
-		&user.AddressHash,
 		&user.CreatedAt,
 		&user.LastLogin,
 		&user.DeletedAt,
@@ -142,7 +141,7 @@ func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*models.
 		       mfa_secret, mfa_enabled, mfa_backup_codes, mfa_setup_required,
 		       email_verified, email_normalized,
 		       is_blocked, blocked_at, blocked_by, block_reason,
-		       address_hash, created_at, last_login, deleted_at,
+		       created_at, last_login, deleted_at,
 		       failed_login_attempts, locked_until, failed_mfa_attempts
 		FROM users WHERE email = ?
 	`
@@ -167,7 +166,6 @@ func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*models.
 		&user.BlockedAt,
 		&user.BlockedBy,
 		&user.BlockReason,
-		&user.AddressHash,
 		&user.CreatedAt,
 		&user.LastLogin,
 		&user.DeletedAt,
@@ -194,7 +192,7 @@ func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*m
 		       mfa_secret, mfa_enabled, mfa_backup_codes, mfa_setup_required,
 		       email_verified, email_normalized,
 		       is_blocked, blocked_at, blocked_by, block_reason,
-		       address_hash, created_at, last_login, deleted_at,
+		       created_at, last_login, deleted_at,
 		       failed_login_attempts, locked_until, failed_mfa_attempts
 		FROM users WHERE username = ?
 	`
@@ -219,7 +217,6 @@ func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*m
 		&user.BlockedAt,
 		&user.BlockedBy,
 		&user.BlockReason,
-		&user.AddressHash,
 		&user.CreatedAt,
 		&user.LastLogin,
 		&user.DeletedAt,
@@ -247,7 +244,7 @@ func (r *UserRepository) GetByEmailOrUsername(ctx context.Context, identifier st
 		       mfa_secret, mfa_enabled, mfa_backup_codes, mfa_setup_required,
 		       email_verified, email_normalized,
 		       is_blocked, blocked_at, blocked_by, block_reason,
-		       address_hash, created_at, last_login, deleted_at,
+		       created_at, last_login, deleted_at,
 		       failed_login_attempts, locked_until, failed_mfa_attempts
 		FROM users WHERE email = ? OR username = ?
 	`
@@ -272,7 +269,6 @@ func (r *UserRepository) GetByEmailOrUsername(ctx context.Context, identifier st
 		&user.BlockedAt,
 		&user.BlockedBy,
 		&user.BlockReason,
-		&user.AddressHash,
 		&user.CreatedAt,
 		&user.LastLogin,
 		&user.DeletedAt,
@@ -341,7 +337,7 @@ func (r *UserRepository) Search(ctx context.Context, query string, page, limit i
 		       mfa_secret, mfa_enabled, mfa_backup_codes, mfa_setup_required,
 		       email_verified, email_normalized,
 		       is_blocked, blocked_at, blocked_by, block_reason,
-		       address_hash, created_at, last_login, deleted_at,
+		       created_at, last_login, deleted_at,
 		       failed_login_attempts, locked_until, failed_mfa_attempts
 		FROM users
 		WHERE (? = '' OR email LIKE ? OR username LIKE ?)
@@ -377,7 +373,6 @@ func (r *UserRepository) Search(ctx context.Context, query string, page, limit i
 			&user.BlockedAt,
 			&user.BlockedBy,
 			&user.BlockReason,
-			&user.AddressHash,
 			&user.CreatedAt,
 			&user.LastLogin,
 			&user.DeletedAt,
@@ -570,7 +565,7 @@ func (r *UserRepository) GetByNormalizedEmail(ctx context.Context, normalizedEma
 		       mfa_secret, mfa_enabled, mfa_backup_codes, mfa_setup_required,
 		       email_verified, email_normalized,
 		       is_blocked, blocked_at, blocked_by, block_reason,
-		       address_hash, created_at, last_login, deleted_at,
+		       created_at, last_login, deleted_at,
 		       failed_login_attempts, locked_until, failed_mfa_attempts
 		FROM users WHERE email_normalized = ?
 	`
@@ -595,7 +590,6 @@ func (r *UserRepository) GetByNormalizedEmail(ctx context.Context, normalizedEma
 		&user.BlockedAt,
 		&user.BlockedBy,
 		&user.BlockReason,
-		&user.AddressHash,
 		&user.CreatedAt,
 		&user.LastLogin,
 		&user.DeletedAt,
@@ -638,25 +632,6 @@ func (r *UserRepository) UpdatePassword(ctx context.Context, userID, newPassword
 	return nil
 }
 
-// SetAddressHash stores the SHA-256 hash of a user's verified address
-// This is used for address blocking without storing actual addresses
-func (r *UserRepository) SetAddressHash(ctx context.Context, userID, hash string) error {
-	query := `UPDATE users SET address_hash = ? WHERE id = ?`
-	_, err := r.db.ExecContext(ctx, query, hash, userID)
-	return err
-}
-
-// GetAddressHash retrieves a user's address hash
-func (r *UserRepository) GetAddressHash(ctx context.Context, userID string) (*string, error) {
-	var hash *string
-	query := `SELECT address_hash FROM users WHERE id = ?`
-	err := r.db.QueryRowContext(ctx, query, userID).Scan(&hash)
-	if err != nil {
-		return nil, err
-	}
-	return hash, nil
-}
-
 // Helper functions
 func isDuplicateKeyError(err error) bool {
 	return containsString(err.Error(), "Duplicate entry")
@@ -685,7 +660,7 @@ func (r *UserRepository) GetByIDForUpdate(ctx context.Context, tx *sql.Tx, id st
 		       mfa_secret, mfa_enabled, mfa_backup_codes, mfa_setup_required,
 		       email_verified, email_normalized,
 		       is_blocked, blocked_at, blocked_by, block_reason,
-		       address_hash, created_at, last_login, deleted_at,
+		       created_at, last_login, deleted_at,
 		       failed_login_attempts, locked_until, failed_mfa_attempts
 		FROM users WHERE id = ?
 		FOR UPDATE
@@ -711,7 +686,6 @@ func (r *UserRepository) GetByIDForUpdate(ctx context.Context, tx *sql.Tx, id st
 		&user.BlockedAt,
 		&user.BlockedBy,
 		&user.BlockReason,
-		&user.AddressHash,
 		&user.CreatedAt,
 		&user.LastLogin,
 		&user.DeletedAt,
@@ -812,7 +786,7 @@ func (r *UserRepository) SoftDelete(ctx context.Context, userID, scrubUUID strin
 	return nil
 }
 
-// IsUserBlockedAnywhere checks if a user is blocked in any context (global, region, school, or address)
+// IsUserBlockedAnywhere checks if a user is blocked in any context (global, region, or school)
 func (r *UserRepository) IsUserBlockedAnywhere(ctx context.Context, userID string) (bool, error) {
 	query := `
 		SELECT EXISTS(
@@ -821,14 +795,10 @@ func (r *UserRepository) IsUserBlockedAnywhere(ctx context.Context, userID strin
 			SELECT 1 FROM blocked_users WHERE user_id = ?
 			UNION ALL
 			SELECT 1 FROM school_blocked_users WHERE user_id = ?
-			UNION ALL
-			SELECT 1 FROM blocked_addresses ba
-			JOIN users u ON u.address_hash = ba.address_hash
-			WHERE u.id = ? AND ba.expires_at > NOW()
 		)
 	`
 	var isBlocked bool
-	err := r.db.QueryRowContext(ctx, query, userID, userID, userID, userID).Scan(&isBlocked)
+	err := r.db.QueryRowContext(ctx, query, userID, userID, userID).Scan(&isBlocked)
 	if err != nil {
 		return false, err
 	}
