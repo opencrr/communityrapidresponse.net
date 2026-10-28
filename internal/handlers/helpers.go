@@ -86,7 +86,7 @@ func isValidHTTPURL(rawURL string) bool {
 }
 
 // isValidSignalInviteLink reports whether rawURL is a valid Signal invite link.
-// Must be https with host signal.group or signal.me, path "/" or empty, and a fragment.
+// Must be https with host signal.group or signal.me, path "/" or empty, and a fragment (even if empty).
 func isValidSignalInviteLink(rawURL string) bool {
 	if rawURL == "" || len(rawURL) > 2048 {
 		return false
@@ -111,14 +111,24 @@ func isValidSignalInviteLink(rawURL string) bool {
 	if u.User != nil {
 		return false
 	}
+	if u.Port() != "" {
+		return false
+	}
 	path := u.Path
 	if path != "" && path != "/" {
 		return false
 	}
-	if u.RawFragment == "" {
+	// Check if fragment is present by looking for "#" in the original URL.
+	// url.Parse's Fragment field works correctly for normal links; we just need
+	// to distinguish between no fragment and empty fragment.
+	if !strings.Contains(rawURL, "#") {
 		return false
 	}
-	if u.String() != rawURL {
+	// url.String() may not preserve empty fragments (e.g., "https://signal.group/#" becomes
+	// "https://signal.group/"), so we check if the parsed form matches the original
+	// OR if the original has an empty fragment (ends with "#").
+	expectedStr := u.String()
+	if rawURL != expectedStr && !strings.HasSuffix(rawURL, "#") {
 		return false
 	}
 	return true
