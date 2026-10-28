@@ -214,12 +214,8 @@ func (s *CSRFTestSuite) registerAndLogin(client *http.Client, username, email, p
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(resp.Body).Decode(&registerResp)
 
-	userID := registerResp.UserID
-	if userID == "" {
-		var id string
-		_ = s.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&id)
-		userID = id
-	}
+	var userID string
+	_ = s.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&userID)
 
 	// Disable MFA and mark email verified for test
 	_, _ = s.db.ExecContext(context.Background(),
@@ -785,12 +781,8 @@ func TestCSRF_E2E_RegisterLoginAndAuthenticatedAction(t *testing.T) {
 
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(resp1.Body).Decode(&registerResp)
-	userID := registerResp.UserID
-	if userID == "" {
-		var id string
-		_ = suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&id)
-		userID = id
-	}
+	var userID string
+	_ = suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&userID)
 	defer suite.cleanup(userID)
 
 	// Disable MFA and verify email for test

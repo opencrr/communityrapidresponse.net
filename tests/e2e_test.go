@@ -243,13 +243,9 @@ func (s *E2ETestSuite) registerOrGetUser(username, email, password string) (stri
 
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(resp.Body).Decode(&registerResp)
-	userID := registerResp.UserID
 
-	if userID == "" {
-		var id string
-		_ = s.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&id)
-		userID = id
-	}
+	var userID string
+	_ = s.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&userID)
 
 	s.disableMFA(userID)
 
@@ -273,13 +269,9 @@ func (s *E2ETestSuite) registerOrGetUserID(username, email, password string) str
 
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(resp.Body).Decode(&registerResp)
-	userID := registerResp.UserID
 
-	if userID == "" {
-		var id string
-		_ = s.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&id)
-		userID = id
-	}
+	var userID string
+	_ = s.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&userID)
 
 	return userID
 }
@@ -336,17 +328,10 @@ func TestE2E_RegistrationAndLogin(t *testing.T) {
 			t.Errorf("Expected status 201, got %d", resp.StatusCode)
 		}
 
-		var body models.RegisterResponse
-		_ = json.NewDecoder(resp.Body).Decode(&body)
-
-		if body.UserID == "" {
-			t.Error("Expected user ID")
-		}
-		userID = body.UserID
-
-		if body.Username != "e2etest" {
-			t.Errorf("Expected username 'e2etest', got '%s'", body.Username)
-		}
+		// Get user from database by email instead of relying on response fields
+		var dbUserID string
+		_ = suite.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", "e2e@test.com").Scan(&dbUserID)
+		userID = dbUserID
 	})
 
 	var token string
@@ -457,29 +442,11 @@ func TestE2E_RegionsList(t *testing.T) {
 	suite := SetupE2ETest(t)
 
 	// Register a user
-	resp := suite.request("POST", "/api/v1/auth/register", map[string]string{
-		"username": "regionlisttest",
-		"email":    "regionlist@test.com",
-		"password": "securepassword123",
-	}, "")
-	var registerResp models.RegisterResponse
-	_ = json.NewDecoder(resp.Body).Decode(&registerResp)
-	_ = resp.Body.Close()
+	userID, token := suite.registerOrGetUser("regionlisttest", "regionlist@test.com", "securepassword123")
 
-	ctx := context.Background()
-
-	// Disable MFA to get a login token
-	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", registerResp.UserID)
-
-	// Login to get token
-	resp = suite.request("POST", "/api/v1/auth/login", map[string]string{
-		"email":    "regionlist@test.com",
-		"password": "securepassword123",
-	}, "")
-	var loginResp models.LoginResponse
-	_ = json.NewDecoder(resp.Body).Decode(&loginResp)
-	_ = resp.Body.Close()
-	token := loginResp.Token
+	t.Cleanup(func() {
+		suite.cleanup(userID)
+	})
 
 	t.Run("unauthenticated request fails", func(t *testing.T) {
 		resp := suite.request("GET", "/api/v1/communities", nil, "")
@@ -505,38 +472,21 @@ func TestE2E_RegionsList(t *testing.T) {
 			t.Error("Expected 'regions' key in response")
 		}
 	})
-
-	// Cleanup
-	suite.cleanup(registerResp.UserID)
 }
 
 func TestE2E_VerificationFlow(t *testing.T) {
 	suite := SetupE2ETest(t)
 
-	// Register user
-	resp := suite.request("POST", "/api/v1/auth/register", map[string]string{
-		"username": "verifyflowtest",
-		"email":    "verifyflow@test.com",
-		"password": "securepassword123",
-	}, "")
-	var registerResp models.RegisterResponse
-	_ = json.NewDecoder(resp.Body).Decode(&registerResp)
-	_ = resp.Body.Close()
+	// Register user and get its ID
+	userID := suite.registerOrGetUserID("verifyflowtest", "verifyflow@test.com", "securepassword123")
+	defer suite.cleanup(userID)
 
 	// Disable MFA and make vouch-verified so postcard request is allowed
-	suite.disableMFA(registerResp.UserID)
-	suite.makeUserVouchVerified(registerResp.UserID)
+	suite.disableMFA(userID)
+	suite.makeUserVouchVerified(userID)
 
-	// Login (token will include vouch-verified claims)
-	resp = suite.request("POST", "/api/v1/auth/login", map[string]string{
-		"email":    "verifyflow@test.com",
-		"password": "securepassword123",
-	}, "")
-	var loginResp models.LoginResponse
-	_ = json.NewDecoder(resp.Body).Decode(&loginResp)
-	_ = resp.Body.Close()
-
-	token := loginResp.Token
+	// Re-login (token will include vouch-verified claims)
+	token := suite.reloginUser("verifyflow@test.com", "securepassword123")
 
 	t.Run("request postcard verification", func(t *testing.T) {
 		resp := suite.request("POST", "/api/v1/verification/postcard/request", map[string]interface{}{
@@ -557,9 +507,6 @@ func TestE2E_VerificationFlow(t *testing.T) {
 			// Note: might fail due to missing region, which is expected
 		}
 	})
-
-	// Cleanup
-	suite.cleanup(registerResp.UserID)
 }
 
 func TestE2E_CORS(t *testing.T) {
@@ -742,28 +689,15 @@ func TestE2E_RegionUpdate(t *testing.T) {
 	suite := SetupE2ETest(t)
 
 	// Register user
-	resp := suite.request("POST", "/api/v1/auth/register", map[string]string{
-		"username": "regionupdatetest",
-		"email":    "regionupdate@test.com",
-		"password": "securepassword123",
-	}, "")
-	var registerResp models.RegisterResponse
-	_ = json.NewDecoder(resp.Body).Decode(&registerResp)
-	_ = resp.Body.Close()
+	userID := suite.registerOrGetUserID("regionupdatetest", "regionupdate@test.com", "securepassword123")
+	suite.disableMFA(userID)
 
-	// Disable MFA and make superuser with full verification for testing
+	// Make superuser with full verification for testing
 	ctx := context.Background()
-	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE, verification_tier = 2, postcard_verified = TRUE, vouch_verified = TRUE, is_superuser = true WHERE id = ?", registerResp.UserID)
+	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET verification_tier = 2, postcard_verified = TRUE, vouch_verified = TRUE, is_superuser = true WHERE id = ?", userID)
 
-	// Login to get token
-	resp = suite.request("POST", "/api/v1/auth/login", map[string]string{
-		"email":    "regionupdate@test.com",
-		"password": "securepassword123",
-	}, "")
-	var loginResp models.LoginResponse
-	_ = json.NewDecoder(resp.Body).Decode(&loginResp)
-	_ = resp.Body.Close()
-	token := loginResp.Token
+	// Re-login to get token with updated superuser claims
+	token := suite.reloginUser("regionupdate@test.com", "securepassword123")
 
 	// Create a region
 	createResp := suite.request("POST", "/api/v1/communities", map[string]interface{}{
@@ -783,7 +717,7 @@ func TestE2E_RegionUpdate(t *testing.T) {
 	defer func() {
 		_, _ = suite.db.ExecContext(ctx, "DELETE FROM user_regions WHERE region_id = ?", regionID)
 		_, _ = suite.db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", regionID)
-		suite.cleanup(registerResp.UserID)
+		suite.cleanup(userID)
 	}()
 
 	t.Run("update region name", func(t *testing.T) {
@@ -810,29 +744,17 @@ func TestE2E_RegionDelete(t *testing.T) {
 	suite := SetupE2ETest(t)
 
 	// Register user
-	resp := suite.request("POST", "/api/v1/auth/register", map[string]string{
-		"username": "regiondeletetest",
-		"email":    "regiondelete@test.com",
-		"password": "securepassword123",
-	}, "")
-	var registerResp models.RegisterResponse
-	_ = json.NewDecoder(resp.Body).Decode(&registerResp)
-	_ = resp.Body.Close()
+	userID := suite.registerOrGetUserID("regiondeletetest", "regiondelete@test.com", "securepassword123")
+	suite.disableMFA(userID)
+	defer suite.cleanup(userID)
 
 	ctx := context.Background()
 
-	// Disable MFA and make superuser with full verification
-	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE, verification_tier = 2, postcard_verified = TRUE, vouch_verified = TRUE, is_superuser = true WHERE id = ?", registerResp.UserID)
+	// Make superuser with full verification
+	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET verification_tier = 2, postcard_verified = TRUE, vouch_verified = TRUE, is_superuser = true WHERE id = ?", userID)
 
-	// Login
-	resp = suite.request("POST", "/api/v1/auth/login", map[string]string{
-		"email":    "regiondelete@test.com",
-		"password": "securepassword123",
-	}, "")
-	var loginResp models.LoginResponse
-	_ = json.NewDecoder(resp.Body).Decode(&loginResp)
-	_ = resp.Body.Close()
-	token := loginResp.Token
+	// Re-login to get updated token
+	token := suite.reloginUser("regiondelete@test.com", "securepassword123")
 
 	// Create a region
 	createResp := suite.request("POST", "/api/v1/communities", map[string]interface{}{
@@ -848,8 +770,6 @@ func TestE2E_RegionDelete(t *testing.T) {
 	_ = createResp.Body.Close()
 
 	regionID := createBody["region_id"]
-
-	defer suite.cleanup(registerResp.UserID)
 
 	t.Run("superuser can delete region", func(t *testing.T) {
 		resp := suite.request("DELETE", "/api/v1/communities/"+regionID, nil, token)
@@ -867,31 +787,17 @@ func TestE2E_RegionTypeHierarchy(t *testing.T) {
 	suite := SetupE2ETest(t)
 
 	// Register user
-	resp := suite.request("POST", "/api/v1/auth/register", map[string]string{
-		"username": "hierarchytest",
-		"email":    "hierarchy@test.com",
-		"password": "securepassword123",
-	}, "")
-	var registerResp models.RegisterResponse
-	_ = json.NewDecoder(resp.Body).Decode(&registerResp)
-	_ = resp.Body.Close()
+	userID := suite.registerOrGetUserID("hierarchytest", "hierarchy@test.com", "securepassword123")
+	suite.disableMFA(userID)
+	defer suite.cleanup(userID)
 
 	ctx := context.Background()
 
-	// Disable MFA and make superuser with full verification to bypass boundary validation (this test is about type hierarchy)
-	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE, verification_tier = 2, postcard_verified = TRUE, vouch_verified = TRUE, is_superuser = TRUE WHERE id = ?", registerResp.UserID)
+	// Make superuser with full verification to bypass boundary validation (this test is about type hierarchy)
+	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET verification_tier = 2, postcard_verified = TRUE, vouch_verified = TRUE, is_superuser = TRUE WHERE id = ?", userID)
 
-	// Login
-	resp = suite.request("POST", "/api/v1/auth/login", map[string]string{
-		"email":    "hierarchy@test.com",
-		"password": "securepassword123",
-	}, "")
-	var loginResp models.LoginResponse
-	_ = json.NewDecoder(resp.Body).Decode(&loginResp)
-	_ = resp.Body.Close()
-	token := loginResp.Token
-
-	defer suite.cleanup(registerResp.UserID)
+	// Re-login to get updated token
+	token := suite.reloginUser("hierarchy@test.com", "securepassword123")
 
 	t.Run("city cannot have parent", func(t *testing.T) {
 		// First create a parent city
@@ -969,29 +875,16 @@ func TestE2E_RegionGeometry(t *testing.T) {
 	suite := SetupE2ETest(t)
 
 	// Register user
-	resp := suite.request("POST", "/api/v1/auth/register", map[string]string{
-		"username": "geometrytest",
-		"email":    "geometry@test.com",
-		"password": "securepassword123",
-	}, "")
-	var registerResp models.RegisterResponse
-	_ = json.NewDecoder(resp.Body).Decode(&registerResp)
-	_ = resp.Body.Close()
+	userID := suite.registerOrGetUserID("geometrytest", "geometry@test.com", "securepassword123")
+	suite.disableMFA(userID)
 
 	ctx := context.Background()
 
-	// Disable MFA and make superuser with full verification to bypass boundary validation
-	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE, verification_tier = 2, postcard_verified = TRUE, vouch_verified = TRUE, is_superuser = TRUE WHERE id = ?", registerResp.UserID)
+	// Make superuser with full verification to bypass boundary validation
+	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET verification_tier = 2, postcard_verified = TRUE, vouch_verified = TRUE, is_superuser = TRUE WHERE id = ?", userID)
 
-	// Login
-	resp = suite.request("POST", "/api/v1/auth/login", map[string]string{
-		"email":    "geometry@test.com",
-		"password": "securepassword123",
-	}, "")
-	var loginResp models.LoginResponse
-	_ = json.NewDecoder(resp.Body).Decode(&loginResp)
-	_ = resp.Body.Close()
-	token := loginResp.Token
+	// Re-login to get updated token
+	token := suite.reloginUser("geometry@test.com", "securepassword123")
 
 	// Create a region
 	createResp := suite.request("POST", "/api/v1/communities", map[string]interface{}{
@@ -1011,7 +904,7 @@ func TestE2E_RegionGeometry(t *testing.T) {
 	defer func() {
 		_, _ = suite.db.ExecContext(ctx, "DELETE FROM user_regions WHERE region_id = ?", regionID)
 		_, _ = suite.db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", regionID)
-		suite.cleanup(registerResp.UserID)
+		suite.cleanup(userID)
 	}()
 
 	t.Run("get region includes geometry", func(t *testing.T) {
@@ -1072,14 +965,7 @@ func TestE2E_MFABruteForceProtection(t *testing.T) {
 	password := "securepassword123"
 
 	// Register user
-	resp := suite.request("POST", "/api/v1/auth/register", map[string]string{
-		"username": username, "email": email, "password": password,
-	}, "")
-	defer func() { _ = resp.Body.Close() }()
-
-	var registerResp models.RegisterResponse
-	_ = json.NewDecoder(resp.Body).Decode(&registerResp)
-	userID := registerResp.UserID
+	userID := suite.registerOrGetUserID(username, email, password)
 	defer suite.cleanup(userID)
 
 	// Setup MFA for the user via the MFA service directly

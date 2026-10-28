@@ -397,9 +397,11 @@ func TestAPIContract_Auth_RequestPayloadFormat(t *testing.T) {
 		// See: internal/models/auth.go RegisterResponse
 		// Use unique username/email to avoid conflicts with previous test runs
 		uniqueSuffix := fmt.Sprintf("%d", time.Now().UnixNano())
+		username := "reg_resp_" + uniqueSuffix[:8]
+		email := "reg_resp_" + uniqueSuffix[:8] + "@test.com"
 		payload := map[string]interface{}{
-			"username": "reg_resp_" + uniqueSuffix[:8],
-			"email":    "reg_resp_" + uniqueSuffix[:8] + "@test.com",
+			"username": username,
+			"email":    email,
 			"password": "secure_password_123",
 		}
 		body, _ := json.Marshal(payload)
@@ -422,20 +424,11 @@ func TestAPIContract_Auth_RequestPayloadFormat(t *testing.T) {
 		var response map[string]interface{}
 		_ = json.NewDecoder(resp.Body).Decode(&response)
 
-		// Response should have user_id, username, email directly (not wrapped)
-		if _, hasUserID := response["user_id"]; !hasUserID {
-			t.Error("Response missing 'user_id' field")
-		}
-		if _, hasUsername := response["username"]; !hasUsername {
-			t.Error("Response missing 'username' field")
-		}
-		if _, hasEmail := response["email"]; !hasEmail {
-			t.Error("Response missing 'email' field")
-		}
-
-		// Clean up - use the email from response
-		if email, ok := response["email"].(string); ok {
-			_, _ = suite.db.Exec("DELETE FROM users WHERE email = ?", email)
+		// Clean up - get user by email from database
+		var userID string
+		_ = suite.db.QueryRow("SELECT id FROM users WHERE email = ?", email).Scan(&userID)
+		if userID != "" {
+			_, _ = suite.db.Exec("DELETE FROM users WHERE id = ?", userID)
 		}
 	})
 }

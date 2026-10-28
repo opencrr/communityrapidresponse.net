@@ -14,6 +14,15 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/services"
 )
 
+func getRateLimitTestUserByEmail(t *testing.T, db *database.DB, email string) *models.User {
+	userRepo := database.NewUserRepository(db)
+	user, err := userRepo.GetByEmail(context.Background(), email)
+	if err != nil {
+		t.Fatalf("Failed to get user by email %s: %v", email, err)
+	}
+	return user
+}
+
 func TestAuthHandler_CheckAuthRateLimit(t *testing.T) {
 	userRepo := database.NewUserRepository(testDB(t))
 	jwtAuth := testJWTAuth()
@@ -294,16 +303,19 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
+	// Get user from database
+	rateLimitTestUser := getRateLimitTestUserByEmail(t, db, "user@lockouttest.com")
+
 	// Disable MFA
-	_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", registerResp.UserID)
+	_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", rateLimitTestUser.ID)
 
 	t.Cleanup(func() {
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", rateLimitTestUser.ID)
 	})
 
 	t.Run("increments failed attempts on wrong password", func(t *testing.T) {
 		// Reset counter first
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?", rateLimitTestUser.ID)
 
 		body := map[string]string{
 			"email":    "user@lockouttest.com",
@@ -321,7 +333,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 		}
 
 		// Check that failed_login_attempts was incremented
-		user, err := userRepo.GetByID(context.Background(), registerResp.UserID)
+		user, err := userRepo.GetByID(context.Background(), rateLimitTestUser.ID)
 		if err != nil {
 			t.Fatalf("Failed to get user: %v", err)
 		}
@@ -332,7 +344,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 
 	t.Run("locks account after threshold", func(t *testing.T) {
 		// Set counter to just below threshold
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 9, locked_until = NULL WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 9, locked_until = NULL WHERE id = ?", rateLimitTestUser.ID)
 
 		body := map[string]string{
 			"email":    "user@lockouttest.com",
@@ -350,7 +362,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 		}
 
 		// Check that account is now locked
-		user, err := userRepo.GetByID(context.Background(), registerResp.UserID)
+		user, err := userRepo.GetByID(context.Background(), rateLimitTestUser.ID)
 		if err != nil {
 			t.Fatalf("Failed to get user: %v", err)
 		}
@@ -365,7 +377,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 	t.Run("rejects login for locked account", func(t *testing.T) {
 		// Ensure account is locked
 		lockUntil := time.Now().Add(15 * time.Minute)
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 10, locked_until = ? WHERE id = ?", lockUntil, registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 10, locked_until = ? WHERE id = ?", lockUntil, rateLimitTestUser.ID)
 
 		body := map[string]string{
 			"email":    "user@lockouttest.com",
@@ -392,7 +404,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 	t.Run("allows login after lock expires", func(t *testing.T) {
 		// Set lock to the past
 		lockUntil := time.Now().Add(-1 * time.Minute)
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 10, locked_until = ? WHERE id = ?", lockUntil, registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 10, locked_until = ? WHERE id = ?", lockUntil, rateLimitTestUser.ID)
 
 		body := map[string]string{
 			"email":    "user@lockouttest.com",
@@ -412,7 +424,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 
 	t.Run("resets failed attempts on successful login", func(t *testing.T) {
 		// Set some failed attempts
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 5, locked_until = NULL WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 5, locked_until = NULL WHERE id = ?", rateLimitTestUser.ID)
 
 		body := map[string]string{
 			"email":    "user@lockouttest.com",
@@ -430,7 +442,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 		}
 
 		// Verify counter was reset
-		user, err := userRepo.GetByID(context.Background(), registerResp.UserID)
+		user, err := userRepo.GetByID(context.Background(), rateLimitTestUser.ID)
 		if err != nil {
 			t.Fatalf("Failed to get user: %v", err)
 		}
@@ -459,7 +471,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 
 	t.Run("lockout works with username login", func(t *testing.T) {
 		// Reset counter
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 9, locked_until = NULL WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 9, locked_until = NULL WHERE id = ?", rateLimitTestUser.ID)
 
 		body := map[string]string{
 			"email":    "lockouttest", // Using username
@@ -477,7 +489,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 		}
 
 		// Verify lockout was triggered
-		user, err := userRepo.GetByID(context.Background(), registerResp.UserID)
+		user, err := userRepo.GetByID(context.Background(), rateLimitTestUser.ID)
 		if err != nil {
 			t.Fatalf("Failed to get user: %v", err)
 		}
@@ -492,7 +504,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 	t.Run("locked account rejects wrong password with account_locked", func(t *testing.T) {
 		// Lock the account
 		lockUntil := time.Now().Add(15 * time.Minute)
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 10, locked_until = ? WHERE id = ?", lockUntil, registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 10, locked_until = ? WHERE id = ?", lockUntil, rateLimitTestUser.ID)
 
 		body := map[string]string{
 			"email":    "user@lockouttest.com",
@@ -519,10 +531,10 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 
 	t.Run("multiple lockout cycles", func(t *testing.T) {
 		// Reset everything
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?", rateLimitTestUser.ID)
 
 		// First cycle: fail 10 times to trigger lockout
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 9 WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 9 WHERE id = ?", rateLimitTestUser.ID)
 
 		body := map[string]string{
 			"email":    "user@lockouttest.com",
@@ -536,14 +548,14 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 		handler.Login(rec, req)
 
 		// Verify locked
-		user, _ := userRepo.GetByID(context.Background(), registerResp.UserID)
+		user, _ := userRepo.GetByID(context.Background(), rateLimitTestUser.ID)
 		if user.LockedUntil == nil {
 			t.Fatal("Expected account to be locked after first cycle")
 		}
 
 		// Expire lock, then login successfully to reset
 		lockPast := time.Now().Add(-1 * time.Minute)
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET locked_until = ? WHERE id = ?", lockPast, registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET locked_until = ? WHERE id = ?", lockPast, rateLimitTestUser.ID)
 
 		body["password"] = "securepassword123"
 		bodyBytes, _ = json.Marshal(body)
@@ -557,7 +569,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 		}
 
 		// Verify counter was reset
-		user, _ = userRepo.GetByID(context.Background(), registerResp.UserID)
+		user, _ = userRepo.GetByID(context.Background(), rateLimitTestUser.ID)
 		if user.FailedLoginAttempts != 0 {
 			t.Errorf("Expected FailedLoginAttempts=0 after successful login, got %d", user.FailedLoginAttempts)
 		}
@@ -566,7 +578,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 		}
 
 		// Second cycle: fail 10 times again
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 9 WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 9 WHERE id = ?", rateLimitTestUser.ID)
 
 		body["password"] = "wrongpassword123"
 		bodyBytes, _ = json.Marshal(body)
@@ -576,7 +588,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 		handler.Login(rec, req)
 
 		// Verify locked again
-		user, _ = userRepo.GetByID(context.Background(), registerResp.UserID)
+		user, _ = userRepo.GetByID(context.Background(), rateLimitTestUser.ID)
 		if user.LockedUntil == nil {
 			t.Error("Expected account to be locked after second cycle")
 		}
@@ -587,9 +599,9 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 
 	t.Run("creates audit log entry on lockout", func(t *testing.T) {
 		// Reset counter
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 9, locked_until = NULL WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 9, locked_until = NULL WHERE id = ?", rateLimitTestUser.ID)
 		// Delete existing audit entries for clean test
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM audit_log WHERE user_id = ? AND action = ?", registerResp.UserID, models.AuditActionAccountLocked)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM audit_log WHERE user_id = ? AND action = ?", rateLimitTestUser.ID, models.AuditActionAccountLocked)
 
 		body := map[string]string{
 			"email":    "user@lockouttest.com",
@@ -606,7 +618,7 @@ func TestAuthHandler_AccountLockout(t *testing.T) {
 		var auditCount int
 		err := db.QueryRowContext(context.Background(),
 			"SELECT COUNT(*) FROM audit_log WHERE user_id = ? AND action = ?",
-			registerResp.UserID, models.AuditActionAccountLocked,
+			rateLimitTestUser.ID, models.AuditActionAccountLocked,
 		).Scan(&auditCount)
 		if err != nil {
 			t.Fatalf("Failed to query audit log: %v", err)
@@ -695,14 +707,17 @@ func TestAuthHandler_LockoutAndRateLimitIndependent(t *testing.T) {
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
 
-	_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", registerResp.UserID)
+	// Get user from database
+	lockRLTestUser := getRateLimitTestUserByEmail(t, db, "user@lockrl.com")
+
+	_, _ = db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", lockRLTestUser.ID)
 	t.Cleanup(func() {
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", lockRLTestUser.ID)
 	})
 
 	t.Run("lockout triggers before IP rate limit is exhausted", func(t *testing.T) {
 		// Reset state
-		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?", registerResp.UserID)
+		_, _ = db.ExecContext(context.Background(), "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?", lockRLTestUser.ID)
 
 		// Lockout threshold is 10, login rate limit is also 10
 		// After 10 failed attempts: account is locked, and rate limit is exhausted
@@ -724,7 +739,7 @@ func TestAuthHandler_LockoutAndRateLimitIndependent(t *testing.T) {
 		}
 
 		// Verify account is locked
-		user, err := userRepo.GetByID(context.Background(), registerResp.UserID)
+		user, err := userRepo.GetByID(context.Background(), lockRLTestUser.ID)
 		if err != nil {
 			t.Fatalf("Failed to get user: %v", err)
 		}

@@ -173,14 +173,8 @@ func (s *IntegrationTestSuite) registerUser(username, email, password string) (s
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(resp.Body).Decode(&registerResp)
 
-	userID := registerResp.UserID
-
-	// If user already exists, get their ID from the database
-	if userID == "" {
-		var id string
-		_ = s.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&id)
-		userID = id
-	}
+	var userID string
+	_ = s.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&userID)
 
 	// Disable MFA requirements for test user so login returns a full token
 	_, _ = s.db.ExecContext(context.Background(), "UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?", userID)

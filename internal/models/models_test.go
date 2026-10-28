@@ -113,9 +113,6 @@ func TestRegisterResponseJSON(t *testing.T) {
 	// users to the pending-verification page instead of a misleading
 	// "check your inbox" success message.
 	resp := RegisterResponse{
-		UserID:                "test-id",
-		Username:              "testuser",
-		Email:                 "test@example.com",
 		EmailVerificationSent: false,
 		Message:               "The verification email could not be sent.",
 	}

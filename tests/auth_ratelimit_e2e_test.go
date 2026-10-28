@@ -153,13 +153,9 @@ func (s *AuthRateLimitTestSuite) registerAndLogin(username, email, password stri
 
 	var registerResp models.RegisterResponse
 	_ = json.NewDecoder(resp.Body).Decode(&registerResp)
-	userID := registerResp.UserID
 
-	if userID == "" {
-		var id string
-		_ = s.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&id)
-		userID = id
-	}
+	var userID string
+	_ = s.db.QueryRowContext(context.Background(), "SELECT id FROM users WHERE email = ?", email).Scan(&userID)
 
 	// Disable MFA
 	_, _ = s.db.ExecContext(context.Background(),
