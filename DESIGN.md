@@ -465,6 +465,9 @@ CREATE TABLE user_regions (
     region_id CHAR(36) NOT NULL,
     is_admin BOOLEAN DEFAULT FALSE,
     verified_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- Provenance: 'direct' membership, or 'ancestor' row generated for a more
+    -- specific membership. NULL = created before provenance was recorded (unknown).
+    membership_source ENUM('direct', 'ancestor') NULL DEFAULT 'direct',
     UNIQUE KEY uk_user_region (user_id, region_id),
     INDEX idx_user_id (user_id),
     INDEX idx_region_id (region_id),

@@ -24,6 +24,9 @@ import (
 //     listed for manual review.
 //   - Errors: operational failures (database, external lookup); the city's
 //     transaction was rolled back.
+//   - ReviewMemberships: old county/state user_regions rows of repaired cities
+//     that look stale but have unknown provenance (created before
+//     membership_source existed), so they were kept for manual review.
 //   - Issues: the full audit findings, so category (b)/(c) detail can still be
 //     printed (those categories are report-only).
 type RepairResult struct {
@@ -31,8 +34,10 @@ type RepairResult struct {
 	NoOp     []string
 	Skipped  []string
 	Errors   []string
-	Issues   []Issue
-	Counts   Counts
+	// ReviewMemberships entries are "user <id> in region <id> (city <id>)".
+	ReviewMemberships []string
+	Issues            []Issue
+	Counts            Counts
 }
 
 // RepairOptions narrows an --apply run.
@@ -64,10 +69,11 @@ func manualReview(format string, args ...any) error {
 // Categories (b) and (c) are never modified.
 func RepairWithApply(ctx context.Context, db *database.DB, mapboxService services.MapboxServiceInterface, opts RepairOptions) (*RepairResult, error) {
 	result := &RepairResult{
-		Repaired: []string{},
-		NoOp:     []string{},
-		Skipped:  []string{},
-		Errors:   []string{},
+		Repaired:          []string{},
+		NoOp:              []string{},
+		Skipped:           []string{},
+		Errors:            []string{},
+		ReviewMemberships: []string{},
 	}
 
 	issues, counts, err := Run(ctx, db)
@@ -95,12 +101,12 @@ func RepairWithApply(ctx context.Context, db *database.DB, mapboxService service
 			continue
 		}
 
-		outcome, err := repairCity(ctx, db, regionRepo, mapboxService, issue.RegionID)
-		var review *errManualReview
+		outcome, review, err := repairCity(ctx, db, regionRepo, mapboxService, issue.RegionID)
+		var manual *errManualReview
 		switch {
-		case errors.As(err, &review):
-			result.Skipped = append(result.Skipped, fmt.Sprintf("%s (%s): %s", issue.RegionID, issue.Name, review.reason))
-			slog.Info("skipped city repair", "city_id", issue.RegionID, "reason", review.reason)
+		case errors.As(err, &manual):
+			result.Skipped = append(result.Skipped, fmt.Sprintf("%s (%s): %s", issue.RegionID, issue.Name, manual.reason))
+			slog.Info("skipped city repair", "city_id", issue.RegionID, "reason", manual.reason)
 		case err != nil:
 			result.Errors = append(result.Errors, fmt.Sprintf("%s (%s): %v", issue.RegionID, issue.Name, err))
 			slog.Error("city repair failed", "city_id", issue.RegionID, "error", err)
@@ -108,6 +114,10 @@ func RepairWithApply(ctx context.Context, db *database.DB, mapboxService service
 			result.NoOp = append(result.NoOp, issue.RegionID)
 		default:
 			result.Repaired = append(result.Repaired, issue.RegionID)
+			for _, r := range review {
+				result.ReviewMemberships = append(result.ReviewMemberships,
+					fmt.Sprintf("user %s in region %s (city %s)", r.UserID, r.RegionID, issue.RegionID))
+			}
 			slog.Info("repaired city", "city_id", issue.RegionID)
 		}
 	}
@@ -122,7 +132,7 @@ type cityLocation struct {
 	oldStateID  string
 }
 
-func repairCity(ctx context.Context, db *database.DB, regionRepo *database.RegionRepository, mapboxService services.MapboxServiceInterface, cityID string) (repairOutcome, error) {
+func repairCity(ctx context.Context, db *database.DB, regionRepo *database.RegionRepository, mapboxService services.MapboxServiceInterface, cityID string) (repairOutcome, []membershipReview, error) {
 	var loc cityLocation
 	var lng, lat sql.NullFloat64
 	var countyID, stateID sql.NullString
@@ -137,13 +147,13 @@ func repairCity(ctx context.Context, db *database.DB, regionRepo *database.Regio
 		WHERE city.id = ? AND city.region_type = 'city'
 	`, cityID).Scan(&loc.name, &lng, &lat, &countyID, &stateID)
 	if err != nil {
-		return 0, fmt.Errorf("failed to load city: %w", err)
+		return 0, nil, fmt.Errorf("failed to load city: %w", err)
 	}
 	if !lng.Valid || !lat.Valid {
-		return 0, manualReview("city has no geometry; correct state cannot be determined")
+		return 0, nil, manualReview("city has no geometry; correct state cannot be determined")
 	}
 	if !countyID.Valid || !stateID.Valid {
-		return 0, manualReview("parent chain does not resolve city→county→state; needs manual review")
+		return 0, nil, manualReview("parent chain does not resolve city→county→state; needs manual review")
 	}
 	loc.lng, loc.lat = lng.Float64, lat.Float64
 	loc.oldCountyID, loc.oldStateID = countyID.String, stateID.String
@@ -157,35 +167,35 @@ func repairCity(ctx context.Context, db *database.DB, regionRepo *database.Regio
 		LIMIT 2
 	`, cityID)
 	if err != nil {
-		return 0, fmt.Errorf("failed to query containing states: %w", err)
+		return 0, nil, fmt.Errorf("failed to query containing states: %w", err)
 	}
 	var states []stateRow
 	for rows.Next() {
 		var s stateRow
 		if scanErr := rows.Scan(&s.id, &s.name); scanErr != nil {
 			_ = rows.Close()
-			return 0, fmt.Errorf("failed to scan state: %w", scanErr)
+			return 0, nil, fmt.Errorf("failed to scan state: %w", scanErr)
 		}
 		states = append(states, s)
 	}
 	if err = rows.Err(); err != nil {
 		_ = rows.Close()
-		return 0, fmt.Errorf("failed to read states: %w", err)
+		return 0, nil, fmt.Errorf("failed to read states: %w", err)
 	}
 	if err = rows.Close(); err != nil {
-		return 0, fmt.Errorf("failed to close states: %w", err)
+		return 0, nil, fmt.Errorf("failed to close states: %w", err)
 	}
 	switch len(states) {
 	case 0:
-		return 0, manualReview("no state geometry contains the city; correct state cannot be determined")
+		return 0, nil, manualReview("no state geometry contains the city; correct state cannot be determined")
 	case 1:
 	default:
-		return 0, manualReview("more than one state geometry contains the city; ambiguous")
+		return 0, nil, manualReview("more than one state geometry contains the city; ambiguous")
 	}
 	correct := states[0]
 
 	if correct.id == loc.oldStateID {
-		return outcomeNoOp, nil
+		return outcomeNoOp, nil, nil
 	}
 
 	// (2) Correct county: an existing county under the correct state whose
@@ -200,37 +210,37 @@ func repairCity(ctx context.Context, db *database.DB, regionRepo *database.Regio
 		LIMIT 2
 	`, correct.id, cityID)
 	if err != nil {
-		return 0, fmt.Errorf("failed to query containing county: %w", err)
+		return 0, nil, fmt.Errorf("failed to query containing county: %w", err)
 	}
 	var containing []string
 	for countyRows.Next() {
 		var id string
 		if scanErr := countyRows.Scan(&id); scanErr != nil {
 			_ = countyRows.Close()
-			return 0, fmt.Errorf("failed to scan county: %w", scanErr)
+			return 0, nil, fmt.Errorf("failed to scan county: %w", scanErr)
 		}
 		containing = append(containing, id)
 	}
 	if err = countyRows.Err(); err != nil {
 		_ = countyRows.Close()
-		return 0, fmt.Errorf("failed to read counties: %w", err)
+		return 0, nil, fmt.Errorf("failed to read counties: %w", err)
 	}
 	if err = countyRows.Close(); err != nil {
-		return 0, fmt.Errorf("failed to close counties: %w", err)
+		return 0, nil, fmt.Errorf("failed to close counties: %w", err)
 	}
 	switch len(containing) {
 	case 0:
 	case 1:
 		existingCountyID = sql.NullString{String: containing[0], Valid: true}
 	default:
-		return 0, manualReview("more than one county under the correct state contains the city; ambiguous")
+		return 0, nil, manualReview("more than one county under the correct state contains the city; ambiguous")
 	}
 
 	var boundary *services.CountyBoundary
 	if !existingCountyID.Valid {
 		boundary, err = mapboxService.GetCountyForCoordinates(ctx, loc.lat, loc.lng, correct.name)
 		if err != nil {
-			return 0, fmt.Errorf("county lookup for city location failed: %w", err)
+			return 0, nil, fmt.Errorf("county lookup for city location failed: %w", err)
 		}
 		var contains sql.NullBool
 		err = db.QueryRowContext(ctx, `
@@ -238,14 +248,15 @@ func repairCity(ctx context.Context, db *database.DB, regionRepo *database.Regio
 			FROM geographic_regions WHERE id = ?
 		`, boundary.GeoJSON, cityID).Scan(&contains)
 		if err != nil {
-			return 0, fmt.Errorf("failed to verify county boundary: %w", err)
+			return 0, nil, fmt.Errorf("failed to verify county boundary: %w", err)
 		}
 		if !contains.Valid || !contains.Bool {
-			return 0, manualReview("resolved county %q boundary does not contain the city", boundary.Name)
+			return 0, nil, manualReview("resolved county %q boundary does not contain the city", boundary.Name)
 		}
 	}
 
 	// (3)+(4)+audit: one transaction per city, including county creation.
+	var reviewRows []membershipReview
 	err = db.Transaction(ctx, func(tx *sql.Tx) error {
 		// Re-check the city is still where we found it (concurrent edits / reruns).
 		var currentParent string
@@ -283,19 +294,21 @@ func repairCity(ctx context.Context, db *database.DB, regionRepo *database.Regio
 			return fmt.Errorf("failed to reparent city: %w", err)
 		}
 
-		removed, err := fixMemberships(ctx, tx, cityID, loc.oldCountyID, loc.oldStateID, newCountyID, correct.id)
+		removed, review, err := fixMemberships(ctx, tx, cityID, loc.oldCountyID, loc.oldStateID, newCountyID, correct.id)
 		if err != nil {
 			return err
 		}
+		reviewRows = review
 
 		details, err := json.Marshal(map[string]any{
-			"city_name":                  loc.name,
-			"old_county_id":              loc.oldCountyID,
-			"old_state_id":               loc.oldStateID,
-			"new_county_id":              newCountyID,
-			"new_state_id":               correct.id,
-			"county_created":             createdCounty,
-			"stale_user_regions_removed": removed,
+			"city_name":                   loc.name,
+			"old_county_id":               loc.oldCountyID,
+			"old_state_id":                loc.oldStateID,
+			"new_county_id":               newCountyID,
+			"new_state_id":                correct.id,
+			"county_created":              createdCounty,
+			"stale_user_regions_removed":  removed,
+			"user_regions_needing_review": review,
 		})
 		if err != nil {
 			return fmt.Errorf("failed to encode audit details: %w", err)
@@ -309,106 +322,133 @@ func repairCity(ctx context.Context, db *database.DB, regionRepo *database.Regio
 		return nil
 	})
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return outcomeRepaired, nil
+	return outcomeRepaired, reviewRows, nil
+}
+
+// membershipReview is an old county/state row that would be stale after the
+// repair but whose provenance is unknown, so it was kept for manual review.
+type membershipReview struct {
+	UserID   string `json:"user_id"`
+	RegionID string `json:"region_id"`
 }
 
 // fixMemberships updates ancestor membership rows for members of the repaired
 // city, inside the repair transaction. The reparent must already have been
-// applied. user_regions has no provenance column, so "created only as an
-// ancestor row" is inferred conservatively from how ancestor rows are
-// generated (migration 031: they copy is_admin and verification_status from the
-// child membership). An old county/state row is removed only when it mirrors the
-// user's city membership (same is_admin and status) and the user has no
-// membership anywhere else under that region (outside the repaired city's own
-// subtree). Rows that differ from the city membership, or are backed by any
-// other membership, are independent and kept. Members also get ancestor rows
-// for the new county and state with the same is_admin/status propagation.
-// It returns the number of rows removed.
-func fixMemberships(ctx context.Context, tx *sql.Tx, cityID, oldCountyID, oldStateID, newCountyID, newStateID string) (int, error) {
+// applied. An old county/state row is removed only when it is provably an
+// ancestor row (membership_source = 'ancestor') and nothing else the user
+// belongs to still needs it: no other membership under that region outside the
+// repaired city's subtree, and, for the state, no remaining old county row.
+// Direct rows are independent memberships and are always kept. Rows with
+// unknown provenance (NULL, created before provenance was recorded) are kept and
+// returned for manual review. Members also get 'ancestor' rows for the new
+// county and state, propagating is_admin/status from the city membership.
+// It returns the number of rows removed and the rows needing review.
+func fixMemberships(ctx context.Context, tx *sql.Tx, cityID, oldCountyID, oldStateID, newCountyID, newStateID string) (int, []membershipReview, error) {
 	type member struct {
 		userID, status string
 		isAdmin        bool
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT user_id, verification_status, is_admin FROM user_regions WHERE region_id = ?`, cityID)
 	if err != nil {
-		return 0, fmt.Errorf("failed to list city members: %w", err)
+		return 0, nil, fmt.Errorf("failed to list city members: %w", err)
 	}
 	var members []member
 	for rows.Next() {
 		var m member
 		if scanErr := rows.Scan(&m.userID, &m.status, &m.isAdmin); scanErr != nil {
 			_ = rows.Close()
-			return 0, fmt.Errorf("failed to scan city member: %w", scanErr)
+			return 0, nil, fmt.Errorf("failed to scan city member: %w", scanErr)
 		}
 		members = append(members, m)
 	}
 	if err = rows.Err(); err != nil {
 		_ = rows.Close()
-		return 0, fmt.Errorf("failed to read city members: %w", err)
+		return 0, nil, fmt.Errorf("failed to read city members: %w", err)
 	}
 	if err = rows.Close(); err != nil {
-		return 0, fmt.Errorf("failed to close city members: %w", err)
+		return 0, nil, fmt.Errorf("failed to close city members: %w", err)
 	}
 
 	removed := 0
+	review := []membershipReview{}
 	for _, m := range members {
 		keepCounty, keepState, err := otherMemberships(ctx, tx, m.userID, cityID, oldCountyID, oldStateID)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
-		// The county is decided first: a kept county row is itself evidence
-		// that the user still needs the old state row as its ancestor.
-		for _, stale := range []struct {
-			regionID string
-			isState  bool
-		}{{oldCountyID, false}, {oldStateID, true}} {
-			if stale.isState {
-				if keepState {
-					continue
-				}
-				var countyKept bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM user_regions WHERE user_id = ? AND region_id = ?)`, m.userID, oldCountyID).Scan(&countyKept); err != nil {
-					return 0, fmt.Errorf("failed to check kept county membership: %w", err)
-				}
-				if countyKept {
-					continue
-				}
-			} else if keepCounty {
-				continue
-			}
-			// Rows for regions the user created are direct (creator-admin)
-			// memberships, never generated ancestors.
-			res, err := tx.ExecContext(ctx, `
-				DELETE FROM user_regions
-				WHERE user_id = ? AND region_id = ? AND is_admin = ? AND verification_status = ?
-				AND NOT EXISTS (
-					SELECT 1 FROM geographic_regions g
-					WHERE g.id = user_regions.region_id AND g.created_by = user_regions.user_id
-				)
-			`, m.userID, stale.regionID, m.isAdmin, m.status)
-			if err != nil {
-				return 0, fmt.Errorf("failed to delete stale membership: %w", err)
-			}
-			n, err := res.RowsAffected()
-			if err != nil {
-				return 0, fmt.Errorf("failed to count deleted memberships: %w", err)
-			}
-			removed += int(n)
+
+		// The county is decided first: a county row that stays still needs the
+		// old state row as its ancestor. If it stays only pending review, the
+		// state row is held for review too rather than deleted.
+		county, err := settleStaleRow(ctx, tx, m.userID, oldCountyID, keepCounty, false, &removed, &review)
+		if err != nil {
+			return 0, nil, err
+		}
+		if _, err := settleStaleRow(ctx, tx, m.userID, oldStateID, keepState || county == rowKept, county == rowHeldForReview, &removed, &review); err != nil {
+			return 0, nil, err
 		}
 
 		for _, regionID := range []string{newCountyID, newStateID} {
 			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at)
-				VALUES (?, ?, ?, ?, ?, ?)
+				INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at, membership_source)
+				VALUES (?, ?, ?, ?, ?, ?, ?)
 				ON DUPLICATE KEY UPDATE id = id
-			`, uuid.New().String(), m.userID, regionID, m.isAdmin, m.status, time.Now().UTC()); err != nil {
-				return 0, fmt.Errorf("failed to add ancestor membership: %w", err)
+			`, uuid.New().String(), m.userID, regionID, m.isAdmin, m.status, time.Now().UTC(), models.MembershipSourceAncestor); err != nil {
+				return 0, nil, fmt.Errorf("failed to add ancestor membership: %w", err)
 			}
 		}
 	}
-	return removed, nil
+	return removed, review, nil
+}
+
+type staleRowOutcome int
+
+const (
+	rowAbsent staleRowOutcome = iota
+	rowKept
+	rowHeldForReview
+	rowRemoved
+)
+
+// settleStaleRow handles the user's row for an old county/state. needed means
+// another membership still requires it. The row is deleted only when it is not
+// needed, is provably an ancestor row, and holdForReview is false. A row that is
+// not needed but has unknown provenance, or that must be held for review, is
+// kept and recorded for review (direct rows are always kept silently).
+func settleStaleRow(ctx context.Context, tx *sql.Tx, userID, regionID string, needed, holdForReview bool, removed *int, review *[]membershipReview) (staleRowOutcome, error) {
+	var source sql.NullString
+	err := tx.QueryRowContext(ctx, `
+		SELECT membership_source FROM user_regions WHERE user_id = ? AND region_id = ? FOR UPDATE
+	`, userID, regionID).Scan(&source)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return rowAbsent, nil
+	case err != nil:
+		return rowAbsent, fmt.Errorf("failed to read membership provenance: %w", err)
+	}
+
+	switch {
+	case needed || source.String == models.MembershipSourceDirect:
+		return rowKept, nil
+	case !source.Valid || holdForReview:
+		*review = append(*review, membershipReview{UserID: userID, RegionID: regionID})
+		return rowHeldForReview, nil
+	}
+
+	res, err := tx.ExecContext(ctx, `
+		DELETE FROM user_regions WHERE user_id = ? AND region_id = ? AND membership_source = ?
+	`, userID, regionID, models.MembershipSourceAncestor)
+	if err != nil {
+		return rowAbsent, fmt.Errorf("failed to delete stale membership: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return rowAbsent, fmt.Errorf("failed to count deleted memberships: %w", err)
+	}
+	*removed += int(n)
+	return rowRemoved, nil
 }
 
 // otherMemberships reports whether the user has a membership, outside the

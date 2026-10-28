@@ -379,26 +379,28 @@ func seedRepairFixture(t *testing.T, db *database.DB, n int) *repairFixture {
 	return f
 }
 
-func addMembership(t *testing.T, db *database.DB, userID, regionID string, isAdmin bool) {
+// addMembership inserts a verified membership row with the given provenance;
+// source "" leaves membership_source NULL (a row from before provenance was
+// recorded).
+func addMembership(t *testing.T, db *database.DB, userID, regionID string, isAdmin bool, source string) {
 	t.Helper()
+	src := sql.NullString{String: source, Valid: source != ""}
 	_, err := db.ExecContext(context.Background(), `
-		INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at)
-		VALUES (?, ?, ?, ?, 'verified', NOW())
-	`, uuid.New().String(), userID, regionID, isAdmin)
+		INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at, membership_source)
+		VALUES (?, ?, ?, ?, 'verified', NOW(), ?)
+	`, uuid.New().String(), userID, regionID, isAdmin, src)
 	if err != nil {
 		t.Fatalf("Failed to add membership: %v", err)
 	}
 }
 
-func addMembershipStatus(t *testing.T, db *database.DB, userID, regionID string, isAdmin bool, status string) {
+func membershipSource(t *testing.T, db *database.DB, userID, regionID string) sql.NullString {
 	t.Helper()
-	_, err := db.ExecContext(context.Background(), `
-		INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at)
-		VALUES (?, ?, ?, ?, ?, NOW())
-	`, uuid.New().String(), userID, regionID, isAdmin, status)
-	if err != nil {
-		t.Fatalf("Failed to add membership: %v", err)
+	var src sql.NullString
+	if err := db.QueryRowContext(context.Background(), "SELECT membership_source FROM user_regions WHERE user_id = ? AND region_id = ?", userID, regionID).Scan(&src); err != nil {
+		t.Fatalf("Failed to query membership source: %v", err)
 	}
+	return src
 }
 
 func isAdminMember(t *testing.T, db *database.DB, userID, regionID string) bool {
@@ -463,42 +465,82 @@ func TestIntegrationAuditRepairMisparentedCity(t *testing.T) {
 	ctx := context.Background()
 	f := seedRepairFixture(t, db, 0)
 
-	// u1: only member via the city, with ancestor rows -> stale rows removed.
+	const direct, ancestor = models.MembershipSourceDirect, models.MembershipSourceAncestor
+	repo := database.NewRegionRepository(db)
+
+	// u1: city member whose ancestor rows come from the real vouch-request path
+	//     -> stale ancestor rows removed.
 	// u2: also a member of another city in the old county -> old rows kept.
-	// u3: independent admin membership of the old county -> admin row kept.
-	u1 := testutil.CreateTestUser(t, db, models.TierPostcard)
-	u2 := testutil.CreateTestUser(t, db, models.TierPostcard)
-	u3 := testutil.CreateTestUser(t, db, models.TierPostcard)
-	// u4: admin city member whose admin ancestor rows (copied per migration 031) are stale.
-	// u5: city member with an independent pending county row that differs from the city row.
-	u4 := testutil.CreateTestUser(t, db, models.TierPostcard)
-	u5 := testutil.CreateTestUser(t, db, models.TierPostcard)
-	// u6: admin city member who created the old county -> creator-admin county row kept.
-	u6 := testutil.CreateTestUser(t, db, models.TierPostcard)
+	// u3: independent direct admin membership of the old county -> county row
+	//     kept, and its state ancestor kept with it.
+	// u4: admin city member with admin ancestor rows -> stale rows removed, new
+	//     ancestor rows carry the admin flag.
+	// u5: independent direct county membership whose flags exactly match the
+	//     city row (indistinguishable without provenance) -> kept.
+	// u6: admin city member who created the old county (creator-admin row added
+	//     by the region-creation path) -> kept.
+	// u7: old county/state rows with unknown provenance (pre-migration) -> kept
+	//     and reported for manual review.
+	// u8: independent direct state membership matching the city row -> state
+	//     kept, county ancestor removed.
+	users := make([]*models.User, 8)
+	for i := range users {
+		users[i] = testutil.CreateTestUser(t, db, models.TierPostcard)
+	}
+	u1, u2, u3, u4, u5, u6, u7, u8 := users[0], users[1], users[2], users[3], users[4], users[5], users[6], users[7]
 	t.Cleanup(func() {
 		_, _ = db.ExecContext(ctx, "UPDATE geographic_regions SET created_by = NULL WHERE id = ?", f.countyWrong.ID)
-		for _, u := range []*models.User{u1, u2, u3, u4, u5, u6} {
+		for _, u := range users {
 			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", u.ID)
 		}
 	})
-	addMembership(t, db, u4.ID, f.city.ID, true)
-	addMembership(t, db, u4.ID, f.countyWrong.ID, true)
-	addMembership(t, db, u4.ID, f.stateWrong.ID, true)
-	addMembership(t, db, u5.ID, f.city.ID, false)
-	addMembershipStatus(t, db, u5.ID, f.countyWrong.ID, false, "pending")
-	addMembershipStatus(t, db, u5.ID, f.stateWrong.ID, false, "pending")
-	addMembership(t, db, u6.ID, f.city.ID, true)
-	addMembership(t, db, u6.ID, f.countyWrong.ID, true)
-	addMembership(t, db, u6.ID, f.stateWrong.ID, true)
+
+	if _, err := repo.AddUserToRegionPending(ctx, u1.ID, f.city.ID); err != nil {
+		t.Fatalf("Failed to add pending city membership: %v", err)
+	}
+	if err := repo.AddUserToAncestorRegionsPending(ctx, u1.ID, f.city.ID); err != nil {
+		t.Fatalf("Failed to add pending ancestor memberships: %v", err)
+	}
+	if err := repo.UpgradeUserRegionAndAncestorsToVerified(ctx, u1.ID, f.city.ID, false); err != nil {
+		t.Fatalf("Failed to verify memberships: %v", err)
+	}
+	if src := membershipSource(t, db, u1.ID, f.countyWrong.ID); src.String != ancestor {
+		t.Fatalf("Ancestor path recorded county source %v, want %q", src, ancestor)
+	}
+
+	addMembership(t, db, u2.ID, f.city.ID, false, direct)
+	addMembership(t, db, u2.ID, f.countyWrong.ID, false, ancestor)
+	addMembership(t, db, u2.ID, f.stateWrong.ID, false, ancestor)
+	addMembership(t, db, u2.ID, f.otherCityWrong.ID, false, direct)
+
+	addMembership(t, db, u3.ID, f.city.ID, false, direct)
+	addMembership(t, db, u3.ID, f.countyWrong.ID, true, direct)
+	addMembership(t, db, u3.ID, f.stateWrong.ID, false, ancestor)
+
+	addMembership(t, db, u4.ID, f.city.ID, true, direct)
+	addMembership(t, db, u4.ID, f.countyWrong.ID, true, ancestor)
+	addMembership(t, db, u4.ID, f.stateWrong.ID, true, ancestor)
+
+	addMembership(t, db, u5.ID, f.city.ID, false, direct)
+	addMembership(t, db, u5.ID, f.countyWrong.ID, false, direct)
+	addMembership(t, db, u5.ID, f.stateWrong.ID, false, ancestor)
+
+	addMembership(t, db, u6.ID, f.city.ID, true, direct)
+	addMembership(t, db, u6.ID, f.stateWrong.ID, true, ancestor)
+	if err := repo.AddUserToRegion(ctx, u6.ID, f.countyWrong.ID, true); err != nil {
+		t.Fatalf("Failed to add creator-admin membership: %v", err)
+	}
 	if _, err := db.ExecContext(ctx, "UPDATE geographic_regions SET created_by = ? WHERE id = ?", u6.ID, f.countyWrong.ID); err != nil {
 		t.Fatalf("Failed to set county creator: %v", err)
 	}
-	for _, u := range []*models.User{u1, u2, u3} {
-		addMembership(t, db, u.ID, f.city.ID, false)
-		addMembership(t, db, u.ID, f.countyWrong.ID, u == u3)
-		addMembership(t, db, u.ID, f.stateWrong.ID, false)
-	}
-	addMembership(t, db, u2.ID, f.otherCityWrong.ID, false)
+
+	addMembership(t, db, u7.ID, f.city.ID, false, direct)
+	addMembership(t, db, u7.ID, f.countyWrong.ID, false, "")
+	addMembership(t, db, u7.ID, f.stateWrong.ID, false, "")
+
+	addMembership(t, db, u8.ID, f.city.ID, false, direct)
+	addMembership(t, db, u8.ID, f.countyWrong.ID, false, ancestor)
+	addMembership(t, db, u8.ID, f.stateWrong.ID, false, direct)
 
 	parentOf := func() string {
 		var id string
@@ -588,31 +630,52 @@ func TestIntegrationAuditRepairMisparentedCity(t *testing.T) {
 		if !hasMembership(t, db, u2.ID, f.countyWrong.ID) || !hasMembership(t, db, u2.ID, f.stateWrong.ID) {
 			t.Error("u2 rows were removed despite another city in the old county")
 		}
-		if !hasMembership(t, db, u3.ID, f.countyWrong.ID) {
-			t.Error("u3 independent admin county membership was removed")
-		}
-		if !hasMembership(t, db, u3.ID, f.stateWrong.ID) {
-			t.Error("u3 state row was removed while its kept county row still needs it as ancestor")
+		if !hasMembership(t, db, u3.ID, f.countyWrong.ID) || !hasMembership(t, db, u3.ID, f.stateWrong.ID) {
+			t.Error("u3 direct county row (or the state ancestor it needs) was removed")
 		}
 		if hasMembership(t, db, u4.ID, f.countyWrong.ID) || hasMembership(t, db, u4.ID, f.stateWrong.ID) {
 			t.Error("u4 stale admin ancestor rows were not removed")
 		}
-		if !hasMembership(t, db, u5.ID, f.countyWrong.ID) {
-			t.Error("u5 independent differing county row was removed")
-		}
-		if !hasMembership(t, db, u5.ID, f.stateWrong.ID) {
-			t.Error("u5 state row was removed while its kept county row still needs it as ancestor")
+		if !hasMembership(t, db, u5.ID, f.countyWrong.ID) || !hasMembership(t, db, u5.ID, f.stateWrong.ID) {
+			t.Error("u5 direct county row matching the city flags (or its state ancestor) was removed")
 		}
 		if !hasMembership(t, db, u6.ID, f.countyWrong.ID) || !hasMembership(t, db, u6.ID, f.stateWrong.ID) {
-			t.Error("u6 creator-admin county membership (or its state ancestor) was removed")
+			t.Error("u6 creator-admin county row (or its state ancestor) was removed")
 		}
+		if !hasMembership(t, db, u7.ID, f.countyWrong.ID) || !hasMembership(t, db, u7.ID, f.stateWrong.ID) {
+			t.Error("u7 rows of unknown provenance were removed")
+		}
+		if hasMembership(t, db, u8.ID, f.countyWrong.ID) {
+			t.Error("u8 stale county ancestor row was not removed")
+		}
+		if !hasMembership(t, db, u8.ID, f.stateWrong.ID) {
+			t.Error("u8 direct state row matching the city flags was removed")
+		}
+
+		wantReview := map[string]bool{
+			fmt.Sprintf("user %s in region %s (city %s)", u7.ID, f.countyWrong.ID, f.city.ID): true,
+			fmt.Sprintf("user %s in region %s (city %s)", u7.ID, f.stateWrong.ID, f.city.ID):  true,
+		}
+		if len(result.ReviewMemberships) != len(wantReview) {
+			t.Errorf("Expected %d memberships for review, got %v", len(wantReview), result.ReviewMemberships)
+		}
+		for _, m := range result.ReviewMemberships {
+			if !wantReview[m] {
+				t.Errorf("Unexpected membership for review: %s", m)
+			}
+		}
+
+		// New ancestors: admin flag propagated, provenance recorded.
 		if !isAdminMember(t, db, u4.ID, countyID) || !isAdminMember(t, db, u4.ID, f.stateRight.ID) {
 			t.Error("u4 new ancestor rows did not propagate admin flag")
 		}
-		// New ancestors and city membership.
-		for _, u := range []*models.User{u1, u2, u3} {
+		for _, u := range users {
 			if !hasMembership(t, db, u.ID, f.city.ID) || !hasMembership(t, db, u.ID, countyID) || !hasMembership(t, db, u.ID, f.stateRight.ID) {
 				t.Errorf("user %s missing city/new county/new state membership", u.ID)
+				continue
+			}
+			if src := membershipSource(t, db, u.ID, countyID); src.String != ancestor {
+				t.Errorf("user %s new county row source = %v, want %q", u.ID, src, ancestor)
 			}
 		}
 

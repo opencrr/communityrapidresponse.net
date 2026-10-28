@@ -110,6 +110,13 @@ func printRepairResults(result *audit.RepairResult) {
 		}
 	}
 
+	if len(result.ReviewMemberships) > 0 {
+		fmt.Printf("⚠️  Kept %d old county/state memberships of unknown provenance (require manual review):\n", len(result.ReviewMemberships))
+		for _, m := range result.ReviewMemberships {
+			fmt.Printf("  - %s\n", m)
+		}
+	}
+
 	if len(result.Repaired) == 0 && len(result.Skipped) == 0 && len(result.Errors) == 0 {
 		fmt.Println("ℹ️  No repairs needed")
 	}
