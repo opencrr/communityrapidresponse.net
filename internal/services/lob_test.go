@@ -35,7 +35,7 @@ func TestLobService_ValidateAddress_MockMode(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "",
 		BaseURL: "https://api.lob.com/v1",
-	})
+	}, true)
 
 	ctx := context.Background()
 
@@ -144,7 +144,7 @@ func TestLobService_ValidateAddress_WithAPI(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "test_api_key",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -198,7 +198,7 @@ func TestLobService_ValidateAddress_POBox(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "test_api_key",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "PO Box 123",
@@ -242,7 +242,7 @@ func TestLobService_ValidateAddress_CMRA(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "test_api_key",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St #PMB456",
@@ -287,7 +287,7 @@ func TestLobService_ValidateAddress_Commercial(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "test_api_key",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "456 Corporate Blvd",
@@ -335,7 +335,7 @@ func TestLobService_ValidateAddress_Residential(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "test_api_key",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -379,7 +379,7 @@ func TestLobService_ValidateAddress_Undeliverable(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "test_api_key",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "99999 Nonexistent St",
@@ -411,7 +411,7 @@ func TestLobService_SendPostcard_MockMode(t *testing.T) {
 		ReturnState:   "CA",
 		ReturnZip:     "94102",
 		ReturnCountry: "US",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -496,7 +496,7 @@ func TestLobService_SendPostcard_WithAPI(t *testing.T) {
 		ReturnState:   "CA",
 		ReturnZip:     "94102",
 		ReturnCountry: "US",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -529,7 +529,7 @@ func TestLobService_SendPostcard_MissingReturnAddress(t *testing.T) {
 		APIKey:  "live_api_key", // Use live key prefix to avoid mock mode
 		BaseURL: server.URL,
 		// No return address configured
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -554,7 +554,7 @@ func TestLobService_APIError(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "test_api_key",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1: "123 Main St",
@@ -608,7 +608,7 @@ func TestLobService_DeliverabilityVariants(t *testing.T) {
 			service := NewLobService(&config.LobConfig{
 				APIKey:  "test_api_key",
 				BaseURL: server.URL,
-			})
+			}, true)
 
 			result, err := service.ValidateAddress(context.Background(), &models.Address{
 				Line1:      "123 Test St",
@@ -644,7 +644,7 @@ func TestLobService_SendPostcard_APIError(t *testing.T) {
 		ReturnState:   "CA",
 		ReturnZip:     "94102",
 		ReturnCountry: "US",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -679,7 +679,7 @@ func TestLobService_SendPostcard_InvalidAPIKeyFallback(t *testing.T) {
 		ReturnState:   "CA",
 		ReturnZip:     "94102",
 		ReturnCountry: "US",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -714,7 +714,7 @@ func TestLobService_SendPostcard_MalformedJSON(t *testing.T) {
 		ReturnState:   "CA",
 		ReturnZip:     "94102",
 		ReturnCountry: "US",
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1:      "123 Main St",
@@ -743,7 +743,7 @@ func TestLobService_ValidateAddress_MalformedJSON(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "live_api_key",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	address := &models.Address{
 		Line1: "123 Main St",
@@ -779,7 +779,7 @@ func TestLobFixture_ResidentialAddress(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "test_api_key",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	result, err := service.ValidateAddress(context.Background(), &models.Address{
 		Line1:      "100 Main Street",
@@ -836,7 +836,7 @@ func TestLobFixture_CommercialAddress(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "test_api_key",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	result, err := service.ValidateAddress(context.Background(), &models.Address{
 		Line1:      "1600 Pennsylvania Avenue NW",
@@ -893,7 +893,7 @@ func TestLobFixture_CMRAAddress(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "test_api_key",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	result, err := service.ValidateAddress(context.Background(), &models.Address{
 		Line1:      "5201 Great America Pkwy",
@@ -947,7 +947,7 @@ func TestLobFixture_POBoxAddress(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "test_api_key",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	result, err := service.ValidateAddress(context.Background(), &models.Address{
 		Line1:      "PO Box 2500",
@@ -1038,7 +1038,7 @@ func TestLobFixture_AddressTypeVariants(t *testing.T) {
 			service := NewLobService(&config.LobConfig{
 				APIKey:  "test_api_key",
 				BaseURL: server.URL,
-			})
+			}, true)
 
 			result, err := service.ValidateAddress(context.Background(), &models.Address{
 				Line1: "Test Address",
@@ -1077,7 +1077,7 @@ func TestLobService_ValidateAddress_ErrorBodyNotLeaked(t *testing.T) {
 	service := NewLobService(&config.LobConfig{
 		APIKey:  "test_secret_key_12345",
 		BaseURL: server.URL,
-	})
+	}, true)
 
 	_, err := service.ValidateAddress(context.Background(), &models.Address{
 		Line1: "123 Main Street",
@@ -1105,5 +1105,119 @@ func TestLobService_ValidateAddress_ErrorBodyNotLeaked(t *testing.T) {
 	// Verify error still contains useful debug info (status code)
 	if !strings.Contains(errStr, "401") && !strings.Contains(errStr, "api error") {
 		t.Errorf("Error message missing status code info: %s", errStr)
+	}
+}
+
+func TestLobService_ValidateAddress_NoMockMode(t *testing.T) {
+	// With allowMock=false and no API key, service should return error
+	service := NewLobService(&config.LobConfig{
+		APIKey:  "",
+		BaseURL: "https://api.lob.com/v1",
+	}, false)
+
+	ctx := context.Background()
+	address := &models.Address{
+		Line1:      "123 Main St",
+		City:       "San Francisco",
+		State:      "CA",
+		PostalCode: "94102",
+	}
+
+	result, err := service.ValidateAddress(ctx, address)
+	if err == nil {
+		t.Fatalf("Expected error when allowMock=false and no API key, got result: %v", result)
+	}
+	if !strings.Contains(err.Error(), "API key not configured") {
+		t.Errorf("Expected 'API key not configured' in error, got: %v", err)
+	}
+}
+
+func TestLobService_ValidateAddress_TestKeyNoMockMode(t *testing.T) {
+	// With allowMock=false and test key hitting real API, service should return error
+	service := NewLobService(&config.LobConfig{
+		APIKey:  "test_1234567890",
+		BaseURL: "https://api.lob.com/v1",
+	}, false)
+
+	ctx := context.Background()
+	address := &models.Address{
+		Line1:      "123 Main St",
+		City:       "San Francisco",
+		State:      "CA",
+		PostalCode: "94102",
+	}
+
+	result, err := service.ValidateAddress(ctx, address)
+	if err == nil {
+		t.Fatalf("Expected error when allowMock=false and test key, got result: %v", result)
+	}
+	if !strings.Contains(err.Error(), "API key is invalid") {
+		t.Errorf("Expected 'API key is invalid' in error, got: %v", err)
+	}
+}
+
+func TestLobService_SendPostcard_NoMockMode(t *testing.T) {
+	// With allowMock=false and no API key, service should return error
+	service := NewLobService(&config.LobConfig{
+		APIKey:  "",
+		BaseURL: "https://api.lob.com/v1",
+	}, false)
+
+	ctx := context.Background()
+	address := &models.Address{
+		Line1:      "123 Main St",
+		City:       "San Francisco",
+		State:      "CA",
+		PostalCode: "94102",
+	}
+
+	result, err := service.SendPostcard(ctx, address, "ABC123", "ref-123")
+	if err == nil {
+		t.Fatalf("Expected error when allowMock=false and no API key, got result: %s", result)
+	}
+	if !strings.Contains(err.Error(), "API key not configured") {
+		t.Errorf("Expected 'API key not configured' in error, got: %v", err)
+	}
+}
+
+func TestLobService_SendPostcard_InvalidKeyNoMockMode(t *testing.T) {
+	// Create a mock server that returns unauthorized error
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"error": map[string]interface{}{
+				"message": "unauthorized",
+			},
+		})
+	}))
+	defer server.Close()
+
+	// With allowMock=false, unauthorized should return error, not mock
+	service := NewLobService(&config.LobConfig{
+		APIKey:        "invalid_key",
+		BaseURL:       server.URL,
+		ReturnName:    "Test Org",
+		ReturnLine1:   "123 Test St",
+		ReturnCity:    "Test City",
+		ReturnState:   "TS",
+		ReturnZip:     "12345",
+		ReturnCountry: "US",
+	}, false)
+
+	ctx := context.Background()
+	address := &models.Address{
+		Line1:      "123 Main St",
+		City:       "San Francisco",
+		State:      "CA",
+		PostalCode: "94102",
+	}
+
+	result, err := service.SendPostcard(ctx, address, "ABC123", "ref-123")
+	if err == nil {
+		t.Fatalf("Expected error when allowMock=false and API key is invalid, got result: %s", result)
+	}
+	if !strings.Contains(err.Error(), "invalid or unauthorized API key") {
+		t.Errorf("Expected 'invalid or unauthorized API key' in error, got: %v", err)
 	}
 }

@@ -15,7 +15,7 @@ func TestNewMailService_Postgrid(t *testing.T) {
 		},
 	}
 
-	service, err := NewMailService(cfg)
+	service, err := NewMailService(cfg, true)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -34,7 +34,7 @@ func TestNewMailService_Lob(t *testing.T) {
 		},
 	}
 
-	service, err := NewMailService(cfg)
+	service, err := NewMailService(cfg, true)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -53,7 +53,7 @@ func TestNewMailService_DefaultsToLob(t *testing.T) {
 		},
 	}
 
-	service, err := NewMailService(cfg)
+	service, err := NewMailService(cfg, true)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestNewMailService_InvalidProvider(t *testing.T) {
 		MailProvider: "invalid_provider",
 	}
 
-	_, err := NewMailService(cfg)
+	_, err := NewMailService(cfg, true)
 	if err == nil {
 		t.Error("Expected error for invalid mail provider")
 	}
