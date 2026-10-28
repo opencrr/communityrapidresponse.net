@@ -979,10 +979,12 @@ audit-regions env="dev":
     # Set DB credentials based on environment
     case "{{env}}" in
         test)
+            just db-start
+            just _wait-for-test-db
             export DB_HOST="localhost"
             export DB_PORT="3307"
-            export DB_USER="test"
-            export DB_PASSWORD="testpassword"
+            export DB_USER="root"
+            export DB_PASSWORD="testroot"
             export DB_NAME="communityrapidresponse_test"
             ;;
         staging)
