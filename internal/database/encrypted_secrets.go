@@ -330,27 +330,29 @@ func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Con
 	}
 
 	var conditions []string
+	args := []interface{}{userID, userID, groupID}
 	for _, tier := range tiers {
 		pred, predErr := GroupTierMembershipPredicate(tier)
 		if predErr != nil {
 			return fmt.Errorf("get predicate for tier %s: %w", tier, predErr)
 		}
-		conditions = append(conditions, fmt.Sprintf("(sg.access_tier = '%s' AND %s)", tier, pred))
+		conditions = append(conditions, "(sg.access_tier = ? AND "+pred+")")
+		args = append(args, string(tier))
 	}
 
 	whereClause := strings.Join(conditions, " OR ")
 
-	query := fmt.Sprintf(`
+	// Predicates are constant SQL fragments; tier values are bound as arguments.
+	query := `
 		INSERT IGNORE INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at)
 		SELECT es.id, ?, '', TRUE, NOW()
 		FROM encrypted_secrets es
 		INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
 		INNER JOIN group_members gm ON gm.group_id = sg.owner_group_id AND gm.user_id = ?
-		LEFT JOIN users u ON u.id = gm.user_id
-		WHERE sg.owner_group_id = ? AND (%s)
-	`, whereClause)
+		WHERE sg.owner_group_id = ? AND (` + whereClause + `)
+	`
 
-	_, execErr := tx.ExecContext(ctx, query, userID, userID, groupID)
+	_, execErr := tx.ExecContext(ctx, query, args...)
 	if execErr != nil {
 		return fmt.Errorf("insert membership placeholders: %w", execErr)
 	}

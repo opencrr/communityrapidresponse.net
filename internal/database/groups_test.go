@@ -2,7 +2,6 @@ package database
 
 import (
 	"context"
-	"database/sql"
 	"strconv"
 	"strings"
 	"testing"
@@ -4115,6 +4114,26 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		t.Fatalf("Create trusted secret failed: %v", err)
 	}
 
+	sgAdmin := &models.SignalGroup{
+		OwnerGroupID: &groupID,
+		GroupName:    "Admin Tier SG",
+		CreatedBy:    &user1,
+		AccessTier:   models.AccessTierAdminOnly,
+	}
+	if err := sgRepo.CreateForOwnerGroup(ctx, sgAdmin); err != nil {
+		t.Fatalf("Create admin-tier signal group failed: %v", err)
+	}
+	secretAdmin := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    &sgAdmin.ID,
+		EncryptedPayload: "admin_payload",
+		EncryptionIV:     "admin_iv_123456",
+		UpdatedBy:        user1,
+	}
+	if err := secretRepo.Create(ctx, secretAdmin, []models.WrappedKeyEntry{{UserID: user1, WrappedDEK: "dek_u1_admin"}}); err != nil {
+		t.Fatalf("Create admin secret failed: %v", err)
+	}
+
 	t.Run("join via AddMember creates member-tier placeholder", func(t *testing.T) {
 		if err := grpRepo.AddMember(ctx, groupID, user2, false, false); err != nil {
 			t.Fatalf("AddMember failed: %v", err)
@@ -4254,16 +4273,22 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		}
 
 		// Now user2 should be promoted to trusted and have a placeholder for the trusted-tier secret
+		var one int
 		err = db.QueryRowContext(ctx,
 			"SELECT 1 FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ? AND wrapped_dek = '' AND rekey_needed = TRUE",
-			secretTrusted.ID, user2).Scan()
-		switch err {
-		case nil:
-			t.Logf("✓ user2 has trusted-tier placeholder after promotion")
-		case sql.ErrNoRows:
-			t.Errorf("user2 does NOT have trusted-tier placeholder after promotion")
-		default:
-			t.Fatalf("Failed to check placeholder: %v", err)
+			secretTrusted.ID, user2).Scan(&one)
+		if err != nil {
+			t.Errorf("user2 missing trusted-tier placeholder after promotion: %v", err)
+		}
+
+		var adminCount int
+		if err := db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+			secretAdmin.ID, user2).Scan(&adminCount); err != nil {
+			t.Fatalf("Failed to count admin-tier rows: %v", err)
+		}
+		if adminCount != 0 {
+			t.Errorf("expected no admin_only placeholder for promoted non-admin user, found %d", adminCount)
 		}
 	})
 
