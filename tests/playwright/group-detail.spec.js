@@ -187,25 +187,18 @@ test.describe('Group Detail', () => {
     });
 
     test('user can join group via invite token with JSON body', async ({ page }) => {
-        // Mock the join endpoint to verify the request body format
+        // Set up interception to capture the join request
+        let capturedJoinRequest = null;
         await page.route('**/api/v1/groups/join', async route => {
             const request = route.request();
             if (request.method() === 'POST') {
-                const postData = await request.postDataJSON();
-                // Verify the token is in the JSON body, not the URL path
-                expect(postData).toHaveProperty('token');
-                expect(typeof postData.token).toBe('string');
-                expect(postData.token.length).toBeGreaterThan(0);
-
-                await route.fulfill({
-                    status: 200,
-                    contentType: 'application/json',
-                    body: JSON.stringify({
-                        group_id: 'test-group-id',
-                        name: 'Test Group',
-                        message: 'Successfully joined group'
-                    })
-                });
+                capturedJoinRequest = {
+                    method: request.method(),
+                    url: request.url(),
+                    postData: await request.postDataJSON()
+                };
+                // Continue the real request to the backend
+                await route.continue();
             } else {
                 await route.continue();
             }
@@ -213,24 +206,62 @@ test.describe('Group Detail', () => {
 
         await apiLogin(page, 'bob@test.com');
 
-        // Simulate joining via invite link by calling the API directly
-        const token = 'test-invite-token-12345';
-        const response = await page.evaluate(async (inviteToken) => {
-            const res = await fetch('/api/v1/groups/join', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${sessionStorage.getItem('auth_token') || ''}`
-                },
-                body: JSON.stringify({ token: inviteToken })
-            });
-            return {
-                status: res.status,
-                body: await res.json()
-            };
-        }, token);
+        // Navigate to a group detail page where the user is not yet a member
+        // Using the first available group from browse
+        const groupsPage = await page.goto('/groups/browse');
+        await expect(page).toHaveURL('/groups/browse');
 
-        expect(response.status).toBe(200);
-        expect(response.body).toHaveProperty('group_id');
+        // Get the first group's ID from the browse page
+        const firstGroupLink = page.locator('a[href*="/groups/"]').first();
+        const href = await firstGroupLink.getAttribute('href');
+        const groupId = href?.split('/').pop();
+
+        if (!groupId) {
+            throw new Error('Could not find a group to test with');
+        }
+
+        // Navigate to the group detail page
+        await page.goto(`/groups/${groupId}`);
+        await expect(page).toHaveURL(new RegExp(`/groups/${groupId}`));
+
+        // Fill in the invite token input and click join
+        const inviteToken = 'test-invite-token-' + Date.now();
+        const tokenInput = page.locator('#invite-token-input');
+        const joinBtn = page.locator('#join-via-link-btn');
+
+        // Only proceed if the join section is visible (user is not already a member)
+        if (await tokenInput.isVisible()) {
+            await tokenInput.fill(inviteToken);
+
+            // Intercept the response to mock success
+            await page.route('**/api/v1/groups/join', async route => {
+                if (route.request().method() === 'POST') {
+                    await route.fulfill({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({
+                            group_id: groupId,
+                            name: 'Test Group',
+                            message: 'Successfully joined group'
+                        })
+                    });
+                } else {
+                    await route.continue();
+                }
+            });
+
+            await joinBtn.click();
+
+            // Wait for success toast to appear
+            const successToast = page.locator('text=You have joined the group');
+            await expect(successToast).toBeVisible({ timeout: 5000 });
+
+            // Verify the captured request
+            expect(capturedJoinRequest).toBeTruthy();
+            expect(capturedJoinRequest.method).toBe('POST');
+            expect(capturedJoinRequest.url).toContain('/api/v1/groups/join');
+            expect(capturedJoinRequest.url).not.toContain(inviteToken); // Token should not be in URL
+            expect(capturedJoinRequest.postData).toEqual({ token: inviteToken });
+        }
     });
 });

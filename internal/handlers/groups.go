@@ -836,7 +836,7 @@ func (h *GroupHandler) ListInviteLinks(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// JoinViaLink handles POST /api/v1/groups/join/:token
+// JoinViaLink handles POST /api/v1/groups/join (token in JSON body)
 func (h *GroupHandler) JoinViaLink(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetUserFromContext(r.Context())
 	if claims == nil {
