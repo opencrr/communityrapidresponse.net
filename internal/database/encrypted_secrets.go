@@ -331,10 +331,10 @@ func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Con
 		INNER JOIN users u ON u.id = gm.user_id
 		WHERE sg.owner_group_id = ?
 		  AND (
-		    (es.access_tier = 'member' AND gm.user_id IS NOT NULL)
-		    OR (es.access_tier = 'resident' AND u.postcard_verified = TRUE)
-		    OR (es.access_tier = 'trusted' AND (gm.trust_level = 'trusted' OR gm.is_admin = TRUE))
-		    OR (es.access_tier = 'admin_only' AND gm.is_admin = TRUE)
+		    (sg.access_tier = 'member' AND gm.user_id IS NOT NULL)
+		    OR (sg.access_tier = 'resident' AND u.postcard_verified = TRUE)
+		    OR (sg.access_tier = 'trusted' AND (gm.trust_level = 'trusted' OR gm.is_admin = TRUE))
+		    OR (sg.access_tier = 'admin_only' AND gm.is_admin = TRUE)
 		  )
 	`
 

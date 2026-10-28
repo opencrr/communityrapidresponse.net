@@ -4291,7 +4291,7 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		}
 
 		// Join via the invite link
-		joinedLink, err := grpRepo.JoinViaInviteLink(ctx, user4, link.Token)
+		joinedLink, err := grpRepo.JoinViaInviteLink(ctx, link.Token, user4)
 		if err != nil {
 			t.Fatalf("JoinViaInviteLink failed: %v", err)
 		}
