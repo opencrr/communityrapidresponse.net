@@ -142,6 +142,10 @@ func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 
 	// Check if user already has encryption keys (for first-upload detection)
 	_, existingErr := h.encryptionKeyRepo.GetByUserID(r.Context(), claims.UserID)
+	if existingErr != nil && !errors.Is(existingErr, database.ErrEncryptionKeyNotFound) {
+		writeServerError(w, r, existingErr, "Failed to check existing encryption keys", "encryption", "upload_keys")
+		return
+	}
 	isFirstUpload := errors.Is(existingErr, database.ErrEncryptionKeyNotFound)
 
 	// Get user groups outside transaction (only needed on first upload)

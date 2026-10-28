@@ -7,16 +7,16 @@
  * Requires the dev stack (`just seed-fixtures`, app on :3000).
  *
  * The test arranges and cleans up its own state:
- *   1. alice (existing member, pre-key-upload via fixtures) logs in through the UI.
+ *   1. alice (existing member with keys) logs in through the UI.
  *   2. alice creates a restricted ("member" tier) chat with a specific invite link.
- *   3. bob (no keys yet; not initially a member of the group) logs in.
- *   4. bob joins the group (system creates placeholder encrypted_secret_keys rows for bob
- *      in the chat since the chat has restricted access).
- *   5. bob navigates to the chat and asserts the pending message ("access is being set up...")
+ *   3. grace (verified user; not initially a member) logs in and uploads encryption keys.
+ *   4. grace joins the group (system creates placeholder encrypted_secret_keys rows for grace
+ *      in the chat since the chat has restricted access, even though grace has keys).
+ *   5. grace navigates to the chat and asserts the pending message ("access is being set up...")
  *      is visible (409 key_pending error).
  *   6. alice logs in on a fresh page and the client rekey loop runs, submitting wrapped DEKs
- *      for bob via POST /api/v1/encryption/rekey; the placeholder is filled.
- *   7. bob reloads the chat page and asserts the exact INVITE_LINK is now visible (200 secret).
+ *      for grace via POST /api/v1/encryption/rekey; the placeholder is filled.
+ *   7. grace reloads the chat page and asserts the exact INVITE_LINK is now visible (200 secret).
  *   8. alice deletes the created chat via API in afterAll.
  */
 import { test, expect } from '@playwright/test';
@@ -34,21 +34,21 @@ async function createContextPage(browser) {
     return { context, page };
 }
 
-test.describe.serial('Key pending flow: member joins without keys, sees pending message, rekey resolves it', () => {
+test.describe.serial('Key pending flow: member joins without placeholder resolution, sees pending message, rekey resolves it', () => {
     let aliceCtx;
     let alicePage;
-    let bobCtx;
-    let bobPage;
+    let graceCtx;
+    let gracePage;
     let chatID = '';
 
     test.beforeAll(async ({ browser }) => {
-        // alice: login with keys already set up (from fixtures); will create the chat
+        // alice: login with keys already set up; will create the chat
         ({ context: aliceCtx, page: alicePage } = await createContextPage(browser));
         await login(alicePage, 'alice@test.com', PASSWORD);
 
-        // bob: login without keys; will not initially be a member of the group
-        ({ context: bobCtx, page: bobPage } = await createContextPage(browser));
-        await login(bobPage, 'bob@test.com', PASSWORD);
+        // grace: verified user (not initially a member of group-seattle-ma); will join and upload keys
+        ({ context: graceCtx, page: gracePage } = await createContextPage(browser));
+        await login(gracePage, 'grace@test.com', PASSWORD);
     });
 
     test('alice creates a restricted chat', async () => {
@@ -69,50 +69,55 @@ test.describe.serial('Key pending flow: member joins without keys, sees pending 
         chatID = respBody.id;
     });
 
-    test('bob joins the group and uploads keys (creates placeholder for bob in the chat)', async () => {
-        await bobPage.goto(GROUP_URL);
-        const joinBtn = bobPage.getByRole('button', { name: /^join|join this group/i });
-        expect(joinBtn).toBeDefined();
-        const joinResponse = bobPage.waitForResponse(
+    test('grace uploads keys (first upload triggers placeholder backfill)', async () => {
+        // Grace uploads her encryption keys, triggering the backfill to create placeholders for all existing groups
+        const uploadKeyPromise = gracePage.waitForResponse(
+            (r) => r.url().includes('/api/v1/encryption/keys') && r.request().method() === 'POST'
+        );
+
+        // Simulate key generation and upload via the API
+        const mockPublicKey = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArGgpRUMIkk7Ag+iGsxIHLWouDiFH2fq3DefntAWM+VC9BwjhJ+MOBWYUUHQep1k/hBVv+b35D3V6RsjQqsO8vCJzXF8v5xd+E60UCCwNZU5/IVCf1VKoZhvcICelaqK0qg84UEVKHQNk0eHuDdcMzH2L+BnETKZak8pa+VmzbBdq+sF5QzvCOfksBrXTxi6zwhT6QR+g+w5oFL4rECBxPZRYSGi6EnEdJ7PNMJNpx+c1WtX4/FD/vqi+tVi4r2OwdGXtv25GCFEj+Nz0oTSIGjeaRWm1uDxLaFBQkTp97Uimg4BtWQIZY/EOEIBuZO5J24X3MaT+7yCsT0oOYEn3pQIDAQAB';
+        const mockWrappedKey = 'dGVzdC13cmFwcGVkLWtleQ==';
+        const mockSalt = 'dGVzdC1zYWx0';
+        const mockIV = 'dGVzdC1pdg==';
+
+        await gracePage.request.post('/api/v1/encryption/keys', {
+            data: {
+                publicKey: mockPublicKey,
+                wrappedPrivateKey: mockWrappedKey,
+                keySalt: mockSalt,
+                keyIV: mockIV,
+            },
+        });
+
+        const uploadResp = await uploadKeyPromise;
+        expect(uploadResp.ok()).toBeTruthy();
+    });
+
+    test('grace joins the group (placeholder already created by backfill)', async () => {
+        await gracePage.goto(GROUP_URL);
+        const joinBtn = gracePage.getByRole('button', { name: /^join|join this group/i });
+        expect(joinBtn).toBeVisible();
+
+        const joinResponse = gracePage.waitForResponse(
             (r) => r.url().includes('/groups/') && r.request().method() === 'POST'
         );
         await joinBtn.click();
         expect((await joinResponse).ok()).toBeTruthy();
-
-        // Bob uploads his encryption keys; this triggers the backfill to create placeholders for all his groups
-        const uploadKeyResp = bobPage.waitForResponse(
-            (r) => r.url().includes('/api/v1/encryption/keys') && r.request().method() === 'POST'
-        );
-        const encryptionPage = await bobCtx.newPage();
-        await encryptionPage.goto('/');
-        await encryptionPage.evaluate(() => {
-            // Simulate key generation and upload
-            if (!localStorage.getItem('encryption_keys')) {
-                const keys = {
-                    publicKey: btoa('mock-public-key'),
-                    wrappedPrivateKey: btoa('mock-wrapped-private-key'),
-                    keySalt: btoa('mock-salt'),
-                    keyIV: btoa('mock-iv'),
-                };
-                localStorage.setItem('encryption_keys', JSON.stringify(keys));
-            }
-        });
-        await encryptionPage.goto('/api/v1/encryption/keys', { waitUntil: 'networkidle' });
-        await encryptionPage.close();
     });
 
-    test('bob navigates to chat and sees pending message (409 key_pending)', async () => {
-        await bobPage.goto(GROUP_URL);
-        const chatLink = bobPage.getByText(new RegExp(CHAT_NAME, 'i'));
-        expect(chatLink).toBeDefined();
+    test('grace navigates to chat and sees pending message (409 key_pending)', async () => {
+        await gracePage.goto(GROUP_URL);
+        const chatLink = gracePage.getByText(new RegExp(CHAT_NAME, 'i'));
+        await expect(chatLink).toBeVisible({ timeout: 5000 });
         await chatLink.click();
 
-        // Unconditionally assert the pending message is visible
-        const pendingMessage = bobPage.getByText(/access is being set up|check back soon/i);
+        // Unconditionally assert the pending message is visible (409 key_pending)
+        const pendingMessage = gracePage.getByText(/access is being set up|check back soon/i);
         await expect(pendingMessage).toBeVisible({ timeout: 5000 });
     });
 
-    test('alice logs in on fresh page; client rekey loop submits wrapped DEK for bob', async () => {
+    test('alice logs in on fresh page; client rekey loop submits wrapped DEKs for grace', async () => {
         // Alice logs in on a new page; the client rekey loop should automatically
         // fetch pending rekeys and submit wrapped DEKs
         const aliceRekeyCtx = await aliceCtx.browser().newContext();
@@ -120,33 +125,28 @@ test.describe.serial('Key pending flow: member joins without keys, sees pending 
         await login(aliceRekeyPage, 'alice@test.com', PASSWORD);
         await aliceRekeyPage.goto(GROUP_URL);
 
-        // Wait for the rekey POST request from the client loop
+        // Wait for the rekey POST request from the client loop (must occur, unconditionally)
         const rekeyPromise = aliceRekeyPage.waitForResponse(
             (r) => r.url().includes('/api/v1/encryption/rekey') && r.request().method() === 'POST',
-            { timeout: 10000 }
+            { timeout: 15000 }
         );
 
-        // Give the client loop time to run
-        await aliceRekeyPage.waitForTimeout(2000);
-
-        const rekeyResp = await rekeyPromise.catch(() => null);
-        if (rekeyResp) {
-            expect(rekeyResp.ok()).toBeTruthy();
-        }
+        const rekeyResp = await rekeyPromise;
+        expect(rekeyResp.ok()).toBeTruthy();
 
         await aliceRekeyPage.close();
         await aliceRekeyCtx.close();
     });
 
-    test('bob reloads and sees the exact invite link (no 409)', async () => {
-        await bobPage.reload();
+    test('grace reloads and sees the exact invite link (no 409)', async () => {
+        await gracePage.reload();
 
-        // The pending message should not be visible
-        const pendingMessage = bobPage.getByText(/access is being set up|check back soon/i);
+        // The pending message should not be visible anymore
+        const pendingMessage = gracePage.getByText(/access is being set up|check back soon/i);
         await expect(pendingMessage).not.toBeVisible({ timeout: 5000 });
 
         // Unconditionally assert the invite link is now visible
-        const inviteLink = bobPage.locator('.group-invite__link, [data-test="invite-link"], .signal-group__link');
+        const inviteLink = gracePage.locator('.group-invite__link, [data-test="invite-link"], .signal-group__link');
         await expect(inviteLink).toBeVisible({ timeout: 5000 });
 
         // Assert the exact INVITE_LINK
@@ -162,6 +162,6 @@ test.describe.serial('Key pending flow: member joins without keys, sees pending 
 
         // Clean up all contexts
         await aliceCtx?.close();
-        await bobCtx?.close();
+        await graceCtx?.close();
     });
 });

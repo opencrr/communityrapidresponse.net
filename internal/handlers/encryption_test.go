@@ -238,6 +238,13 @@ func TestEncryptionHandler_UploadKeys_Success(t *testing.T) {
 		WithArgs("user-123").
 		WillReturnError(sql.ErrNoRows)
 
+	// Mock GetUserGroups to return empty list (user has no groups)
+	suite.keyMock.ExpectQuery("SELECT .* FROM `groups` g").
+		WithArgs("user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "description", "status", "visibility", "founding_threshold", "created_by", "created_at", "updated_at", "graduated_at"}))
+
+	// Transaction expectations
+	suite.keyMock.ExpectBegin()
 	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
 		WithArgs(
 			"user-123",
@@ -249,11 +256,7 @@ func TestEncryptionHandler_UploadKeys_Success(t *testing.T) {
 			sqlmock.AnyArg(), // rotated_at
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
-
-	// Mock GetUserGroups to return empty list (user has no groups)
-	suite.keyMock.ExpectQuery("SELECT .* FROM `groups` g").
-		WithArgs("user-123").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "description", "status", "visibility", "founding_threshold", "created_by", "created_at", "updated_at", "graduated_at"}))
+	suite.keyMock.ExpectCommit()
 
 	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
 		PublicKey:         validPublicKey,
@@ -2398,6 +2401,18 @@ func TestEncryptionHandler_UploadKeys_DBError(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)
 	validRSA2048Key := generateTestRSA2048PublicKey(t)
 
+	// Check for existing key (first upload detection)
+	suite.keyMock.ExpectQuery("SELECT .* FROM user_encryption_keys WHERE user_id = ?").
+		WithArgs("user-123").
+		WillReturnError(sql.ErrNoRows)
+
+	// Mock GetUserGroups to return empty list
+	suite.keyMock.ExpectQuery("SELECT .* FROM `groups` g").
+		WithArgs("user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "description", "status", "visibility", "founding_threshold", "created_by", "created_at", "updated_at", "graduated_at"}))
+
+	// Transaction expectations - INSERT fails
+	suite.keyMock.ExpectBegin()
 	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
 		WithArgs(
 			"user-123",
@@ -2409,6 +2424,7 @@ func TestEncryptionHandler_UploadKeys_DBError(t *testing.T) {
 			sqlmock.AnyArg(),
 		).
 		WillReturnError(context.DeadlineExceeded)
+	suite.keyMock.ExpectRollback()
 
 	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
 		PublicKey:         validRSA2048Key,
@@ -2422,6 +2438,37 @@ func TestEncryptionHandler_UploadKeys_DBError(t *testing.T) {
 
 	suite.handler.UploadKeys(recorder, req)
 
+	if recorder.Code != http.StatusInternalServerError {
+		t.Errorf("expected status %d, got %d", http.StatusInternalServerError, recorder.Code)
+	}
+
+	if err := suite.keyMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet mock expectations: %v", err)
+	}
+}
+
+func TestEncryptionHandler_UploadKeys_GetByUserIDError(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+	validRSA2048Key := generateTestRSA2048PublicKey(t)
+
+	// GetByUserID returns an unexpected error (not ErrEncryptionKeyNotFound)
+	suite.keyMock.ExpectQuery("SELECT .* FROM user_encryption_keys WHERE user_id = ?").
+		WithArgs("user-123").
+		WillReturnError(errors.New("database timeout"))
+
+	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
+		PublicKey:         validRSA2048Key,
+		WrappedPrivateKey: "wrapped-key",
+		KeySalt:           "salt",
+		KeyIV:             "iv",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/keys", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.UploadKeys(recorder, req)
+
+	// Should return 500 for unexpected errors
 	if recorder.Code != http.StatusInternalServerError {
 		t.Errorf("expected status %d, got %d", http.StatusInternalServerError, recorder.Code)
 	}
@@ -3096,6 +3143,13 @@ func TestEncryptionHandler_UploadKeys_LargeWrappedPrivateKey(t *testing.T) {
 		WithArgs("user-123").
 		WillReturnError(sql.ErrNoRows)
 
+	// Mock GetUserGroups to return empty list (user has no groups)
+	suite.keyMock.ExpectQuery("SELECT .* FROM `groups` g").
+		WithArgs("user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "description", "status", "visibility", "founding_threshold", "created_by", "created_at", "updated_at", "graduated_at"}))
+
+	// Transaction expectations
+	suite.keyMock.ExpectBegin()
 	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
 		WithArgs(
 			"user-123",
@@ -3107,11 +3161,7 @@ func TestEncryptionHandler_UploadKeys_LargeWrappedPrivateKey(t *testing.T) {
 			sqlmock.AnyArg(), // rotated_at
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
-
-	// Mock GetUserGroups to return empty list (user has no groups)
-	suite.keyMock.ExpectQuery("SELECT .* FROM `groups` g").
-		WithArgs("user-123").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "description", "status", "visibility", "founding_threshold", "created_by", "created_at", "updated_at", "graduated_at"}))
+	suite.keyMock.ExpectCommit()
 
 	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
 		PublicKey:         validPublicKey,
