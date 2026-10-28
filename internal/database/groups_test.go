@@ -3864,7 +3864,7 @@ func TestGroupRepository_RemoveMemberRevokesConnectionChatKeys(t *testing.T) {
 		}
 	})
 
-	// Create two groups
+	// Create two groups - user1 creates A, user2 creates B
 	reqA := &models.CreateGroupRequest{
 		Name: "Connection Chat Test Group A",
 	}
@@ -3877,7 +3877,7 @@ func TestGroupRepository_RemoveMemberRevokesConnectionChatKeys(t *testing.T) {
 	reqB := &models.CreateGroupRequest{
 		Name: "Connection Chat Test Group B",
 	}
-	groupB, err := grpRepo.Create(ctx, reqB, user1)
+	groupB, err := grpRepo.Create(ctx, reqB, user2)
 	if err != nil {
 		t.Fatalf("Create group B failed: %v", err)
 	}
@@ -3891,9 +3891,9 @@ func TestGroupRepository_RemoveMemberRevokesConnectionChatKeys(t *testing.T) {
 		t.Fatalf("Add user3 to group A failed: %v", err)
 	}
 
-	// Add user2 to group B as well
-	if err := grpRepo.AddMember(ctx, groupBID, user2, false, false); err != nil {
-		t.Fatalf("Add user2 to group B failed: %v", err)
+	// user2 is already admin of B (founding admin), just add user3
+	if err := grpRepo.AddMember(ctx, groupBID, user3, false, false); err != nil {
+		t.Fatalf("Add user3 to group B failed: %v", err)
 	}
 
 	// Create a connection with both groups
@@ -3903,10 +3903,10 @@ func TestGroupRepository_RemoveMemberRevokesConnectionChatKeys(t *testing.T) {
 	}
 
 	// Add both groups to the connection
-	if _, err := db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id, created_at) VALUES (?, ?, ?, NOW())", uuid.New().String(), connID, groupAID); err != nil {
+	if _, err := db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id, joined_at) VALUES (?, ?, ?, NOW())", uuid.New().String(), connID, groupAID); err != nil {
 		t.Fatalf("Failed to add group A to connection: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id, created_at) VALUES (?, ?, ?, NOW())", uuid.New().String(), connID, groupBID); err != nil {
+	if _, err := db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id, joined_at) VALUES (?, ?, ?, NOW())", uuid.New().String(), connID, groupBID); err != nil {
 		t.Fatalf("Failed to add group B to connection: %v", err)
 	}
 
@@ -3968,6 +3968,10 @@ func TestGroupRepository_RemoveMemberRevokesConnectionChatKeys(t *testing.T) {
 	}
 
 	// Test case 2: User1 also admin of group B → should keep key
+	// First, re-add user1 as admin of group A
+	if _, err := db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, TRUE)", uuid.New().String(), groupAID, user1); err != nil {
+		t.Fatalf("Failed to re-add user1 as admin of group A: %v", err)
+	}
 	// Add user1 as admin to group B
 	if _, err := db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, TRUE)", uuid.New().String(), groupBID, user1); err != nil {
 		t.Fatalf("Failed to add user1 as admin of group B: %v", err)
@@ -3990,7 +3994,7 @@ func TestGroupRepository_RemoveMemberRevokesConnectionChatKeys(t *testing.T) {
 		t.Fatalf("Create second secret failed: %v", err)
 	}
 
-	// Remove user1 from group A again
+	// Remove user1 from group A again (but still admin of B)
 	if err := grpRepo.RemoveMember(ctx, groupAID, user1); err != nil {
 		t.Fatalf("RemoveMember user1 from A (second call) failed: %v", err)
 	}
