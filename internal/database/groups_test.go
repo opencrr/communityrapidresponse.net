@@ -4041,9 +4041,8 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 	var groupID string
 	t.Cleanup(func() {
 		if groupID != "" {
+			// Cascades to encrypted_secrets and encrypted_secret_keys.
 			_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE owner_group_id = ?", groupID)
-			_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys")
-			_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets")
 		}
 		cleanupGroupTest(t, db, []string{groupID}, []string{user1, user2, userNoKeys}, []string{regionID})
 		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?, ?)", user1, user2, userNoKeys)
@@ -4349,6 +4348,72 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		}
 	})
 
+	t.Run("join via JoinGroupTransactional creates placeholder and rekey flow fills it", func(t *testing.T) {
+		user5 := createGroupTestUser(t, db, "mp_u5")
+		if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
+			UserID: user5, PublicKey: "pubkey5", WrappedPrivateKey: "priv5",
+			KeySalt: "salt5_12345678901234", KeyIV: "iv5_123456789012",
+		}); err != nil {
+			t.Fatalf("create encryption key failed: %v", err)
+		}
+		defer func() {
+			_, _ = db.ExecContext(ctx, "DELETE FROM group_members WHERE user_id = ?", user5)
+			_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id = ?", user5)
+			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user5)
+		}()
+
+		if err := grpRepo.JoinGroupTransactional(ctx, groupID, user5); err != nil {
+			t.Fatalf("JoinGroupTransactional failed: %v", err)
+		}
+
+		var wrappedDEK string
+		var rekeyNeeded bool
+		if err := db.QueryRowContext(ctx,
+			"SELECT wrapped_dek, rekey_needed FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+			secretMember.ID, user5).Scan(&wrappedDEK, &rekeyNeeded); err != nil {
+			t.Fatalf("expected placeholder for member secret: %v", err)
+		}
+		if wrappedDEK != "" || !rekeyNeeded {
+			t.Fatalf("expected placeholder (empty dek, rekey_needed), got dek=%q rekey=%v", wrappedDEK, rekeyNeeded)
+		}
+
+		var restricted int
+		if err := db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id IN (?, ?) AND user_id = ?",
+			secretTrusted.ID, secretAdmin.ID, user5).Scan(&restricted); err != nil {
+			t.Fatalf("count restricted placeholders: %v", err)
+		}
+		if restricted != 0 {
+			t.Errorf("expected no trusted/admin_only placeholders for plain member, got %d", restricted)
+		}
+
+		pending, err := secretRepo.GetPendingRekeys(ctx, user1)
+		if err != nil {
+			t.Fatalf("GetPendingRekeys failed: %v", err)
+		}
+		found := false
+		for _, p := range pending {
+			if p.SecretID == secretMember.ID && p.TargetUserID == user5 {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected user5 placeholder in user1's pending rekeys")
+		}
+
+		if err := secretRepo.SubmitRekey(ctx, secretMember.ID, user5, "dek_u5_mem"); err != nil {
+			t.Fatalf("SubmitRekey failed: %v", err)
+		}
+		if err := db.QueryRowContext(ctx,
+			"SELECT wrapped_dek, rekey_needed FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+			secretMember.ID, user5).Scan(&wrappedDEK, &rekeyNeeded); err != nil {
+			t.Fatalf("read rekeyed row: %v", err)
+		}
+		if wrappedDEK != "dek_u5_mem" || rekeyNeeded {
+			t.Errorf("expected filled placeholder, got dek=%q rekey=%v", wrappedDEK, rekeyNeeded)
+		}
+	})
+
 	t.Run("group rotation succeeds with placeholder recipient", func(t *testing.T) {
 		// This test verifies that group rotation can handle recipients with empty wrapped_dek (placeholders)
 		// user1 is already a member with keys for both secrets
@@ -4479,7 +4544,10 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		var pending int
 		if err := db.QueryRowContext(ctx,
 			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND group_rotation_pending = TRUE",
-			rotationToSubmit.SecretID).Scan(&pending); err == nil && pending != 0 {
+			rotationToSubmit.SecretID).Scan(&pending); err != nil {
+			t.Fatalf("Failed to count pending rotations: %v", err)
+		}
+		if pending != 0 {
 			t.Errorf("expected group_rotation_pending cleared, %d remain", pending)
 		}
 	})

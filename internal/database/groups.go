@@ -1044,6 +1044,12 @@ func (r *GroupRepository) JoinGroupTransactional(ctx context.Context, groupID, u
 			return fmt.Errorf("insert membership: %w", err)
 		}
 
+		// Insert placeholder encrypted_secret_keys for all applicable access tiers
+		secretRepo := NewEncryptedSecretRepository(r.db)
+		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
+			return fmt.Errorf("insert membership placeholders: %w", err)
+		}
+
 		return nil
 	})
 }
