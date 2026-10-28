@@ -3128,6 +3128,12 @@ func TestEncryptionHandler_SubmitGroupRotation_InvalidWrappedKeyLength(t *testin
 func TestEncryptionHandler_ReportUndecryptable_Success(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)
 
+	// FlagRekeyForCaller first checks existence via SELECT
+	suite.secretMock.ExpectQuery("SELECT 1 FROM encrypted_secret_keys").
+		WithArgs("secret-1", "user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+
+	// Then updates the row
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
 		WithArgs("secret-1", "user-123").
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -3153,9 +3159,10 @@ func TestEncryptionHandler_ReportUndecryptable_Success(t *testing.T) {
 func TestEncryptionHandler_ReportUndecryptable_NotFound(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)
 
-	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
+	// FlagRekeyForCaller checks existence first, returns no rows
+	suite.secretMock.ExpectQuery("SELECT 1 FROM encrypted_secret_keys").
 		WithArgs("secret-1", "user-123").
-		WillReturnResult(sqlmock.NewResult(0, 0))
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
 	requestBody, _ := json.Marshal(map[string]string{
 		"secret_id": "secret-1",
@@ -3196,6 +3203,11 @@ func TestEncryptionHandler_ReportUndecryptable_MissingSecretID(t *testing.T) {
 
 func TestEncryptionHandler_ReportUndecryptable_AppearsPendingRekeys(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)
+
+	// FlagRekeyForCaller first checks existence via SELECT
+	suite.secretMock.ExpectQuery("SELECT 1 FROM encrypted_secret_keys").
+		WithArgs("secret-1", "user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 
 	// User reports undecryptable, sets rekey_needed = TRUE on their row
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").

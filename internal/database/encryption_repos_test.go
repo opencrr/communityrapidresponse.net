@@ -2901,12 +2901,27 @@ func TestFlagRekeyForCaller_AppearsInPendingRekeys(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
 	repo := NewEncryptedSecretRepository(db)
+	ekRepo := NewEncryptionKeyRepository(db)
 
 	user1 := encCreateUser(t, db, "pending_u1")
 	user2 := encCreateUser(t, db, "pending_u2")
 	region := encCreateRegion(t, db, user1.ID, "test region for pending rekeys")
 	group := encCreateSignalGroup(t, db, region.ID, user1.ID)
+
+	// Create encryption keys for both users (required for GetPendingRekeys INNER JOIN)
+	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
+		UserID: user1.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv1",
+		KeySalt: "salt1_12345678901234", KeyIV: "iv1_123456789012",
+	})
+	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
+		UserID: user2.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv2",
+		KeySalt: "salt2_12345678901234", KeyIV: "iv2_123456789012",
+	})
+
 	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id = ?", secret.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id = ?", secret.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", user1.ID, user2.ID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", user1.ID, user2.ID)
@@ -2927,10 +2942,6 @@ func TestFlagRekeyForCaller_AppearsInPendingRekeys(t *testing.T) {
 	if err := repo.Create(ctx, secret, wrappedKeys); err != nil {
 		t.Fatalf("Failed to create secret: %v", err)
 	}
-	defer func() {
-		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id = ?", secret.ID)
-		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id = ?", secret.ID)
-	}()
 
 	// Flag rekey for user1
 	if err := repo.FlagRekeyForCaller(ctx, secret.ID, user1.ID); err != nil {
