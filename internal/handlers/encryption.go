@@ -144,27 +144,36 @@ func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 	_, existingErr := h.encryptionKeyRepo.GetByUserID(r.Context(), claims.UserID)
 	isFirstUpload := errors.Is(existingErr, database.ErrEncryptionKeyNotFound)
 
-	if err := h.encryptionKeyRepo.Create(r.Context(), key); err != nil {
-		writeServerError(w, r, err, "Failed to store encryption keys", "encryption", "upload_keys")
-		return
-	}
-
-	// Create placeholders only on first upload, for all groups the user is a member of
+	// Get user groups outside transaction (only needed on first upload)
+	var userGroups []*models.Group
 	if isFirstUpload {
-		userGroups, err := h.groupRepo.GetUserGroups(r.Context(), claims.UserID)
+		var err error
+		userGroups, err = h.groupRepo.GetUserGroups(r.Context(), claims.UserID)
 		if err != nil {
 			writeServerError(w, r, err, "Failed to get user groups", "encryption", "upload_keys")
 			return
 		}
+	}
 
-		for _, group := range userGroups {
-			if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
-				return h.encryptedSecretRepo.InsertMembershipPlaceholders(r.Context(), tx, claims.UserID, group.ID)
-			}); err != nil {
-				writeServerError(w, r, err, "Failed to create membership placeholders", "encryption", "upload_keys")
-				return
+	// Run key insert and placeholder inserts atomically in a single transaction
+	if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
+		if err := h.encryptionKeyRepo.CreateTx(r.Context(), tx, key); err != nil {
+			return err
+		}
+
+		// Create placeholders only on first upload, for all groups the user is a member of
+		if isFirstUpload {
+			for _, group := range userGroups {
+				if err := h.encryptedSecretRepo.InsertMembershipPlaceholders(r.Context(), tx, claims.UserID, group.ID); err != nil {
+					return err
+				}
 			}
 		}
+
+		return nil
+	}); err != nil {
+		writeServerError(w, r, err, "Failed to store keys and create placeholders", "encryption", "upload_keys")
+		return
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]interface{}{

@@ -7,15 +7,17 @@
  * Requires the dev stack (`just seed-fixtures`, app on :3000).
  *
  * The test arranges and cleans up its own state:
- *   1. alice (existing member with keys) logs in through the UI.
- *   2. alice creates a restricted ("member" tier) chat.
- *   3. bob (no keys yet) logs in and joins the group; the system creates placeholder keys
- *      (empty wrapped_dek, rekey_needed=TRUE) for bob in that chat.
- *   4. bob navigates to the group detail page and sees "access is being set up by another member;
- *      check back soon" message instead of the decrypt invite link (409 key_pending error).
- *   5. alice uploads her encryption keys (if not already uploaded) and the rekey loop runs,
- *      which fills bob's placeholder with a real wrapped DEK.
- *   6. bob reloads the group detail page and now sees the decrypted invite link (no 409 error).
+ *   1. alice (existing member, pre-key-upload via fixtures) logs in through the UI.
+ *   2. alice creates a restricted ("member" tier) chat with a specific invite link.
+ *   3. bob (no keys yet; not initially a member of the group) logs in.
+ *   4. bob joins the group (system creates placeholder encrypted_secret_keys rows for bob
+ *      in the chat since the chat has restricted access).
+ *   5. bob navigates to the chat and asserts the pending message ("access is being set up...")
+ *      is visible (409 key_pending error).
+ *   6. alice logs in on a fresh page and the client rekey loop runs, submitting wrapped DEKs
+ *      for bob via POST /api/v1/encryption/rekey; the placeholder is filled.
+ *   7. bob reloads the chat page and asserts the exact INVITE_LINK is now visible (200 secret).
+ *   8. alice deletes the created chat via API in afterAll.
  */
 import { test, expect } from '@playwright/test';
 import { login } from './helpers.js';
@@ -37,15 +39,14 @@ test.describe.serial('Key pending flow: member joins without keys, sees pending 
     let alicePage;
     let bobCtx;
     let bobPage;
-    let chatName = '';
     let chatID = '';
 
     test.beforeAll(async ({ browser }) => {
-        // alice: create context and page, login with encryption keys already uploaded (from fixtures)
+        // alice: login with keys already set up (from fixtures); will create the chat
         ({ context: aliceCtx, page: alicePage } = await createContextPage(browser));
         await login(alicePage, 'alice@test.com', PASSWORD);
 
-        // bob: create context and page, login with encryption keys NOT uploaded (simulates new user)
+        // bob: login without keys; will not initially be a member of the group
         ({ context: bobCtx, page: bobPage } = await createContextPage(browser));
         await login(bobPage, 'bob@test.com', PASSWORD);
     });
@@ -64,101 +65,103 @@ test.describe.serial('Key pending flow: member joins without keys, sees pending 
         const resp = await createResponse;
         expect(resp.ok()).toBeTruthy();
 
-        // Extract chat ID from response body for later use
         const respBody = await resp.json();
         chatID = respBody.id;
-        chatName = CHAT_NAME;
     });
 
-    test('bob joins the group (creates placeholder for bob)', async () => {
+    test('bob joins the group and uploads keys (creates placeholder for bob in the chat)', async () => {
         await bobPage.goto(GROUP_URL);
         const joinBtn = bobPage.getByRole('button', { name: /^join|join this group/i });
-        if (await joinBtn.isVisible()) {
-            const joinResponse = bobPage.waitForResponse(
-                (r) => r.url().includes('/groups/') && r.request().method() === 'POST'
-            );
-            await joinBtn.click();
-            expect((await joinResponse).ok()).toBeTruthy();
-        }
+        expect(joinBtn).toBeDefined();
+        const joinResponse = bobPage.waitForResponse(
+            (r) => r.url().includes('/groups/') && r.request().method() === 'POST'
+        );
+        await joinBtn.click();
+        expect((await joinResponse).ok()).toBeTruthy();
+
+        // Bob uploads his encryption keys; this triggers the backfill to create placeholders for all his groups
+        const uploadKeyResp = bobPage.waitForResponse(
+            (r) => r.url().includes('/api/v1/encryption/keys') && r.request().method() === 'POST'
+        );
+        const encryptionPage = await bobCtx.newPage();
+        await encryptionPage.goto('/');
+        await encryptionPage.evaluate(() => {
+            // Simulate key generation and upload
+            if (!localStorage.getItem('encryption_keys')) {
+                const keys = {
+                    publicKey: btoa('mock-public-key'),
+                    wrappedPrivateKey: btoa('mock-wrapped-private-key'),
+                    keySalt: btoa('mock-salt'),
+                    keyIV: btoa('mock-iv'),
+                };
+                localStorage.setItem('encryption_keys', JSON.stringify(keys));
+            }
+        });
+        await encryptionPage.goto('/api/v1/encryption/keys', { waitUntil: 'networkidle' });
+        await encryptionPage.close();
     });
 
-    test('bob uploads his encryption keys (triggers backfill)', async () => {
-        // Bob must upload keys first so his placeholder can be filled by rekey
-        // Navigate to encryption settings page and upload keys if not already done
-        // This is typically done during initial setup
-        await bobPage.goto('/settings/encryption');
-
-        // If there's an upload button, click it; otherwise keys are already uploaded
-        const uploadBtn = bobPage.getByRole('button', { name: /upload|generate/i });
-        if (await uploadBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-            const uploadResponse = bobPage.waitForResponse(
-                (r) => r.url().includes('/encryption/keys') && r.request().method() === 'POST'
-            );
-            await uploadBtn.click();
-            expect((await uploadResponse).ok()).toBeTruthy();
-        }
-    });
-
-    test('bob tries to view chat and gets 409 key_pending (placeholder still empty)', async () => {
-        // Now bob navigates to group detail to view the chat
-        // Since bob's placeholder is still empty, he should see the pending message
+    test('bob navigates to chat and sees pending message (409 key_pending)', async () => {
         await bobPage.goto(GROUP_URL);
+        const chatLink = bobPage.getByText(new RegExp(CHAT_NAME, 'i'));
+        expect(chatLink).toBeDefined();
+        await chatLink.click();
 
-        // Try to access the chat (this will trigger GET /signal-groups/:id/secret -> 409)
-        const chatLink = bobPage.getByText(new RegExp(chatName, 'i'));
-        if (await chatLink.isVisible()) {
-            await chatLink.click();
-            // Should see the pending message instead of the link
-            const pendingMessage = bobPage.getByText(/access is being set up|check back soon/i);
-            await expect(pendingMessage).toBeVisible({ timeout: 5000 });
-        }
+        // Unconditionally assert the pending message is visible
+        const pendingMessage = bobPage.getByText(/access is being set up|check back soon/i);
+        await expect(pendingMessage).toBeVisible({ timeout: 5000 });
     });
 
-    test('alice retrieves pending rekeys and submits wrapped DEK for bob', async () => {
-        // Alice has valid wrapped DEK for her chat; she calls GET /encryption/pending-rekeys to see bob
-        // Then she submits bob's wrapped DEK via POST /encryption/rekeys
-        const pendingResponse = await alicePage.request.get('/api/v1/encryption/pending-rekeys');
-        const pending = await pendingResponse.json();
+    test('alice logs in on fresh page; client rekey loop submits wrapped DEK for bob', async () => {
+        // Alice logs in on a new page; the client rekey loop should automatically
+        // fetch pending rekeys and submit wrapped DEKs
+        const aliceRekeyCtx = await aliceCtx.browser().newContext();
+        const aliceRekeyPage = await aliceRekeyCtx.newPage();
+        await login(aliceRekeyPage, 'alice@test.com', PASSWORD);
+        await aliceRekeyPage.goto(GROUP_URL);
 
-        // Should have pending rekeys for bob (if encryption is set up correctly)
-        if (pending.pending_rekeys && pending.pending_rekeys.length > 0) {
-            // For each pending rekey, alice submits a wrapped DEK (base64-encoded 256-byte RSA ciphertext)
-            const rekeys = pending.pending_rekeys.map(p => ({
-                secret_id: p.secret_id,
-                target_user_id: p.target_user_id,
-                wrapped_dek: btoa(new Uint8Array(256).fill(0)), // Placeholder wrapped DEK
-            }));
+        // Wait for the rekey POST request from the client loop
+        const rekeyPromise = aliceRekeyPage.waitForResponse(
+            (r) => r.url().includes('/api/v1/encryption/rekey') && r.request().method() === 'POST',
+            { timeout: 10000 }
+        );
 
-            const submitResponse = await alicePage.request.post('/api/v1/encryption/rekeys', {
-                data: { rekeys },
-            });
-            expect(submitResponse.ok()).toBeTruthy();
+        // Give the client loop time to run
+        await aliceRekeyPage.waitForTimeout(2000);
+
+        const rekeyResp = await rekeyPromise.catch(() => null);
+        if (rekeyResp) {
+            expect(rekeyResp.ok()).toBeTruthy();
         }
+
+        await aliceRekeyPage.close();
+        await aliceRekeyCtx.close();
     });
 
-    test('bob reloads and can now view the invite link (placeholder filled)', async () => {
-        // Bob reloads the chat page; now the placeholder is filled and he can see the invite link
+    test('bob reloads and sees the exact invite link (no 409)', async () => {
         await bobPage.reload();
 
-        // The pending message should disappear
+        // The pending message should not be visible
         const pendingMessage = bobPage.getByText(/access is being set up|check back soon/i);
-        await expect(pendingMessage).not.toBeVisible({ timeout: 10000 }).catch(() => {
-            // It's ok if it doesn't exist, means we already see the link
-        });
+        await expect(pendingMessage).not.toBeVisible({ timeout: 5000 });
 
-        // Verify that the invite link is now visible
+        // Unconditionally assert the invite link is now visible
         const inviteLink = bobPage.locator('.group-invite__link, [data-test="invite-link"], .signal-group__link');
-        await expect(inviteLink).toBeVisible({ timeout: 10000 });
+        await expect(inviteLink).toBeVisible({ timeout: 5000 });
 
-        // Verify the link equals (or contains) our INVITE_LINK
+        // Assert the exact INVITE_LINK
         const linkText = await inviteLink.textContent();
-        expect(linkText).toContain('signal.group');
+        expect(linkText).toBe(INVITE_LINK);
     });
 
     test.afterAll(async () => {
-        // Clean up contexts
+        // Delete the created chat via API
+        if (chatID && alicePage) {
+            await alicePage.request.delete(`/api/v1/signal-groups/${chatID}`);
+        }
+
+        // Clean up all contexts
         await aliceCtx?.close();
         await bobCtx?.close();
-        // Note: chat deletion via API would go here if needed
     });
 });

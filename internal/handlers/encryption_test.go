@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -3142,7 +3143,17 @@ func TestEncryptionHandler_UploadKeys_CreatesPlaceholdersForExistingGroups(t *te
 		WithArgs("user-123").
 		WillReturnError(sql.ErrNoRows)
 
-	// Mock the key creation
+	// Mock GetUserGroups to return groups that the user belongs to
+	suite.keyMock.ExpectQuery("SELECT .* FROM `groups` g").
+		WithArgs("user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "description", "status", "visibility", "founding_threshold", "created_by", "created_at", "updated_at", "graduated_at"}).
+			AddRow("group-1", "Test Group 1", "Test Description 1", "active", "unlisted", nil, "admin-1", time.Now(), time.Now(), nil).
+			AddRow("group-2", "Test Group 2", "Test Description 2", "active", "unlisted", nil, "admin-1", time.Now(), time.Now(), nil))
+
+	// Mock single atomic transaction containing key insert + all placeholder inserts
+	suite.keyMock.ExpectBegin()
+
+	// Mock the key creation within the transaction
 	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
 		WithArgs(
 			"user-123",
@@ -3155,19 +3166,8 @@ func TestEncryptionHandler_UploadKeys_CreatesPlaceholdersForExistingGroups(t *te
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
-	// Mock GetUserGroups to return groups that the user belongs to
-	suite.keyMock.ExpectQuery("SELECT .* FROM `groups` g").
-		WithArgs("user-123").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "description", "status", "visibility", "founding_threshold", "created_by", "created_at", "updated_at", "graduated_at"}).
-			AddRow("group-1", "Test Group 1", "Test Description 1", "active", "unlisted", nil, "admin-1", time.Now(), time.Now(), nil).
-			AddRow("group-2", "Test Group 2", "Test Description 2", "active", "unlisted", nil, "admin-1", time.Now(), time.Now(), nil))
-
-	// Mock InsertMembershipPlaceholders calls for each group
-	// These are called within db.Transaction, so we need to mock Begin/Commit and the queries it makes
+	// Mock InsertMembershipPlaceholders calls for each group within the same transaction
 	for i := 1; i <= 2; i++ {
-		// Mock transaction Begin
-		suite.keyMock.ExpectBegin()
-
 		// Mock the user_encryption_keys check in InsertMembershipPlaceholders
 		suite.keyMock.ExpectQuery("SELECT 1 FROM user_encryption_keys WHERE user_id = ?").
 			WithArgs("user-123").
@@ -3186,10 +3186,10 @@ func TestEncryptionHandler_UploadKeys_CreatesPlaceholdersForExistingGroups(t *te
 				sqlmock.AnyArg(), // tier4
 			).
 			WillReturnResult(sqlmock.NewResult(0, 0))
-
-		// Mock transaction Commit
-		suite.keyMock.ExpectCommit()
 	}
+
+	// Mock single transaction Commit
+	suite.keyMock.ExpectCommit()
 
 	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
 		PublicKey:         validPublicKey,
@@ -3210,6 +3210,119 @@ func TestEncryptionHandler_UploadKeys_CreatesPlaceholdersForExistingGroups(t *te
 	body := parseResponseBody(t, recorder)
 	if stored, ok := body["stored"].(bool); !ok || !stored {
 		t.Errorf("expected stored=true, got %v", body["stored"])
+	}
+}
+
+func TestEncryptionHandler_UploadKeys_FailureAndRetry(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+	validPublicKey := generateTestRSA2048PublicKey(t)
+
+	// First attempt: placeholder insert fails, transaction rolls back
+	suite.keyMock.ExpectQuery("SELECT .* FROM user_encryption_keys WHERE user_id = ?").
+		WithArgs("user-123").
+		WillReturnError(sql.ErrNoRows)
+
+	suite.keyMock.ExpectQuery("SELECT .* FROM `groups` g").
+		WithArgs("user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "description", "status", "visibility", "founding_threshold", "created_by", "created_at", "updated_at", "graduated_at"}).
+			AddRow("group-1", "Test Group 1", "Test Description 1", "active", "unlisted", nil, "admin-1", time.Now(), time.Now(), nil))
+
+	// First attempt transaction
+	suite.keyMock.ExpectBegin()
+	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
+		WithArgs(
+			"user-123",
+			validPublicKey,
+			"test-wrapped-private-key",
+			"test-salt",
+			"test-iv",
+			sqlmock.AnyArg(),
+			sqlmock.AnyArg(),
+		).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	// First placeholder insert fails, causing rollback
+	suite.keyMock.ExpectQuery("SELECT 1 FROM user_encryption_keys WHERE user_id = ?").
+		WithArgs("user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+
+	suite.keyMock.ExpectExec("INSERT IGNORE INTO encrypted_secret_keys").
+		WillReturnError(errors.New("database error"))
+
+	suite.keyMock.ExpectRollback()
+
+	requestBody, _ := json.Marshal(models.CreateEncryptionKeyRequest{
+		PublicKey:         validPublicKey,
+		WrappedPrivateKey: "test-wrapped-private-key",
+		KeySalt:           "test-salt",
+		KeyIV:             "test-iv",
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/keys", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.UploadKeys(recorder, req)
+
+	// First attempt should fail with 500
+	if recorder.Code != http.StatusInternalServerError {
+		t.Errorf("expected status %d on first attempt, got %d: %s", http.StatusInternalServerError, recorder.Code, recorder.Body.String())
+	}
+
+	// Second attempt: should detect first upload (since previous transaction rolled back) and succeed
+	suite.keyMock.ExpectQuery("SELECT .* FROM user_encryption_keys WHERE user_id = ?").
+		WithArgs("user-123").
+		WillReturnError(sql.ErrNoRows)
+
+	suite.keyMock.ExpectQuery("SELECT .* FROM `groups` g").
+		WithArgs("user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "description", "status", "visibility", "founding_threshold", "created_by", "created_at", "updated_at", "graduated_at"}).
+			AddRow("group-1", "Test Group 1", "Test Description 1", "active", "unlisted", nil, "admin-1", time.Now(), time.Now(), nil))
+
+	// Second attempt transaction (succeeds)
+	suite.keyMock.ExpectBegin()
+	suite.keyMock.ExpectExec("INSERT INTO user_encryption_keys").
+		WithArgs(
+			"user-123",
+			validPublicKey,
+			"test-wrapped-private-key",
+			"test-salt",
+			"test-iv",
+			sqlmock.AnyArg(),
+			sqlmock.AnyArg(),
+		).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	suite.keyMock.ExpectQuery("SELECT 1 FROM user_encryption_keys WHERE user_id = ?").
+		WithArgs("user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+
+	suite.keyMock.ExpectExec("INSERT IGNORE INTO encrypted_secret_keys").
+		WithArgs(
+			"user-123",
+			"user-123",
+			"group-1",
+			sqlmock.AnyArg(),
+			sqlmock.AnyArg(),
+			sqlmock.AnyArg(),
+			sqlmock.AnyArg(),
+		).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	suite.keyMock.ExpectCommit()
+
+	recorder = httptest.NewRecorder()
+	req = authenticatedRequest(http.MethodPost, "/api/v1/encryption/keys", requestBody, testClaims())
+
+	suite.handler.UploadKeys(recorder, req)
+
+	// Second attempt should succeed
+	if recorder.Code != http.StatusCreated {
+		t.Errorf("expected status %d on retry, got %d: %s", http.StatusCreated, recorder.Code, recorder.Body.String())
+	}
+
+	body := parseResponseBody(t, recorder)
+	if stored, ok := body["stored"].(bool); !ok || !stored {
+		t.Errorf("expected stored=true on retry, got %v", body["stored"])
 	}
 }
 

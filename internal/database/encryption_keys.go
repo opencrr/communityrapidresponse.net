@@ -82,6 +82,35 @@ func (r *EncryptionKeyRepository) Create(ctx context.Context, key *models.UserEn
 	return err
 }
 
+// CreateTx stores a new user encryption key within a transaction
+func (r *EncryptionKeyRepository) CreateTx(ctx context.Context, tx *sql.Tx, key *models.UserEncryptionKey) error {
+	now := time.Now().UTC()
+	key.CreatedAt = now
+	key.RotatedAt = now
+
+	query := `
+		INSERT INTO user_encryption_keys (user_id, public_key, wrapped_private_key, key_salt, key_iv, created_at, rotated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON DUPLICATE KEY UPDATE
+			public_key = VALUES(public_key),
+			wrapped_private_key = VALUES(wrapped_private_key),
+			key_salt = VALUES(key_salt),
+			key_iv = VALUES(key_iv),
+			rotated_at = VALUES(rotated_at)
+	`
+
+	_, err := tx.ExecContext(ctx, query,
+		key.UserID,
+		key.PublicKey,
+		key.WrappedPrivateKey,
+		key.KeySalt,
+		key.KeyIV,
+		key.CreatedAt,
+		key.RotatedAt,
+	)
+	return err
+}
+
 // GetByUserID retrieves encryption keys for a user
 func (r *EncryptionKeyRepository) GetByUserID(ctx context.Context, userID string) (*models.UserEncryptionKey, error) {
 	query := `
