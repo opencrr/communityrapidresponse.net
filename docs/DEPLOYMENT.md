@@ -232,7 +232,19 @@ The command performs three checks and prints issues by category:
 - **(c) Duplicate county names**: Counties that share a name across different states.
 
 For each issue, the output includes the region ID, type, name, parent chain, and
-reason. The command makes no writes — it is safe to run against production.
+reason. By default the command makes no writes — it is safe to run against production.
+
+**Repair mode (`-apply`).** Running `bin/audit-regions -env <env> -apply` (after
+`just audit-regions` has built it) repairs category (a) cities attached to a county in
+the wrong state: it resolves the correct state and county from the city geometry,
+reparents the city, and cleans up stale old-county/state memberships, one transaction
+and one `audit_log` entry per city. Cities whose state or county is ambiguous are
+skipped for manual review; categories (b) and (c) remain report-only.
+
+Membership cleanup only deletes rows whose `user_regions.membership_source` is
+`ancestor`. Rows created before migration 054 have a NULL source and are never
+auto-deleted, so on existing data this step will mostly produce a manual-review list
+of kept memberships rather than deletions.
 
 ## Bootstrapping the First Superuser
 

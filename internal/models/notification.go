@@ -72,6 +72,7 @@ const (
 	AuditActionRegionCreated        = "region_created"
 	AuditActionRegionUpdated        = "region_updated"
 	AuditActionRegionDeleted        = "region_deleted"
+	AuditActionRegionRepaired       = "region_repaired"
 	AuditActionSignalGroupCreated   = "signal_group_created"
 	AuditActionSignalGroupUpdated   = "signal_group_updated"
 	AuditActionSignalGroupDeleted   = "signal_group_deleted"

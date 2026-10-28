@@ -52,6 +52,16 @@ type UserRegion struct {
 	VerifiedAt         time.Time `json:"verified_at" db:"verified_at"`
 }
 
+// user_regions.membership_source values. A NULL source marks a row created
+// before provenance was recorded (unknown origin).
+const (
+	// MembershipSourceDirect is a membership the user holds in its own right.
+	MembershipSourceDirect = "direct"
+	// MembershipSourceAncestor is a row generated only as an ancestor of a more
+	// specific membership.
+	MembershipSourceAncestor = "ancestor"
+)
+
 // AdminBoundary represents the administrative boundary where a user can create regions
 type AdminBoundary struct {
 	ID               string    `json:"id" db:"id"`
