@@ -2490,7 +2490,7 @@ func TestE2E_GroupFormation(t *testing.T) {
 		userBID, tokenB := suite.createVerifiedUserInRegion("gf_join_b", "gf_join_b@test.com", password, regionID)
 		defer suite.cleanup(userBID)
 
-		joinResp := suite.request("POST", "/api/v1/groups/join/"+inviteToken, nil, tokenB)
+		joinResp := suite.request("POST", "/api/v1/groups/join", map[string]string{"token": inviteToken}, tokenB)
 		defer func() { _ = joinResp.Body.Close() }()
 
 		if joinResp.StatusCode != http.StatusOK {
@@ -2535,7 +2535,7 @@ func TestE2E_GroupFormation(t *testing.T) {
 		unverifiedID, unverifiedToken := suite.registerOrGetUser("gf_jnv_uv", "gf_jnv_uv@test.com", password)
 		defer suite.cleanup(unverifiedID)
 
-		resp := suite.request("POST", "/api/v1/groups/join/"+inviteToken, nil, unverifiedToken)
+		resp := suite.request("POST", "/api/v1/groups/join", map[string]string{"token": inviteToken}, unverifiedToken)
 		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode != http.StatusOK {
@@ -2568,7 +2568,7 @@ func TestE2E_GroupFormation(t *testing.T) {
 		inviteToken := linkBody["token"].(string)
 
 		// Creator tries to join via link (already a member)
-		resp := suite.request("POST", "/api/v1/groups/join/"+inviteToken, nil, token)
+		resp := suite.request("POST", "/api/v1/groups/join", map[string]string{"token": inviteToken}, token)
 		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode != http.StatusConflict {
@@ -2599,7 +2599,7 @@ func TestE2E_GroupFormation(t *testing.T) {
 		userBID, tokenB := suite.createVerifiedUserInRegion("gf_grad_b", "gf_grad_b@test.com", password, regionID)
 		defer suite.cleanup(userBID)
 
-		joinB := suite.request("POST", "/api/v1/groups/join/"+inviteToken, nil, tokenB)
+		joinB := suite.request("POST", "/api/v1/groups/join", map[string]string{"token": inviteToken}, tokenB)
 		defer func() { _ = joinB.Body.Close() }()
 
 		if joinB.StatusCode != http.StatusOK {
@@ -2616,7 +2616,7 @@ func TestE2E_GroupFormation(t *testing.T) {
 		userCID, tokenC := suite.createVerifiedUserInRegion("gf_grad_c", "gf_grad_c@test.com", password, regionID)
 		defer suite.cleanup(userCID)
 
-		joinC := suite.request("POST", "/api/v1/groups/join/"+inviteToken, nil, tokenC)
+		joinC := suite.request("POST", "/api/v1/groups/join", map[string]string{"token": inviteToken}, tokenC)
 		defer func() { _ = joinC.Body.Close() }()
 
 		if joinC.StatusCode != http.StatusOK {
@@ -3169,14 +3169,14 @@ func (s *E2ETestSuite) graduateGroup(groupID, adminToken, regionID, prefix strin
 
 	password := "testpassword123!"
 	userBID, tokenB := s.createVerifiedUserInRegion(prefix+"_gb", prefix+"_gb@test.com", password, regionID)
-	joinB := s.request("POST", "/api/v1/groups/join/"+inviteToken, nil, tokenB)
+	joinB := s.request("POST", "/api/v1/groups/join", map[string]string{"token": inviteToken}, tokenB)
 	defer func() { _ = joinB.Body.Close() }()
 	if joinB.StatusCode != http.StatusOK {
 		s.t.Fatalf("graduateGroup: user B join failed: %d", joinB.StatusCode)
 	}
 
 	userCID, tokenC := s.createVerifiedUserInRegion(prefix+"_gc", prefix+"_gc@test.com", password, regionID)
-	joinC := s.request("POST", "/api/v1/groups/join/"+inviteToken, nil, tokenC)
+	joinC := s.request("POST", "/api/v1/groups/join", map[string]string{"token": inviteToken}, tokenC)
 	defer func() { _ = joinC.Body.Close() }()
 	if joinC.StatusCode != http.StatusOK {
 		s.t.Fatalf("graduateGroup: user C join failed: %d", joinC.StatusCode)
@@ -3840,7 +3840,7 @@ func TestE2E_GroupBrowsing(t *testing.T) {
 		unverifiedID, unverifiedToken := suite.registerOrGetUser("gb_ujoin_uv", "gb_ujoin_uv@test.com", password)
 		defer suite.cleanup(unverifiedID)
 
-		joinResp := suite.request("POST", "/api/v1/groups/join/"+inviteToken, nil, unverifiedToken)
+		joinResp := suite.request("POST", "/api/v1/groups/join", map[string]string{"token": inviteToken}, unverifiedToken)
 		defer func() { _ = joinResp.Body.Close() }()
 
 		if joinResp.StatusCode != http.StatusOK {
@@ -5056,7 +5056,7 @@ func TestE2E_FullDiscoveryFlow(t *testing.T) {
 		inviteToken := linkBody["token"].(string)
 
 		// Unverified user joins via invite link
-		joinResp := suite.request("POST", "/api/v1/groups/join/"+inviteToken, nil, unverifiedToken)
+		joinResp := suite.request("POST", "/api/v1/groups/join", map[string]string{"token": inviteToken}, unverifiedToken)
 		defer func() { _ = joinResp.Body.Close() }()
 
 		if joinResp.StatusCode != http.StatusOK {
@@ -5157,7 +5157,7 @@ func TestE2E_EncryptedChatLifecycle(t *testing.T) {
 		// user2 joins the community group via invite link (post-creation join)
 		linkBody := suite.createInviteLink(groupID, nil, user1Token)
 		inviteToken, _ := linkBody["token"].(string)
-		joinResp := suite.request("POST", "/api/v1/groups/join/"+inviteToken, nil, user2Token)
+		joinResp := suite.request("POST", "/api/v1/groups/join", map[string]string{"token": inviteToken}, user2Token)
 		defer func() { _ = joinResp.Body.Close() }()
 		if joinResp.StatusCode != http.StatusOK {
 			var errBody map[string]interface{}

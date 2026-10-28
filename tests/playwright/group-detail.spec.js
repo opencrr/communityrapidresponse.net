@@ -185,4 +185,52 @@ test.describe('Group Detail', () => {
         const resourceLink = page.locator('a.resource-item__url:has-text("javascript:alert(1)")');
         await expect(resourceLink).not.toBeVisible();
     });
+
+    test('user can join group via invite token with JSON body', async ({ page }) => {
+        // Mock the join endpoint to verify the request body format
+        await page.route('**/api/v1/groups/join', async route => {
+            const request = route.request();
+            if (request.method() === 'POST') {
+                const postData = await request.postDataJSON();
+                // Verify the token is in the JSON body, not the URL path
+                expect(postData).toHaveProperty('token');
+                expect(typeof postData.token).toBe('string');
+                expect(postData.token.length).toBeGreaterThan(0);
+
+                await route.fulfill({
+                    status: 200,
+                    contentType: 'application/json',
+                    body: JSON.stringify({
+                        group_id: 'test-group-id',
+                        name: 'Test Group',
+                        message: 'Successfully joined group'
+                    })
+                });
+            } else {
+                await route.continue();
+            }
+        });
+
+        await apiLogin(page, 'bob@test.com');
+
+        // Simulate joining via invite link by calling the API directly
+        const token = 'test-invite-token-12345';
+        const response = await page.evaluate(async (inviteToken) => {
+            const res = await fetch('/api/v1/groups/join', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${sessionStorage.getItem('auth_token') || ''}`
+                },
+                body: JSON.stringify({ token: inviteToken })
+            });
+            return {
+                status: res.status,
+                body: await res.json()
+            };
+        }, token);
+
+        expect(response.status).toBe(200);
+        expect(response.body).toHaveProperty('group_id');
+    });
 });
