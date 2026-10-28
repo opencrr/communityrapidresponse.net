@@ -15,9 +15,6 @@ import { setUser, clearUser } from '../utils/store.js';
  */
 export async function register(data) {
     const response = await post('/auth/register', data);
-    if (response.user) {
-        setUser(response.user);
-    }
     return response;
 }
 

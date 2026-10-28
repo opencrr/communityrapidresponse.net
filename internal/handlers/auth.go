@@ -152,6 +152,17 @@ func NewAuthHandlerWithEmailService(
 	}
 }
 
+// buildRegisterResponse creates a consistent registration response for both successful registrations and duplicate account attempts
+func (h *AuthHandler) buildRegisterResponse(emailVerificationEnabled bool) models.RegisterResponse {
+	resp := models.RegisterResponse{
+		EmailVerificationSent: emailVerificationEnabled,
+	}
+	if emailVerificationEnabled {
+		resp.Message = registrationSuccessMessage
+	}
+	return resp
+}
+
 // Register handles user registration
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	if !h.checkAuthRateLimit(w, r, "register", authRegisterLimit, authRegisterWindow) {
@@ -224,16 +235,8 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, database.ErrUserAlreadyExists) ||
 			errors.Is(err, database.ErrEmailAlreadyExists) ||
 			errors.Is(err, database.ErrNormalizedEmailAlreadyExists) {
-			// Anti-enumeration: same response as success.
-			// Perform a dummy bcrypt comparison so the timing roughly matches
-			// the success path (which already ran bcrypt.GenerateFromPassword).
-			// This prevents an attacker from distinguishing duplicate accounts
-			// via response latency.
-			dummyHash := "$2a$12$000000000000000000000uGWDRhGTsKOQJF5K5CO1MJvVf6bhn6Ey"
-			_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(req.Password))
-			writeJSON(w, http.StatusCreated, models.RegisterResponse{
-				Message: "Registration successful. Please check your email for verification.",
-			})
+			// Anti-enumeration: return identical response as successful registration
+			writeJSON(w, http.StatusCreated, h.buildRegisterResponse(emailVerificationEnabled))
 			return
 		}
 		writeServerError(w, r, err, "Failed to create user", "auth", "register")
@@ -249,11 +252,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build response
-	resp := models.RegisterResponse{
-		UserID:   user.ID,
-		Username: user.Username,
-		Email:    user.Email,
-	}
+	resp := h.buildRegisterResponse(emailVerificationEnabled)
 
 	// Send verification email if email verification is enabled
 	if emailVerificationEnabled {
@@ -263,14 +262,13 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 			slog.ErrorContext(r.Context(), "failed to generate email verification token",
 				"email", services.RedactEmail(user.Email), "error", err)
 			resp.Message = registrationEmailFailedMessage
+			resp.EmailVerificationSent = false
 		} else if err := h.emailService.SendVerificationEmail(r.Context(), user.Email, verificationToken); err != nil {
 			// Log error but don't fail registration; user can request a resend later.
 			slog.ErrorContext(r.Context(), "failed to send verification email",
 				"email", services.RedactEmail(user.Email), "error", err)
 			resp.Message = registrationEmailFailedMessage
-		} else {
-			resp.EmailVerificationSent = true
-			resp.Message = registrationSuccessMessage
+			resp.EmailVerificationSent = false
 		}
 	}
 
