@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,11 +26,18 @@ func TestLogger(t *testing.T) {
 
 func TestLogger_RedactsGroupJoinTokens(t *testing.T) {
 	// Verify that the Logger middleware redacts tokens in /api/v1/groups/join/* paths
+	var logOutput strings.Builder
 	handler := Logger(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	req := httptest.NewRequest("GET", "/api/v1/groups/join/sensitive-token-should-be-redacted", nil)
+	// Capture slog output
+	oldDefault := slog.Default()
+	defer slog.SetDefault(oldDefault)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logOutput, nil)))
+
+	sensitiveToken := "sensitive-token-should-be-redacted"
+	req := httptest.NewRequest("GET", "/api/v1/groups/join/"+sensitiveToken, nil)
 	rec := httptest.NewRecorder()
 
 	handler.ServeHTTP(rec, req)
@@ -38,8 +46,13 @@ func TestLogger_RedactsGroupJoinTokens(t *testing.T) {
 		t.Errorf("Expected status 200, got %d", rec.Code)
 	}
 
-	// The actual redaction test would need to capture slog output, which is complex in tests.
-	// For now, verify the middleware doesn't fail.
+	output := logOutput.String()
+	if !strings.Contains(output, "[REDACTED]") {
+		t.Errorf("Expected log output to contain [REDACTED], but got: %s", output)
+	}
+	if strings.Contains(output, sensitiveToken) {
+		t.Errorf("Expected log output to NOT contain the sensitive token, but got: %s", output)
+	}
 }
 
 func TestRecoverer(t *testing.T) {
