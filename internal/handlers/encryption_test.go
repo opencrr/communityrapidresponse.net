@@ -1177,6 +1177,15 @@ func TestEncryptionHandler_SubmitRekeys_Success(t *testing.T) {
 		WithArgs(dek2, sqlmock.AnyArg(), "secret-2", "target-user-2").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
+	// Audit log expectations for the two rekey submissions
+	suite.keyMock.ExpectExec("INSERT INTO audit_log").
+		WithArgs(sqlmock.AnyArg(), "user-123", "rekey_submit", nil, "secret-1", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	suite.keyMock.ExpectExec("INSERT INTO audit_log").
+		WithArgs(sqlmock.AnyArg(), "user-123", "rekey_submit", nil, "secret-2", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
 	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
 		Rekeys: []models.RekeyEntry{
 			{
@@ -1211,7 +1220,10 @@ func TestEncryptionHandler_SubmitRekeys_Success(t *testing.T) {
 	}
 
 	if err := suite.secretMock.ExpectationsWereMet(); err != nil {
-		t.Errorf("unmet mock expectations: %v", err)
+		t.Errorf("unmet secret mock expectations: %v", err)
+	}
+	if err := suite.keyMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet key mock expectations: %v", err)
 	}
 }
 
@@ -1297,6 +1309,11 @@ func TestEncryptionHandler_SubmitRekeys_PartialFailures(t *testing.T) {
 		WithArgs(dek3, sqlmock.AnyArg(), "secret-3", "target-3").
 		WillReturnError(context.DeadlineExceeded)
 
+	// Audit log expectation only for the first (successful) entry
+	suite.keyMock.ExpectExec("INSERT INTO audit_log").
+		WithArgs(sqlmock.AnyArg(), "user-123", "rekey_submit", nil, "secret-1", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
 	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
 		Rekeys: []models.RekeyEntry{
 			{
@@ -1338,7 +1355,10 @@ func TestEncryptionHandler_SubmitRekeys_PartialFailures(t *testing.T) {
 	}
 
 	if err := suite.secretMock.ExpectationsWereMet(); err != nil {
-		t.Errorf("unmet mock expectations: %v", err)
+		t.Errorf("unmet secret mock expectations: %v", err)
+	}
+	if err := suite.keyMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet key mock expectations: %v", err)
 	}
 }
 

@@ -2770,13 +2770,18 @@ func TestFlagRekeyForCaller(t *testing.T) {
 
 	user1 := encCreateUser(t, db, "flagrekey_u1")
 	user2 := encCreateUser(t, db, "flagrekey_u2")
+	region := encCreateRegion(t, db, user1.ID, "test region for flag rekey")
+	group := encCreateSignalGroup(t, db, region.ID, user1.ID)
 	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", user1.ID, user2.ID)
 	}()
 
-	// Create a secret
+	// Create a secret with a signal group owner
 	secret := &models.EncryptedSecret{
 		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "payload",
 		EncryptionIV:     "iv",
 		UpdatedBy:        user1.ID,
@@ -2843,13 +2848,18 @@ func TestFlagRekeyForCaller_Idempotent(t *testing.T) {
 	repo := NewEncryptedSecretRepository(db)
 
 	user1 := encCreateUser(t, db, "flagrekey_idem")
+	region := encCreateRegion(t, db, user1.ID, "test region for flag rekey idem")
+	group := encCreateSignalGroup(t, db, region.ID, user1.ID)
 	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user1.ID)
 	}()
 
-	// Create a secret
+	// Create a secret with a signal group owner
 	secret := &models.EncryptedSecret{
 		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "payload",
 		EncryptionIV:     "iv",
 		UpdatedBy:        user1.ID,
@@ -2883,5 +2893,65 @@ func TestFlagRekeyForCaller_Idempotent(t *testing.T) {
 	}
 	if !flag {
 		t.Errorf("expected rekey_needed=TRUE after idempotent calls, got FALSE")
+	}
+}
+
+// TestFlagRekeyForCaller_AppearsInPendingRekeys tests that a flagged row appears in another recipient's pending rekeys
+func TestFlagRekeyForCaller_AppearsInPendingRekeys(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	repo := NewEncryptedSecretRepository(db)
+
+	user1 := encCreateUser(t, db, "pending_u1")
+	user2 := encCreateUser(t, db, "pending_u2")
+	region := encCreateRegion(t, db, user1.ID, "test region for pending rekeys")
+	group := encCreateSignalGroup(t, db, region.ID, user1.ID)
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", user1.ID, user2.ID)
+	}()
+
+	// Create a secret with both users having keys
+	secret := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(group.ID),
+		EncryptedPayload: "payload",
+		EncryptionIV:     "iv",
+		UpdatedBy:        user1.ID,
+	}
+	wrappedKeys := []models.WrappedKeyEntry{
+		{UserID: user1.ID, WrappedDEK: "dek_u1"},
+		{UserID: user2.ID, WrappedDEK: "dek_u2"},
+	}
+	if err := repo.Create(ctx, secret, wrappedKeys); err != nil {
+		t.Fatalf("Failed to create secret: %v", err)
+	}
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id = ?", secret.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id = ?", secret.ID)
+	}()
+
+	// Flag rekey for user1
+	if err := repo.FlagRekeyForCaller(ctx, secret.ID, user1.ID); err != nil {
+		t.Fatalf("FlagRekeyForCaller failed: %v", err)
+	}
+
+	// Get pending rekeys for user2 - should show user1 needing a rekey
+	pendingRekeys, err := repo.GetPendingRekeys(ctx, user2.ID)
+	if err != nil {
+		t.Fatalf("GetPendingRekeys failed: %v", err)
+	}
+
+	// Find the rekey entry we just flagged
+	found := false
+	for _, pr := range pendingRekeys {
+		if pr.SecretID == secret.ID && pr.TargetUserID == user1.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("expected flagged rekey (secret=%s, user=%s) to appear in user2's pending rekeys, but it did not", secret.ID, user1.ID)
 	}
 }

@@ -222,23 +222,27 @@ func (r *EncryptedSecretRepository) FlagRekeyForUser(ctx context.Context, userID
 // Returns ErrEncryptedSecretNotFound if the caller has no key for this secret.
 // This is idempotent.
 func (r *EncryptedSecretRepository) FlagRekeyForCaller(ctx context.Context, secretID, userID string) error {
+	// Check existence first, since MySQL DSN defaults to clientFoundRows=false,
+	// where a second UPDATE of an already-true row reports 0 affected rows.
+	checkQuery := `
+		SELECT 1 FROM encrypted_secret_keys
+		WHERE secret_id = ? AND user_id = ?
+	`
+	var exists int
+	if err := r.db.QueryRowContext(ctx, checkQuery, secretID, userID).Scan(&exists); err != nil {
+		if err == sql.ErrNoRows {
+			return ErrEncryptedSecretNotFound
+		}
+		return err
+	}
+
 	query := `
 		UPDATE encrypted_secret_keys
 		SET rekey_needed = TRUE
 		WHERE secret_id = ? AND user_id = ?
 	`
-	result, err := r.db.ExecContext(ctx, query, secretID, userID)
-	if err != nil {
-		return err
-	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rowsAffected == 0 {
-		return ErrEncryptedSecretNotFound
-	}
-	return nil
+	_, err := r.db.ExecContext(ctx, query, secretID, userID)
+	return err
 }
 
 // GetPendingRekeys returns secrets where another user needs re-keying and the calling user has a valid key.
