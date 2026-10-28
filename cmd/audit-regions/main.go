@@ -11,6 +11,7 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/audit"
 	"github.com/opencrr/communityrapidresponse.net/internal/config"
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
+	"github.com/opencrr/communityrapidresponse.net/internal/services"
 )
 
 func main() {
@@ -41,7 +42,8 @@ func main() {
 		// Run repair with apply
 		regionRepo := database.NewRegionRepository(db)
 		auditRepo := database.NewAuditRepository(db)
-		repairResult, counts, err = audit.RepairWithApply(ctx, db, auditRepo, regionRepo)
+		mapboxService := services.NewMapboxService(&cfg.Mapbox)
+		repairResult, counts, err = audit.RepairWithApply(ctx, db, auditRepo, regionRepo, mapboxService)
 		if err != nil {
 			slog.Error("repair failed", "error", err)
 			os.Exit(1)
