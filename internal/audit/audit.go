@@ -20,6 +20,7 @@ type Issue struct {
 type Counts struct {
 	CitiesWithBadGeometry int
 	CitiesWithBadSuffix   int
+	CitiesWithBrokenChain int
 	RegionsNotContained   int
 	DuplicateCountyNames  int
 }
@@ -44,6 +45,7 @@ func Run(ctx context.Context, db *database.DB) ([]Issue, Counts, error) {
 	issues = append(issues, cityIssues...)
 	counts.CitiesWithBadGeometry = cityCount.BadGeometry
 	counts.CitiesWithBadSuffix = cityCount.BadSuffix
+	counts.CitiesWithBrokenChain = cityCount.BrokenChain
 
 	// Check (b) Regions with created_by whose parent doesn't contain them
 	createdByIssues, createdByCount, err := checkCreatedByRegions(ctx, db, regionByID)
@@ -109,6 +111,7 @@ func fetchAllRegions(ctx context.Context, db *database.DB) (map[string]*regionIn
 type cityCounts struct {
 	BadGeometry int
 	BadSuffix   int
+	BrokenChain int
 }
 
 func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[string]*regionInfo) ([]Issue, cityCounts, error) {
@@ -166,6 +169,7 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 				ParentChain: parentChain,
 				Reason:      "parent chain does not resolve city→county→state (no parent or non-county parent)",
 			})
+			counts.BrokenChain++
 			continue
 		}
 
@@ -180,6 +184,7 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 				ParentChain: parentChain,
 				Reason:      "parent chain does not resolve city→county→state (parent is not a county)",
 			})
+			counts.BrokenChain++
 			continue
 		}
 
@@ -192,6 +197,7 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 				ParentChain: parentChain,
 				Reason:      "parent chain does not resolve city→county→state (county has no parent or non-state parent)",
 			})
+			counts.BrokenChain++
 			continue
 		}
 
@@ -206,6 +212,7 @@ func checkCityGeometry(ctx context.Context, db *database.DB, regionByID map[stri
 				ParentChain: parentChain,
 				Reason:      "parent chain does not resolve city→county→state (grandparent is not a state)",
 			})
+			counts.BrokenChain++
 			continue
 		}
 

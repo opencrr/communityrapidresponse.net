@@ -62,6 +62,7 @@ func printResults(issues []audit.Issue, counts audit.Counts) {
 	fmt.Println("\n========== COUNTS ==========")
 	fmt.Printf("Cities with bad geometry: %d\n", counts.CitiesWithBadGeometry)
 	fmt.Printf("Cities with bad state suffix: %d\n", counts.CitiesWithBadSuffix)
+	fmt.Printf("Cities with unresolvable city→county→state chain: %d\n", counts.CitiesWithBrokenChain)
 	fmt.Printf("Regions not contained by parent: %d\n", counts.RegionsNotContained)
 	fmt.Printf("Duplicate county names: %d\n", counts.DuplicateCountyNames)
 	fmt.Printf("Total issues: %d\n", len(issues))

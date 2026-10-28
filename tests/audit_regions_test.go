@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"strconv"
 	"testing"
@@ -286,8 +287,9 @@ func TestIntegrationAuditCommandMakesNoWrites(t *testing.T) {
 	defer db.Close()
 
 	// Get initial checksum of geographic_regions table
-	var initialChecksum interface{}
-	if err := db.QueryRowContext(ctx, "CHECKSUM TABLE geographic_regions").Scan(nil, &initialChecksum); err != nil {
+	var tbl string
+	var initialChecksum sql.NullInt64
+	if err := db.QueryRowContext(ctx, "CHECKSUM TABLE geographic_regions").Scan(&tbl, &initialChecksum); err != nil {
 		t.Fatalf("Failed to get initial checksum: %v", err)
 	}
 
@@ -298,8 +300,8 @@ func TestIntegrationAuditCommandMakesNoWrites(t *testing.T) {
 	}
 
 	// Verify table is unchanged by comparing checksums
-	var finalChecksum interface{}
-	if err := db.QueryRowContext(ctx, "CHECKSUM TABLE geographic_regions").Scan(nil, &finalChecksum); err != nil {
+	var finalChecksum sql.NullInt64
+	if err := db.QueryRowContext(ctx, "CHECKSUM TABLE geographic_regions").Scan(&tbl, &finalChecksum); err != nil {
 		t.Fatalf("Failed to get final checksum: %v", err)
 	}
 
