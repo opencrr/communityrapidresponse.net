@@ -269,7 +269,7 @@ Same shape as Signal groups, with three-way XOR ownership.
 
 ### POST /api/v1/auth/register
 
-Registers a new account. Returns an identical response for both new accounts and duplicate 
+Registers a new account. Returns an identical response for both new accounts and duplicate
 email/username to prevent account enumeration attacks.
 
 **Request:**
