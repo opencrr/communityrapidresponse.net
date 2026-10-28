@@ -4361,6 +4361,29 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 			t.Fatalf("AddMember userTemp failed: %v", err)
 		}
 
+		// A keyed joiner who stays in the group holds placeholder rows (empty wrapped_dek)
+		userPH := createGroupTestUser(t, db, "mp_rot_ph")
+		ekRepo.Create(ctx, &models.UserEncryptionKey{
+			UserID: userPH, PublicKey: "pubkey_ph", WrappedPrivateKey: "priv_ph",
+			KeySalt: "salt_ph_123456789012", KeyIV: "iv_ph_1234567890123",
+		})
+		defer func() {
+			_, _ = db.ExecContext(ctx, "DELETE FROM group_members WHERE user_id = ?", userPH)
+			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", userPH)
+		}()
+		if err := grpRepo.AddMember(ctx, groupID, userPH, false, false); err != nil {
+			t.Fatalf("AddMember userPH failed: %v", err)
+		}
+		var phDEK string
+		if err := db.QueryRowContext(ctx,
+			"SELECT wrapped_dek FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+			secretMember.ID, userPH).Scan(&phDEK); err != nil {
+			t.Fatalf("expected placeholder row for userPH: %v", err)
+		}
+		if phDEK != "" {
+			t.Fatalf("expected empty wrapped_dek for userPH, got %q", phDEK)
+		}
+
 		// Now remove the temporary user to trigger rotation
 		if err := grpRepo.RemoveMember(ctx, groupID, userTemp); err != nil {
 			t.Fatalf("RemoveMember userTemp failed: %v", err)
@@ -4392,6 +4415,18 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		wrappedKeys := []models.WrappedKeyEntry{
 			{UserID: user1, WrappedDEK: "new_dek_rotated_u1"},
 			{UserID: user2, WrappedDEK: "new_dek_rotated_u2"},
+			{UserID: userPH, WrappedDEK: "new_dek_rotated_ph"},
+		}
+
+		// The placeholder holder cannot decrypt the old DEK, so must not be offered the rotation
+		phRotations, err := secretRepo.GetPendingGroupRotations(ctx, userPH)
+		if err != nil {
+			t.Fatalf("GetPendingGroupRotations for placeholder holder failed: %v", err)
+		}
+		for _, r := range phRotations {
+			if r.SecretID == secretMember.ID {
+				t.Errorf("placeholder holder must not be eligible as rotator")
+			}
 		}
 
 		// Submit the rotation - this should work even with placeholder recipients
@@ -4416,6 +4451,24 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		}
 		if updatedIV != newIV {
 			t.Errorf("expected updated IV %q, got %q", newIV, updatedIV)
+		}
+
+		// Placeholder recipient now holds a real key and flags are cleared
+		var gotDEK string
+		var rekey bool
+		if err := db.QueryRowContext(ctx,
+			"SELECT wrapped_dek, rekey_needed FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+			rotationToSubmit.SecretID, userPH).Scan(&gotDEK, &rekey); err != nil {
+			t.Fatalf("Failed to read placeholder recipient row: %v", err)
+		}
+		if gotDEK != "new_dek_rotated_ph" || rekey {
+			t.Errorf("expected placeholder filled and rekey cleared, got dek=%q rekey=%v", gotDEK, rekey)
+		}
+		var pending int
+		if err := db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND group_rotation_pending = TRUE",
+			rotationToSubmit.SecretID).Scan(&pending); err == nil && pending != 0 {
+			t.Errorf("expected group_rotation_pending cleared, %d remain", pending)
 		}
 	})
 }

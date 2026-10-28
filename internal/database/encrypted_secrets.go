@@ -336,6 +336,7 @@ func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Con
 		if predErr != nil {
 			return fmt.Errorf("get predicate for tier %s: %w", tier, predErr)
 		}
+		// #nosec G202 -- predicates are constant SQL fragments from GroupTierMembershipPredicate; all values are bound with ?
 		conditions = append(conditions, "(sg.access_tier = ? AND "+pred+")")
 		args = append(args, string(tier))
 	}
@@ -343,6 +344,7 @@ func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Con
 	whereClause := strings.Join(conditions, " OR ")
 
 	// Predicates are constant SQL fragments; tier values are bound as arguments.
+	// #nosec G202 -- predicates are constant SQL fragments from GroupTierMembershipPredicate; all values are bound with ?
 	query := `
 		INSERT IGNORE INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at)
 		SELECT es.id, ?, '', TRUE, NOW()
