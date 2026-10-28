@@ -418,6 +418,118 @@ func TestValidate(t *testing.T) {
 		}
 	})
 
+	t.Run("production with postgrid and empty POSTGRID_ADDVER_API_KEY fails", func(t *testing.T) {
+		cfg := validProdConfig()
+		cfg.MailProvider = MailProviderPostgrid
+		cfg.Postgrid.AddressVerificationAPIKey = ""
+		cfg.Postgrid.PrintMailAPIKey = "test-key"
+		err := cfg.Validate()
+		if err == nil {
+			t.Fatal("expected error for empty POSTGRID_ADDVER_API_KEY in production")
+		}
+		if !strings.Contains(err.Error(), "POSTGRID_ADDVER_API_KEY") {
+			t.Errorf("expected error about POSTGRID_ADDVER_API_KEY, got: %v", err)
+		}
+	})
+
+	t.Run("production with lob and test_ prefix fails", func(t *testing.T) {
+		cfg := validProdConfig()
+		cfg.MailProvider = MailProviderLob
+		cfg.Lob.APIKey = "test_1234567890abcdef"
+		err := cfg.Validate()
+		if err == nil {
+			t.Fatal("expected error for test_ prefix key in production")
+		}
+		if !strings.Contains(err.Error(), "test key") {
+			t.Errorf("expected error about test key, got: %v", err)
+		}
+	})
+
+	t.Run("staging with lob and test_ prefix passes", func(t *testing.T) {
+		cfg := &Config{
+			Env: EnvStaging,
+			Server: ServerConfig{
+				SecureCookies: true,
+			},
+			Database: DatabaseConfig{
+				Password: "strong-db-password",
+			},
+			JWT: JWTConfig{
+				Secret: "production_secret_key_at_least_32_characters_long",
+				Issuer: "communityrapidresponse-staging",
+			},
+			MFA: MFAConfig{
+				Required:      true,
+				EncryptionKey: "abcdefghijklmnopqrstuvwxyz012345",
+			},
+			Mapbox: MapboxConfig{
+				SecretToken: "sk.mapbox-secret-token",
+			},
+			MailProvider: MailProviderLob,
+			Lob: LobConfig{
+				APIKey: "test_1234567890abcdef",
+			},
+			Email: EmailConfig{
+				Backend:        EmailBackendSendGrid,
+				Enabled:        true,
+				SendGridAPIKey: "sg-api-key",
+			},
+			CORS: CORSConfig{
+				AllowedOrigins: []string{"https://staging.example.com"},
+			},
+			Log: LogConfig{
+				Format: "json",
+				Level:  "info",
+			},
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("expected staging with lob test_ key to pass, got: %v", err)
+		}
+	})
+
+	t.Run("staging with postgrid and valid keys passes", func(t *testing.T) {
+		cfg := &Config{
+			Env: EnvStaging,
+			Server: ServerConfig{
+				SecureCookies: true,
+			},
+			Database: DatabaseConfig{
+				Password: "strong-db-password",
+			},
+			JWT: JWTConfig{
+				Secret: "production_secret_key_at_least_32_characters_long",
+				Issuer: "communityrapidresponse-staging",
+			},
+			MFA: MFAConfig{
+				Required:      true,
+				EncryptionKey: "abcdefghijklmnopqrstuvwxyz012345",
+			},
+			Mapbox: MapboxConfig{
+				SecretToken: "sk.mapbox-secret-token",
+			},
+			MailProvider: MailProviderPostgrid,
+			Postgrid: PostgridConfig{
+				AddressVerificationAPIKey: "postgrid_addver_key",
+				PrintMailAPIKey:           "postgrid_print_key",
+			},
+			Email: EmailConfig{
+				Backend:        EmailBackendSendGrid,
+				Enabled:        true,
+				SendGridAPIKey: "sg-api-key",
+			},
+			CORS: CORSConfig{
+				AllowedOrigins: []string{"https://staging.example.com"},
+			},
+			Log: LogConfig{
+				Format: "json",
+				Level:  "info",
+			},
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("expected staging with postgrid keys to pass, got: %v", err)
+		}
+	})
+
 	t.Run("production with sendgrid and empty SENDGRID_API_KEY fails", func(t *testing.T) {
 		cfg := validProdConfig()
 		cfg.Email.SendGridAPIKey = ""

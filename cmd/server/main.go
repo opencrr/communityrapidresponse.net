@@ -105,7 +105,9 @@ func main() {
 	secretUpdateProposalRepo.StartExpirationWorker(context.Background(), time.Hour)
 
 	// Initialize services
-	mailService, err := services.NewMailService(cfg)
+	// allowMock is only true for non-production environments
+	allowMock := cfg.Env != config.EnvProduction
+	mailService, err := services.NewMailService(cfg, allowMock)
 	if err != nil {
 		log.Fatalf("Failed to initialize mail service: %v", err)
 	}

@@ -969,6 +969,9 @@ All authenticated endpoints require JWT token in `Authorization: Bearer <token>`
 #### Authentication & User Management
 
 **POST /api/v1/auth/register**
+
+Registers a new account. Returns the same response structure for both new accounts and duplicate email/username to prevent account enumeration.
+
 ```json
 Request:
 {
@@ -979,11 +982,14 @@ Request:
 
 Response: 201
 {
-    "user_id": "uuid",
-    "username": "string",
-    "email": "string"
+    "email_verification_sent": boolean,
+    "message": "string"
 }
 ```
+
+Response is identical for both new and existing accounts (same JSON structure, same 201 status code) when email verification is enabled and the send succeeds, or when verification is disabled. `email_verification_sent` indicates whether email verification is enabled in the system. The message is identical in both cases, preventing attackers from determining whether an email or username exists. No "account exists" email is sent (decision D7).
+
+**Residual enumeration vectors**: If email delivery fails on a new account, the client receives `email_verification_sent: false` (versus success case's `true`), which reveals a new account was created; this is accepted as residual. The duplicate path also skips token generation, user INSERT, and SMTP send entirely, so response timing can differ between the two cases.
 
 **POST /api/v1/auth/login**
 ```json

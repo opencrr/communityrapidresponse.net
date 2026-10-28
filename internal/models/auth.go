@@ -9,9 +9,6 @@ type RegisterRequest struct {
 
 // RegisterResponse represents user registration response
 type RegisterResponse struct {
-	UserID                string `json:"user_id"`
-	Username              string `json:"username"`
-	Email                 string `json:"email"`
 	EmailVerificationSent bool   `json:"email_verification_sent"`
 	Message               string `json:"message,omitempty"`
 }

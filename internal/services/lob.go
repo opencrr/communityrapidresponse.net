@@ -23,11 +23,13 @@ type LobService struct {
 	apiKey        string
 	baseURL       string
 	returnAddress *returnAddress
+	allowMock     bool
 	client        *http.Client
 }
 
 // NewLobService creates a new Lob service
-func NewLobService(cfg *config.LobConfig) *LobService {
+// allowMock should be true only for non-production environments
+func NewLobService(cfg *config.LobConfig, allowMock bool) *LobService {
 	return &LobService{
 		apiKey:  cfg.APIKey,
 		baseURL: cfg.BaseURL,
@@ -39,6 +41,7 @@ func NewLobService(cfg *config.LobConfig) *LobService {
 			Zip:     cfg.ReturnZip,
 			Country: cfg.ReturnCountry,
 		},
+		allowMock: allowMock,
 		client: &http.Client{
 			Timeout: 30 * time.Second,
 		},
@@ -90,6 +93,12 @@ func (s *LobService) ValidateAddress(ctx context.Context, address *models.Addres
 	// Lob test keys don't validate real addresses - they return "undeliverable" for everything
 	// except special test addresses. For development convenience, we use mock mode.
 	if s.shouldUseMockMode() {
+		if !s.allowMock {
+			if s.apiKey == "" {
+				return nil, fmt.Errorf("address verification API key not configured: cannot validate address in production")
+			}
+			return nil, fmt.Errorf("address verification API key is invalid: cannot validate address in production")
+		}
 		if s.isTestKey() {
 			slog.Info("lob test api key detected, using mock address validation")
 		}
@@ -249,6 +258,12 @@ func (s *LobService) SendPostcard(ctx context.Context, address *models.Address, 
 	// Test keys create test postcards that aren't mailed, but for simplicity
 	// in development we use mock mode to avoid Lob API calls entirely.
 	if s.shouldUseMockMode() {
+		if !s.allowMock {
+			if s.apiKey == "" {
+				return "", fmt.Errorf("API key not configured: cannot send postcard in production")
+			}
+			return "", fmt.Errorf("API key is invalid: cannot send postcard in production")
+		}
 		if s.isTestKey() {
 			slog.Info("lob test api key detected, using mock postcard")
 		} else {
@@ -351,8 +366,11 @@ func (s *LobService) SendPostcard(ctx context.Context, address *models.Address, 
 	}
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		// Check if this is an API key error - fall back to mock mode for development
+		// Check if this is an API key error
 		if strings.Contains(string(body), "invalid_api_key") || strings.Contains(string(body), "unauthorized") {
+			if !s.allowMock {
+				return "", fmt.Errorf("postcard send API error: invalid or unauthorized API key")
+			}
 			slog.Warn("lob api key is invalid, using mock mode")
 			return "mock_lob_" + verificationCode, nil
 		}
