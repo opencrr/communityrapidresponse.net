@@ -833,9 +833,9 @@ func (r *RegionRepository) IsUserVerifiedInRegion(ctx context.Context, userID, r
 func (r *RegionRepository) AddUserToRegion(ctx context.Context, userID, regionID string, isAdmin bool) error {
 	id := uuid.New().String()
 	query := `
-		INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at)
-		VALUES (?, ?, ?, ?, 'verified', ?)
-		ON DUPLICATE KEY UPDATE is_admin = GREATEST(is_admin, VALUES(is_admin)), verification_status = 'verified'
+		INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at, membership_source)
+		VALUES (?, ?, ?, ?, 'verified', ?, 'direct')
+		ON DUPLICATE KEY UPDATE is_admin = GREATEST(is_admin, VALUES(is_admin)), verification_status = 'verified', membership_source = 'direct'
 	`
 
 	_, err := r.db.ExecContext(ctx, query, id, userID, regionID, isAdmin, time.Now().UTC())
@@ -1400,13 +1400,21 @@ func (r *RegionRepository) GetCityByNameAndState(ctx context.Context, cityName, 
 // AddUserToRegionPending adds a user to a region with pending verification status
 // Used when a user requests vouch verification for a city
 func (r *RegionRepository) AddUserToRegionPending(ctx context.Context, userID, regionID string) (string, error) {
+	return addUserToRegionPending(ctx, r.db, userID, regionID, models.MembershipSourceDirect)
+}
+
+// addUserToRegionPending inserts a pending membership row with the given
+// provenance (models.MembershipSourceDirect or models.MembershipSourceAncestor).
+func addUserToRegionPending(ctx context.Context, execer interface {
+	ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error)
+}, userID, regionID, source string) (string, error) {
 	id := uuid.New().String()
 	query := `
-		INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at)
-		VALUES (?, ?, ?, FALSE, 'pending', ?)
+		INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at, membership_source)
+		VALUES (?, ?, ?, FALSE, 'pending', ?, ?)
 	`
 
-	_, err := r.db.ExecContext(ctx, query, id, userID, regionID, time.Now().UTC())
+	_, err := execer.ExecContext(ctx, query, id, userID, regionID, time.Now().UTC(), source)
 	if err != nil {
 		// Check for duplicate key error
 		if strings.Contains(err.Error(), "Duplicate entry") {
@@ -1774,9 +1782,9 @@ func (r *RegionRepository) CreateTx(ctx context.Context, tx *sql.Tx, region *mod
 func (r *RegionRepository) AddUserToRegionTx(ctx context.Context, tx *sql.Tx, userID, regionID string, isAdmin bool) error {
 	id := uuid.New().String()
 	query := `
-		INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at)
-		VALUES (?, ?, ?, ?, 'verified', ?)
-		ON DUPLICATE KEY UPDATE is_admin = GREATEST(is_admin, VALUES(is_admin)), verification_status = 'verified'
+		INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at, membership_source)
+		VALUES (?, ?, ?, ?, 'verified', ?, 'direct')
+		ON DUPLICATE KEY UPDATE is_admin = GREATEST(is_admin, VALUES(is_admin)), verification_status = 'verified', membership_source = 'direct'
 	`
 
 	_, err := tx.ExecContext(ctx, query, id, userID, regionID, isAdmin, time.Now().UTC())
@@ -1785,20 +1793,7 @@ func (r *RegionRepository) AddUserToRegionTx(ctx context.Context, tx *sql.Tx, us
 
 // AddUserToRegionPendingTx adds a user to a region with pending status within a transaction
 func (r *RegionRepository) AddUserToRegionPendingTx(ctx context.Context, tx *sql.Tx, userID, regionID string) (string, error) {
-	id := uuid.New().String()
-	query := `
-		INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at)
-		VALUES (?, ?, ?, FALSE, 'pending', ?)
-	`
-
-	_, err := tx.ExecContext(ctx, query, id, userID, regionID, time.Now().UTC())
-	if err != nil {
-		if strings.Contains(err.Error(), "Duplicate entry") {
-			return "", errors.New("user already has a membership request for this region")
-		}
-		return "", err
-	}
-	return id, nil
+	return addUserToRegionPending(ctx, tx, userID, regionID, models.MembershipSourceDirect)
 }
 
 // GetUserRegionForUpdate locks a user_region row within a transaction
@@ -2072,6 +2067,7 @@ func (r *RegionRepository) GetAncestorRegionsTx(ctx context.Context, tx *sql.Tx,
 }
 
 // AddUserToAncestorRegionsPendingTx adds pending user_region entries for all ancestors of a region.
+// New rows are marked membership_source = 'ancestor'; existing rows are left as they are.
 // Ignores duplicate key errors (user may already be in that region).
 func (r *RegionRepository) AddUserToAncestorRegionsPendingTx(ctx context.Context, tx *sql.Tx, userID, regionID string) error {
 	ancestors, err := r.GetAncestorRegionsTx(ctx, tx, regionID)
@@ -2080,7 +2076,7 @@ func (r *RegionRepository) AddUserToAncestorRegionsPendingTx(ctx context.Context
 	}
 
 	for _, ancestor := range ancestors {
-		_, err := r.AddUserToRegionPendingTx(ctx, tx, userID, ancestor.ID)
+		_, err := addUserToRegionPending(ctx, tx, userID, ancestor.ID, models.MembershipSourceAncestor)
 		if err != nil {
 			// Ignore duplicate key errors — user may already be in this region
 			if strings.Contains(err.Error(), "Duplicate entry") ||
@@ -2095,6 +2091,7 @@ func (r *RegionRepository) AddUserToAncestorRegionsPendingTx(ctx context.Context
 }
 
 // AddUserToAncestorRegionsPending adds pending user_region entries for all ancestors of a region (non-transactional).
+// New rows are marked membership_source = 'ancestor'; existing rows are left as they are.
 // Ignores duplicate key errors (user may already be in that region).
 func (r *RegionRepository) AddUserToAncestorRegionsPending(ctx context.Context, userID, regionID string) error {
 	ancestors, err := r.GetAncestorRegions(ctx, regionID)
@@ -2103,7 +2100,7 @@ func (r *RegionRepository) AddUserToAncestorRegionsPending(ctx context.Context, 
 	}
 
 	for _, ancestor := range ancestors {
-		_, err := r.AddUserToRegionPending(ctx, userID, ancestor.ID)
+		_, err := addUserToRegionPending(ctx, r.db, userID, ancestor.ID, models.MembershipSourceAncestor)
 		if err != nil {
 			// Ignore duplicate key errors — user may already be in this region
 			if strings.Contains(err.Error(), "Duplicate entry") ||
