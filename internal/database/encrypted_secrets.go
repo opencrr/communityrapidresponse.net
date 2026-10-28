@@ -306,6 +306,62 @@ func (r *EncryptedSecretRepository) SubmitRekey(ctx context.Context, secretID, t
 	return nil
 }
 
+// InsertMembershipPlaceholders inserts placeholder encrypted_secret_keys rows for a user
+// granted access to a membership tier in a group. It covers all encrypted secrets of
+// signal groups owned by the group that have the specified access_tier.
+// Only inserts if the user has a user_encryption_keys row; otherwise rotation would wedge.
+// Uses INSERT IGNORE semantics to handle duplicates idempotently.
+func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Context, tx *sql.Tx, userID, groupID string) error {
+	// Check if user has encryption keys
+	var hasKeys int
+	if err := tx.QueryRowContext(ctx, "SELECT 1 FROM user_encryption_keys WHERE user_id = ?", userID).Scan(&hasKeys); err != nil {
+		if err == sql.ErrNoRows {
+			return nil // User has no encryption keys, skip
+		}
+		return fmt.Errorf("check user encryption keys: %w", err)
+	}
+
+	// Build WHERE clause dynamically using GroupTierMembershipPredicate for each tier
+	tiers := []models.AccessTier{
+		models.AccessTierMember,
+		models.AccessTierResident,
+		models.AccessTierTrusted,
+		models.AccessTierAdminOnly,
+	}
+
+	var conditions []string
+	args := []interface{}{userID, userID, groupID}
+	for _, tier := range tiers {
+		pred, predErr := GroupTierMembershipPredicate(tier)
+		if predErr != nil {
+			return fmt.Errorf("get predicate for tier %s: %w", tier, predErr)
+		}
+		// #nosec G202 -- predicates are constant SQL fragments from GroupTierMembershipPredicate; all values are bound with ?
+		conditions = append(conditions, "(sg.access_tier = ? AND "+pred+")")
+		args = append(args, string(tier))
+	}
+
+	whereClause := strings.Join(conditions, " OR ")
+
+	// Predicates are constant SQL fragments; tier values are bound as arguments.
+	// #nosec G202 -- predicates are constant SQL fragments from GroupTierMembershipPredicate; all values are bound with ?
+	query := `
+		INSERT IGNORE INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at)
+		SELECT es.id, ?, '', TRUE, NOW()
+		FROM encrypted_secrets es
+		INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
+		INNER JOIN group_members gm ON gm.group_id = sg.owner_group_id AND gm.user_id = ?
+		WHERE sg.owner_group_id = ? AND (` + whereClause + `)
+	`
+
+	_, execErr := tx.ExecContext(ctx, query, args...)
+	if execErr != nil {
+		return fmt.Errorf("insert membership placeholders: %w", execErr)
+	}
+
+	return nil
+}
+
 // PendingRekey represents a pending re-key operation
 type PendingRekey struct {
 	SecretID         string  `json:"secret_id"`
@@ -374,6 +430,7 @@ func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context
 		LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
 		WHERE esk_self.user_id = ?
 		AND esk_self.group_rotation_pending = TRUE
+		AND esk_self.wrapped_dek != ''
 		ORDER BY es.id, esk_all.user_id
 	`
 
@@ -898,7 +955,7 @@ func (r *EncryptedSecretRepository) RevokeGroupSecretKeysForUser(ctx context.Con
 		JOIN encrypted_secrets es ON esk.secret_id = es.id
 		JOIN signal_groups sg ON es.signal_group_id = sg.id
 		SET esk.group_rotation_pending = TRUE
-		WHERE sg.owner_group_id = ?
+		WHERE sg.owner_group_id = ? AND esk.wrapped_dek != ''
 	`
 	if _, err := tx.ExecContext(ctx, flagQuery, groupID); err != nil {
 		return fmt.Errorf("flag group rotation for survivors: %w", err)

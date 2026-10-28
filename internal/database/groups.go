@@ -581,14 +581,24 @@ func (r *GroupRepository) Delete(ctx context.Context, id string) error {
 
 // AddMember adds a user to a group.
 func (r *GroupRepository) AddMember(ctx context.Context, groupID, userID string, isAdmin, isFoundingMember bool) error {
-	query := `
-		INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`
-	_, err := r.db.ExecContext(ctx, query,
-		uuid.New().String(), groupID, userID, isAdmin, isFoundingMember, time.Now().UTC(),
-	)
-	return err
+	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		// Insert membership
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			uuid.New().String(), groupID, userID, isAdmin, isFoundingMember, time.Now().UTC(),
+		); err != nil {
+			return err
+		}
+
+		// Insert placeholder encrypted_secret_keys for all applicable access tiers
+		secretRepo := NewEncryptedSecretRepository(r.db)
+		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
+			return fmt.Errorf("insert membership placeholders: %w", err)
+		}
+
+		return nil
+	})
 }
 
 // RemoveMember removes a user from a group and revokes their encrypted secret keys.
@@ -971,6 +981,12 @@ func (r *GroupRepository) JoinViaInviteLink(ctx context.Context, token, userID s
 			return fmt.Errorf("insert membership: %w", err)
 		}
 
+		// Insert placeholder encrypted_secret_keys for all applicable access tiers
+		secretRepo := NewEncryptedSecretRepository(r.db)
+		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, link.GroupID); err != nil {
+			return fmt.Errorf("insert membership placeholders: %w", err)
+		}
+
 		if _, err := tx.ExecContext(ctx,
 			"UPDATE group_invite_links SET use_count = use_count + 1 WHERE id = ?", link.ID,
 		); err != nil {
@@ -1026,6 +1042,12 @@ func (r *GroupRepository) JoinGroupTransactional(ctx context.Context, groupID, u
 				return ErrGroupAlreadyMember
 			}
 			return fmt.Errorf("insert membership: %w", err)
+		}
+
+		// Insert placeholder encrypted_secret_keys for all applicable access tiers
+		secretRepo := NewEncryptedSecretRepository(r.db)
+		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
+			return fmt.Errorf("insert membership placeholders: %w", err)
 		}
 
 		return nil
@@ -1321,6 +1343,12 @@ func (r *GroupRepository) AcceptInvitation(ctx context.Context, invitationID, us
 			return fmt.Errorf("insert membership: %w", err)
 		}
 
+		// Insert placeholder encrypted_secret_keys for all applicable access tiers
+		secretRepo := NewEncryptedSecretRepository(r.db)
+		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, invitation.GroupID); err != nil {
+			return fmt.Errorf("insert membership placeholders: %w", err)
+		}
+
 		invitation.Status = models.InvitationStatusAccepted
 		invitation.RespondedAt = &now
 		return nil
@@ -1381,6 +1409,29 @@ func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) 
 			return nil
 		}
 
+		// Get founding members before promoting them
+		rows, err := tx.QueryContext(ctx,
+			"SELECT user_id FROM group_members WHERE group_id = ? AND is_founding_member = TRUE",
+			groupID,
+		)
+		if err != nil {
+			return fmt.Errorf("get founding members: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+
+		var foundingUserIDs []string
+		for rows.Next() {
+			var uid string
+			if err := rows.Scan(&uid); err != nil {
+				return fmt.Errorf("scan founding member: %w", err)
+			}
+			foundingUserIDs = append(foundingUserIDs, uid)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterate founding members: %w", err)
+		}
+		_ = rows.Close()
+
 		// Promote founding members to admin
 		_, err = tx.ExecContext(ctx,
 			"UPDATE group_members SET is_admin = TRUE WHERE group_id = ? AND is_founding_member = TRUE",
@@ -1388,6 +1439,14 @@ func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) 
 		)
 		if err != nil {
 			return fmt.Errorf("promote founding members: %w", err)
+		}
+
+		// Insert membership placeholders for each promoted user (now admin tier)
+		secretRepo := NewEncryptedSecretRepository(r.db)
+		for _, userID := range foundingUserIDs {
+			if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
+				return fmt.Errorf("insert membership placeholders for user %s: %w", userID, err)
+			}
 		}
 
 		return nil
@@ -1517,6 +1576,13 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 			if err != nil {
 				return fmt.Errorf("promote to trusted: %w", err)
 			}
+
+			// Insert membership placeholders for all applicable access tiers
+			secretRepo := NewEncryptedSecretRepository(r.db)
+			if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, vouchedUserID, groupID); err != nil {
+				return fmt.Errorf("insert membership placeholders: %w", err)
+			}
+
 			promoted = true
 		}
 

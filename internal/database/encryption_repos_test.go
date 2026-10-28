@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
+	"fmt"
 	"testing"
 	"time"
 
@@ -2965,4 +2966,221 @@ func TestFlagRekeyForCaller_AppearsInPendingRekeys(t *testing.T) {
 	if !found {
 		t.Errorf("expected flagged rekey (secret=%s, user=%s) to appear in user2's pending rekeys, but it did not", secret.ID, user1.ID)
 	}
+}
+
+// TestInsertMembershipPlaceholders tests that placeholder encrypted_secret_keys rows
+// are inserted for users gaining access to a membership tier
+func TestInsertMembershipPlaceholders(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	secretRepo := NewEncryptedSecretRepository(db)
+	ekRepo := NewEncryptionKeyRepository(db)
+	groupRepo := NewGroupRepository(db)
+	sgRepo := NewSignalGroupRepository(db)
+
+	// Create test users
+	user1 := encCreateUser(t, db, "member_u1")
+	user2 := encCreateUser(t, db, "member_u2")
+	userNoKeys := encCreateUser(t, db, "member_no_keys")
+
+	// Create encryption keys for user1 and user2
+	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
+		UserID: user1.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv1",
+		KeySalt: "salt1_12345678901234", KeyIV: "iv1_123456789012",
+	})
+	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
+		UserID: user2.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv2",
+		KeySalt: "salt2_12345678901234", KeyIV: "iv2_123456789012",
+	})
+	// userNoKeys intentionally has no encryption keys
+
+	// Create a group and region
+	region := encCreateRegion(t, db, user1.ID, "test region for membership placeholders")
+	groupReq := &models.CreateGroupRequest{
+		Name:        "Test Group",
+		Description: "Test group for membership placeholders",
+		Visibility:  "listed",
+		RegionIDs:   []string{region.ID},
+		TopicTags:   []string{},
+	}
+	group, err := groupRepo.Create(ctx, groupReq, user1.ID)
+	if err != nil {
+		t.Fatalf("Failed to create test group: %v", err)
+	}
+
+	// Create signal groups with different access tiers
+	sgMember := &models.SignalGroup{
+		OwnerGroupID: strPtr(group.ID),
+		GroupName:    "Test SG Member",
+		CreatedBy:    strPtr(user1.ID),
+		AccessTier:   models.AccessTierMember,
+	}
+	if err := sgRepo.Create(ctx, sgMember); err != nil {
+		t.Fatalf("Failed to create member-tier signal group: %v", err)
+	}
+
+	sgTrusted := &models.SignalGroup{
+		OwnerGroupID: strPtr(group.ID),
+		GroupName:    "Test SG Trusted",
+		CreatedBy:    strPtr(user1.ID),
+		AccessTier:   models.AccessTierTrusted,
+	}
+	if err := sgRepo.Create(ctx, sgTrusted); err != nil {
+		t.Fatalf("Failed to create trusted-tier signal group: %v", err)
+	}
+
+	// Create encrypted secrets for each signal group
+	secretMember := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(sgMember.ID),
+		EncryptedPayload: "member_payload",
+		EncryptionIV:     "member_iv",
+		UpdatedBy:        user1.ID,
+	}
+	if err := secretRepo.Create(ctx, secretMember, []models.WrappedKeyEntry{{UserID: user1.ID, WrappedDEK: "dek_u1"}}); err != nil {
+		t.Fatalf("Failed to create member secret: %v", err)
+	}
+
+	secretTrusted := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(sgTrusted.ID),
+		EncryptedPayload: "trusted_payload",
+		EncryptionIV:     "trusted_iv",
+		UpdatedBy:        user1.ID,
+	}
+	if err := secretRepo.Create(ctx, secretTrusted, []models.WrappedKeyEntry{{UserID: user1.ID, WrappedDEK: "dek_u1"}}); err != nil {
+		t.Fatalf("Failed to create trusted secret: %v", err)
+	}
+
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id IN (?, ?)", secretMember.ID, secretTrusted.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id IN (?, ?)", secretMember.ID, secretTrusted.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE owner_group_id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?, ?)", user1.ID, user2.ID, userNoKeys.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM group_members WHERE group_id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM `groups` WHERE id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?, ?)", user1.ID, user2.ID, userNoKeys.ID)
+	}()
+
+	t.Run("inserts placeholder for member-tier access", func(t *testing.T) {
+		// Add user2 as a non-admin, non-postcard-verified member
+		err := db.Transaction(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at) VALUES (?, ?, ?, ?, ?, ?)",
+				uuid.New().String(), group.ID, user2.ID, false, false, time.Now().UTC(),
+			); err != nil {
+				return fmt.Errorf("insert member: %w", err)
+			}
+			return secretRepo.InsertMembershipPlaceholders(ctx, tx, user2.ID, group.ID)
+		})
+		if err != nil {
+			t.Fatalf("InsertMembershipPlaceholders failed: %v", err)
+		}
+
+		// Verify placeholder row was inserted for the member-tier secret
+		var wrappedDEK, rekey string
+		err = db.QueryRowContext(ctx,
+			"SELECT wrapped_dek, rekey_needed FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+			secretMember.ID, user2.ID).Scan(&wrappedDEK, &rekey)
+		if err != nil {
+			t.Fatalf("Failed to check placeholder row: %v", err)
+		}
+		if wrappedDEK != "" {
+			t.Errorf("expected empty wrapped_dek for placeholder, got %q", wrappedDEK)
+		}
+		if rekey != "1" {
+			t.Errorf("expected rekey_needed=TRUE for placeholder, got %q", rekey)
+		}
+
+		// Verify no placeholder for trusted-tier secret (user doesn't have access yet)
+		var count int
+		err = db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+			secretTrusted.ID, user2.ID).Scan(&count)
+		if err != nil {
+			t.Fatalf("Failed to count trusted-tier rows: %v", err)
+		}
+		if count != 0 {
+			t.Errorf("expected no row for trusted-tier secret, but found %d rows", count)
+		}
+	})
+
+	t.Run("skips user with no encryption keys", func(t *testing.T) {
+		// Add userNoKeys as a member
+		err := db.Transaction(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at) VALUES (?, ?, ?, ?, ?, ?)",
+				uuid.New().String(), group.ID, userNoKeys.ID, false, false, time.Now().UTC(),
+			); err != nil {
+				return fmt.Errorf("insert member: %w", err)
+			}
+			return secretRepo.InsertMembershipPlaceholders(ctx, tx, userNoKeys.ID, group.ID)
+		})
+		if err != nil {
+			t.Fatalf("InsertMembershipPlaceholders failed: %v", err)
+		}
+
+		// Verify no rows were inserted for the keyless user
+		var count int
+		err = db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE user_id = ?",
+			userNoKeys.ID).Scan(&count)
+		if err != nil {
+			t.Fatalf("Failed to count rows for keyless user: %v", err)
+		}
+		if count != 0 {
+			t.Errorf("expected no rows for user with no encryption keys, but found %d rows", count)
+		}
+	})
+
+	t.Run("inserts multiple tier placeholders based on membership", func(t *testing.T) {
+		// Create a new user with encryption keys
+		user3 := encCreateUser(t, db, "member_u3")
+		_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
+			UserID: user3.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv3",
+			KeySalt: "salt3_12345678901234", KeyIV: "iv3_123456789012",
+		})
+		defer func() {
+			_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id = ?", user3.ID)
+			_, _ = db.ExecContext(ctx, "DELETE FROM group_members WHERE group_id = ? AND user_id = ?", group.ID, user3.ID)
+			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user3.ID)
+		}()
+
+		// Add user3 as admin (meets all tiers: member, trusted, admin_only)
+		err := db.Transaction(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at) VALUES (?, ?, ?, ?, ?, ?)",
+				uuid.New().String(), group.ID, user3.ID, true, false, time.Now().UTC(),
+			); err != nil {
+				return fmt.Errorf("insert admin member: %w", err)
+			}
+			return secretRepo.InsertMembershipPlaceholders(ctx, tx, user3.ID, group.ID)
+		})
+		if err != nil {
+			t.Fatalf("InsertMembershipPlaceholders for admin failed: %v", err)
+		}
+
+		// Verify placeholder for both member-tier and trusted-tier secrets exist
+		var countMember, countTrusted int
+		err = db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ? AND wrapped_dek = '' AND rekey_needed = TRUE",
+			secretMember.ID, user3.ID).Scan(&countMember)
+		if err != nil {
+			t.Fatalf("Failed to count member-tier placeholder: %v", err)
+		}
+		if countMember != 1 {
+			t.Errorf("expected 1 placeholder for member-tier secret, found %d", countMember)
+		}
+
+		err = db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ? AND wrapped_dek = '' AND rekey_needed = TRUE",
+			secretTrusted.ID, user3.ID).Scan(&countTrusted)
+		if err != nil {
+			t.Fatalf("Failed to count trusted-tier placeholder: %v", err)
+		}
+		if countTrusted != 1 {
+			t.Errorf("expected 1 placeholder for trusted-tier secret, found %d", countTrusted)
+		}
+	})
 }
