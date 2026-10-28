@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -14,259 +15,404 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/services"
 )
 
+// RepairResult summarizes an --apply run.
+//
+//   - Repaired: cities that were reparented (one audit_log entry each).
+//   - NoOp: category (a) cities already under the geometrically correct state
+//     (e.g. suffix-only findings); nothing was changed.
+//   - Skipped: cities whose correct state/county cannot be determined safely;
+//     listed for manual review.
+//   - Errors: operational failures (database, external lookup); the city's
+//     transaction was rolled back.
+//   - Issues: the full audit findings, so category (b)/(c) detail can still be
+//     printed (those categories are report-only).
 type RepairResult struct {
 	Repaired []string
+	NoOp     []string
 	Skipped  []string
 	Errors   []string
+	Issues   []Issue
+	Counts   Counts
 }
 
-// RepairWithApply performs repairs on mis-parented cities (category a only)
-// It's idempotent - running it twice on the same data has the same effect as running it once
-func RepairWithApply(ctx context.Context, db *database.DB, auditRepo *database.AuditRepository, regionRepo *database.RegionRepository, mapboxService services.MapboxServiceInterface) (*RepairResult, Counts, error) {
+// RepairOptions narrows an --apply run.
+type RepairOptions struct {
+	// CityIDs, when non-empty, restricts repairs to these city IDs.
+	CityIDs []string
+}
+
+type repairOutcome int
+
+const (
+	outcomeRepaired repairOutcome = iota
+	outcomeNoOp
+)
+
+// errManualReview marks a city that must be left for manual review (as opposed
+// to an operational failure).
+type errManualReview struct{ reason string }
+
+func (e *errManualReview) Error() string { return e.reason }
+
+func manualReview(format string, args ...any) error {
+	return &errManualReview{reason: fmt.Sprintf(format, args...)}
+}
+
+// RepairWithApply repairs category (a) mis-parented cities: cities attached to a
+// county in the wrong state. Each city is repaired in its own transaction and is
+// idempotent: once reparented, the city no longer appears as mis-parented.
+// Categories (b) and (c) are never modified.
+func RepairWithApply(ctx context.Context, db *database.DB, mapboxService services.MapboxServiceInterface, opts RepairOptions) (*RepairResult, error) {
 	result := &RepairResult{
 		Repaired: []string{},
+		NoOp:     []string{},
 		Skipped:  []string{},
 		Errors:   []string{},
 	}
 
-	// First run the audit to get all issues
 	issues, counts, err := Run(ctx, db)
 	if err != nil {
-		return result, counts, err
+		return result, err
+	}
+	result.Issues = issues
+	result.Counts = counts
+
+	only := make(map[string]bool, len(opts.CityIDs))
+	for _, id := range opts.CityIDs {
+		only[id] = true
 	}
 
-	// Deduplicate by city ID to avoid processing the same city multiple times
-	seenCities := make(map[string]bool)
-	for _, issue := range issues {
-		if issue.Type == "city" && issue.Category == "a" {
-			// Skip if we've already processed this city
-			if seenCities[issue.RegionID] {
-				continue
-			}
-			seenCities[issue.RegionID] = true
+	regionRepo := database.NewRegionRepository(db)
 
-			// This is a mis-parented city - try to repair it
-			err := repairCity(ctx, db, regionRepo, mapboxService, issue.RegionID)
-			if err != nil {
-				result.Skipped = append(result.Skipped, fmt.Sprintf("%s: %v", issue.RegionID, err))
-				slog.Info("Skipped city repair", "city_id", issue.RegionID, "reason", err)
-			} else {
-				result.Repaired = append(result.Repaired, issue.RegionID)
-				slog.Info("Repaired city", "city_id", issue.RegionID)
-			}
+	// Deduplicate by city ID: one city can carry several category (a) findings.
+	seen := make(map[string]bool)
+	for _, issue := range issues {
+		if issue.Type != "city" || issue.Category != "a" || seen[issue.RegionID] {
+			continue
+		}
+		seen[issue.RegionID] = true
+		if len(only) > 0 && !only[issue.RegionID] {
+			continue
+		}
+
+		outcome, err := repairCity(ctx, db, regionRepo, mapboxService, issue.RegionID)
+		var review *errManualReview
+		switch {
+		case errors.As(err, &review):
+			result.Skipped = append(result.Skipped, fmt.Sprintf("%s (%s): %s", issue.RegionID, issue.Name, review.reason))
+			slog.Info("skipped city repair", "city_id", issue.RegionID, "reason", review.reason)
+		case err != nil:
+			result.Errors = append(result.Errors, fmt.Sprintf("%s (%s): %v", issue.RegionID, issue.Name, err))
+			slog.Error("city repair failed", "city_id", issue.RegionID, "error", err)
+		case outcome == outcomeNoOp:
+			result.NoOp = append(result.NoOp, issue.RegionID)
+		default:
+			result.Repaired = append(result.Repaired, issue.RegionID)
+			slog.Info("repaired city", "city_id", issue.RegionID)
 		}
 	}
 
-	return result, counts, nil
+	return result, nil
 }
 
-func repairCity(ctx context.Context, db *database.DB, regionRepo *database.RegionRepository, mapboxService services.MapboxServiceInterface, cityID string) error {
-	// Get the city with its geometry and current parent
-	query := `
-		SELECT city.id, city.name, city.geometry, city.parent_region_id,
-			county.id AS county_id, county.name AS county_name, state.id AS state_id, state.name AS state_name
+type cityLocation struct {
+	name        string
+	lng, lat    float64
+	oldCountyID string
+	oldStateID  string
+}
+
+func repairCity(ctx context.Context, db *database.DB, regionRepo *database.RegionRepository, mapboxService services.MapboxServiceInterface, cityID string) (repairOutcome, error) {
+	var loc cityLocation
+	var lng, lat sql.NullFloat64
+	var countyID, stateID sql.NullString
+	err := db.QueryRowContext(ctx, `
+		SELECT city.name,
+			CASE WHEN city.geometry IS NULL THEN NULL ELSE ST_X(ST_PointOnSurface(city.geometry)) END,
+			CASE WHEN city.geometry IS NULL THEN NULL ELSE ST_Y(ST_PointOnSurface(city.geometry)) END,
+			county.id, state.id
 		FROM geographic_regions city
-		LEFT JOIN geographic_regions county ON city.parent_region_id = county.id
-		LEFT JOIN geographic_regions state ON county.parent_region_id = state.id
+		LEFT JOIN geographic_regions county ON city.parent_region_id = county.id AND county.region_type = 'county'
+		LEFT JOIN geographic_regions state ON county.parent_region_id = state.id AND state.region_type = 'state'
 		WHERE city.id = ? AND city.region_type = 'city'
-	`
-
-	var cityIDResult, cityName string
-	var geometry sql.NullString
-	var parentRegionID sql.NullString
-	var currentCountyID, currentCountyName sql.NullString
-	var currentStateID, currentStateName sql.NullString
-
-	err := db.QueryRowContext(ctx, query, cityID).Scan(
-		&cityIDResult, &cityName, &geometry, &parentRegionID,
-		&currentCountyID, &currentCountyName, &currentStateID, &currentStateName,
-	)
+	`, cityID).Scan(&loc.name, &lng, &lat, &countyID, &stateID)
 	if err != nil {
-		return fmt.Errorf("failed to query city: %w", err)
+		return 0, fmt.Errorf("failed to load city: %w", err)
+	}
+	if !lng.Valid || !lat.Valid {
+		return 0, manualReview("city has no geometry; correct state cannot be determined")
+	}
+	if !countyID.Valid || !stateID.Valid {
+		return 0, manualReview("parent chain does not resolve city→county→state; needs manual review")
+	}
+	loc.lng, loc.lat = lng.Float64, lat.Float64
+	loc.oldCountyID, loc.oldStateID = countyID.String, stateID.String
+
+	// (1) Correct state from geometry. Refuse to guess when ambiguous.
+	type stateRow struct{ id, name string }
+	rows, err := db.QueryContext(ctx, `
+		SELECT s.id, s.name FROM geographic_regions s
+		WHERE s.region_type = 'state' AND s.geometry IS NOT NULL
+		AND ST_Contains(s.geometry, (SELECT ST_PointOnSurface(geometry) FROM geographic_regions WHERE id = ?))
+		LIMIT 2
+	`, cityID)
+	if err != nil {
+		return 0, fmt.Errorf("failed to query containing states: %w", err)
+	}
+	var states []stateRow
+	for rows.Next() {
+		var s stateRow
+		if scanErr := rows.Scan(&s.id, &s.name); scanErr != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("failed to scan state: %w", scanErr)
+		}
+		states = append(states, s)
+	}
+	if err = rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, fmt.Errorf("failed to read states: %w", err)
+	}
+	if err = rows.Close(); err != nil {
+		return 0, fmt.Errorf("failed to close states: %w", err)
+	}
+	switch len(states) {
+	case 0:
+		return 0, manualReview("no state geometry contains the city; correct state cannot be determined")
+	case 1:
+	default:
+		return 0, manualReview("more than one state geometry contains the city; ambiguous")
+	}
+	correct := states[0]
+
+	if correct.id == loc.oldStateID {
+		return outcomeNoOp, nil
 	}
 
-	if !geometry.Valid {
-		return fmt.Errorf("city has no geometry")
-	}
-
-	// Find the correct state by querying states that contain the city's point-on-surface
-	stateQuery := `
-		SELECT s.id, s.name FROM geographic_regions s, geographic_regions c
-		WHERE c.id = ?
-		AND s.region_type = 'state'
-		AND s.geometry IS NOT NULL
-		AND c.geometry IS NOT NULL
-		AND ST_Contains(s.geometry, ST_PointOnSurface(c.geometry))
+	// (2) Correct county: an existing county under the correct state whose
+	// boundary contains the city, otherwise resolve it from the city's location
+	// (outside the transaction, since it is an external call).
+	var existingCountyID sql.NullString
+	err = db.QueryRowContext(ctx, `
+		SELECT c.id FROM geographic_regions c
+		WHERE c.region_type = 'county' AND c.parent_region_id = ? AND c.geometry IS NOT NULL
+		AND ST_Contains(c.geometry, (SELECT ST_PointOnSurface(geometry) FROM geographic_regions WHERE id = ?))
+		ORDER BY c.id
 		LIMIT 1
-	`
+	`, correct.id, cityID).Scan(&existingCountyID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("failed to query containing county: %w", err)
+	}
 
-	var correctStateID, correctStateName string
-	err = db.QueryRowContext(ctx, stateQuery, cityID).Scan(&correctStateID, &correctStateName)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return fmt.Errorf("could not determine correct state from geometry")
+	var boundary *services.CountyBoundary
+	if !existingCountyID.Valid {
+		boundary, err = mapboxService.GetCountyForCoordinates(ctx, loc.lat, loc.lng, correct.name)
+		if err != nil {
+			return 0, fmt.Errorf("county lookup for city location failed: %w", err)
 		}
-		return fmt.Errorf("failed to query correct state: %w", err)
+		var contains sql.NullBool
+		err = db.QueryRowContext(ctx, `
+			SELECT ST_Contains(ST_GeomFromGeoJSON(?), ST_PointOnSurface(geometry))
+			FROM geographic_regions WHERE id = ?
+		`, boundary.GeoJSON, cityID).Scan(&contains)
+		if err != nil {
+			return 0, fmt.Errorf("failed to verify county boundary: %w", err)
+		}
+		if !contains.Valid || !contains.Bool {
+			return 0, manualReview("resolved county %q boundary does not contain the city", boundary.Name)
+		}
 	}
 
-	// If already in the correct state, no repair needed (idempotent)
-	if currentStateID.Valid && currentStateID.String == correctStateID {
-		return nil
-	}
-
-	if !currentCountyID.Valid {
-		return fmt.Errorf("city has no parent county")
-	}
-
-	// All changes within one transaction per city
+	// (3)+(4)+audit: one transaction per city, including county creation.
 	err = db.Transaction(ctx, func(tx *sql.Tx) error {
-		// Find the correct county under the correct state
-		// First, look for an existing county that geometrically contains the city
-		var correctCountyID string
-		err := tx.QueryRowContext(ctx, `
-			SELECT c.id FROM geographic_regions c
-			WHERE c.region_type = 'county' AND c.parent_region_id = ?
-			AND c.geometry IS NOT NULL
-			AND ST_Contains(c.geometry, ST_PointOnSurface(
-				(SELECT geometry FROM geographic_regions WHERE id = ?)
-			))
-			LIMIT 1
-		`, correctStateID, cityID).Scan(&correctCountyID)
-
-		// If no containing county found, create one using Mapbox/OSM
-		if err == sql.ErrNoRows {
-			// Get city's centroid for Nominatim reverse-geocoding
-			centroidQuery := `
-				SELECT ST_X(ST_Centroid(geometry)), ST_Y(ST_Centroid(geometry))
-				FROM geographic_regions WHERE id = ?
-			`
-			var lat, lng float64
-			err := tx.QueryRowContext(ctx, centroidQuery, cityID).Scan(&lng, &lat)
-			if err != nil {
-				return fmt.Errorf("failed to get city centroid: %w", err)
-			}
-
-			// Use Mapbox to fetch the county boundary
-			countyBoundary, err := mapboxService.GetCountyBoundary(ctx, currentCountyName.String, correctStateName, lat, lng)
-			if err != nil {
-				return fmt.Errorf("failed to get county boundary from mapbox: %w", err)
-			}
-
-			// Create the new county with geometry
-			newCounty := &models.GeographicRegion{
-				Name:           countyBoundary.Name,
-				RegionType:     models.RegionTypeCounty,
-				ParentRegionID: &correctStateID,
-			}
-
-			err = regionRepo.Create(ctx, newCounty, countyBoundary.GeoJSON)
-			if err != nil {
-				return fmt.Errorf("failed to create county region: %w", err)
-			}
-
-			correctCountyID = newCounty.ID
-			slog.Info("created new county during repair", "county_name", newCounty.Name, "county_id", newCounty.ID, "state_id", correctStateID)
-		} else if err != nil {
-			return fmt.Errorf("failed to query correct county: %w", err)
+		// Re-check the city is still where we found it (concurrent edits / reruns).
+		var currentParent string
+		if err := tx.QueryRowContext(ctx, `SELECT parent_region_id FROM geographic_regions WHERE id = ? FOR UPDATE`, cityID).Scan(&currentParent); err != nil {
+			return fmt.Errorf("failed to lock city: %w", err)
+		}
+		if currentParent != loc.oldCountyID {
+			return manualReview("city parent changed during repair; re-run the audit")
 		}
 
-		// Update the city's parent
-		_, err = tx.ExecContext(ctx, `
-			UPDATE geographic_regions SET parent_region_id = ? WHERE id = ?
-		`, correctCountyID, cityID)
+		newCountyID := existingCountyID.String
+		createdCounty := false
+		if !existingCountyID.Valid {
+			existing, err := regionRepo.GetByNameTypeAndParentForUpdate(ctx, tx, boundary.Name, models.RegionTypeCounty, correct.id)
+			switch {
+			case err == nil:
+				newCountyID = existing.ID
+			case errors.Is(err, database.ErrRegionNotFound):
+				county := &models.GeographicRegion{
+					Name:           boundary.Name,
+					RegionType:     models.RegionTypeCounty,
+					ParentRegionID: &correct.id,
+				}
+				if err := regionRepo.CreateTx(ctx, tx, county, boundary.GeoJSON); err != nil {
+					return fmt.Errorf("failed to create county: %w", err)
+				}
+				newCountyID = county.ID
+				createdCounty = true
+			default:
+				return fmt.Errorf("failed to look up county: %w", err)
+			}
+		}
+
+		if _, err := tx.ExecContext(ctx, `UPDATE geographic_regions SET parent_region_id = ? WHERE id = ?`, newCountyID, cityID); err != nil {
+			return fmt.Errorf("failed to reparent city: %w", err)
+		}
+
+		removed, err := fixMemberships(ctx, tx, cityID, loc.oldCountyID, loc.oldStateID, newCountyID, correct.id)
 		if err != nil {
-			return fmt.Errorf("failed to update city parent: %w", err)
+			return err
 		}
 
-		// Clean up stale user_regions for the old county/state (ancestor rows only)
-		// Only delete if we're moving to a different state (cross-state repair)
-		if currentStateID.Valid && currentStateID.String != correctStateID {
-			// Get all users who belong to this city
-			rows, err := tx.QueryContext(ctx, `
-				SELECT DISTINCT user_id FROM user_regions WHERE region_id = ?
-			`, cityID)
-			if err != nil {
-				return fmt.Errorf("failed to query users in city: %w", err)
-			}
-
-			usersInCity := make([]string, 0)
-			for rows.Next() {
-				var userID string
-				if err := rows.Scan(&userID); err != nil {
-					_ = rows.Close()
-					return err
-				}
-				usersInCity = append(usersInCity, userID)
-			}
-			if err := rows.Err(); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			if err := rows.Close(); err != nil {
-				return fmt.Errorf("failed to close rows: %w", err)
-			}
-
-			// For each user, delete old county/state entries only if no other cities in those regions
-			for _, userID := range usersInCity {
-				// Delete old county entry only if user has no other cities in that county
-				_, err := tx.ExecContext(ctx, `
-					DELETE FROM user_regions
-					WHERE user_id = ? AND region_id = ?
-					AND NOT EXISTS (
-						SELECT 1 FROM user_regions ur2
-						JOIN geographic_regions city2 ON ur2.region_id = city2.id
-						WHERE ur2.user_id = ? AND city2.region_type = 'city'
-						AND city2.parent_region_id = ?
-						AND city2.id != ?
-					)
-				`, userID, currentCountyID.String, userID, currentCountyID.String, cityID)
-				if err != nil {
-					return fmt.Errorf("failed to delete stale county user_regions: %w", err)
-				}
-
-				// Delete old state entry only if user has no other regions in that state
-				_, err = tx.ExecContext(ctx, `
-					DELETE FROM user_regions
-					WHERE user_id = ? AND region_id = ?
-					AND NOT EXISTS (
-						SELECT 1 FROM user_regions ur2
-						JOIN geographic_regions r2 ON ur2.region_id = r2.id
-						WHERE ur2.user_id = ? AND r2.parent_region_id = ?
-						AND r2.id != ?
-					)
-				`, userID, currentStateID.String, userID, currentStateID.String, currentCountyID.String)
-				if err != nil {
-					return fmt.Errorf("failed to delete stale state user_regions: %w", err)
-				}
-			}
-		}
-
-		// Log the repair - audit log is part of this transaction
-		auditLogID := uuid.New().String()
-		createdAt := time.Now().UTC()
-		details := map[string]interface{}{
-			"city_name":  cityName,
-			"old_state":  currentStateID.String,
-			"new_state":  correctStateID,
-			"old_county": currentCountyID.String,
-			"new_county": correctCountyID,
-		}
-		detailsJSON, err := json.Marshal(details)
+		details, err := json.Marshal(map[string]any{
+			"city_name":                  loc.name,
+			"old_county_id":              loc.oldCountyID,
+			"old_state_id":               loc.oldStateID,
+			"new_county_id":              newCountyID,
+			"new_state_id":               correct.id,
+			"county_created":             createdCounty,
+			"stale_user_regions_removed": removed,
+		})
 		if err != nil {
-			detailsJSON = []byte("{}")
+			return fmt.Errorf("failed to encode audit details: %w", err)
 		}
-
-		resourceType := "region"
-		_, err = tx.ExecContext(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO audit_log (id, user_id, action, resource_type, resource_id, details, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, auditLogID, nil, models.AuditActionRegionRepaired, resourceType, cityID, detailsJSON, createdAt)
-		if err != nil {
-			return fmt.Errorf("failed to log repair: %w", err)
+			VALUES (?, NULL, ?, 'region', ?, ?, ?)
+		`, uuid.New().String(), models.AuditActionRegionRepaired, cityID, string(details), time.Now().UTC()); err != nil {
+			return fmt.Errorf("failed to write audit entry: %w", err)
 		}
-
 		return nil
 	})
+	if err != nil {
+		return 0, err
+	}
+	return outcomeRepaired, nil
+}
 
-	return err
+// fixMemberships updates ancestor membership rows for members of the repaired
+// city, inside the repair transaction. The reparent must already have been
+// applied. user_regions has no provenance column, so "created only as an
+// ancestor row" is inferred conservatively. An old county/state row is removed
+// only when it is non-admin and the user has no membership anywhere else under
+// that region (outside the repaired city's own subtree). Admin rows and rows
+// backed by any other membership are kept. Members also get ancestor rows for
+// the new county and state, mirroring what verification creates.
+// It returns the number of rows removed.
+func fixMemberships(ctx context.Context, tx *sql.Tx, cityID, oldCountyID, oldStateID, newCountyID, newStateID string) (int, error) {
+	type member struct{ userID, status string }
+	rows, err := tx.QueryContext(ctx, `SELECT user_id, verification_status FROM user_regions WHERE region_id = ?`, cityID)
+	if err != nil {
+		return 0, fmt.Errorf("failed to list city members: %w", err)
+	}
+	var members []member
+	for rows.Next() {
+		var m member
+		if scanErr := rows.Scan(&m.userID, &m.status); scanErr != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("failed to scan city member: %w", scanErr)
+		}
+		members = append(members, m)
+	}
+	if err = rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, fmt.Errorf("failed to read city members: %w", err)
+	}
+	if err = rows.Close(); err != nil {
+		return 0, fmt.Errorf("failed to close city members: %w", err)
+	}
+
+	removed := 0
+	for _, m := range members {
+		keepCounty, keepState, err := otherMemberships(ctx, tx, m.userID, cityID, oldCountyID, oldStateID)
+		if err != nil {
+			return 0, err
+		}
+		for _, stale := range []struct {
+			regionID string
+			keep     bool
+		}{{oldCountyID, keepCounty}, {oldStateID, keepState}} {
+			if stale.keep {
+				continue
+			}
+			res, err := tx.ExecContext(ctx, `DELETE FROM user_regions WHERE user_id = ? AND region_id = ? AND is_admin = FALSE`, m.userID, stale.regionID)
+			if err != nil {
+				return 0, fmt.Errorf("failed to delete stale membership: %w", err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return 0, fmt.Errorf("failed to count deleted memberships: %w", err)
+			}
+			removed += int(n)
+		}
+
+		for _, regionID := range []string{newCountyID, newStateID} {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status, verified_at)
+				VALUES (?, ?, ?, FALSE, ?, ?)
+				ON DUPLICATE KEY UPDATE id = id
+			`, uuid.New().String(), m.userID, regionID, m.status, time.Now().UTC()); err != nil {
+				return 0, fmt.Errorf("failed to add ancestor membership: %w", err)
+			}
+		}
+	}
+	return removed, nil
+}
+
+// otherMemberships reports whether the user has a membership, outside the
+// repaired city's subtree, that sits under the old county / old state.
+func otherMemberships(ctx context.Context, tx *sql.Tx, userID, cityID, oldCountyID, oldStateID string) (underCounty, underState bool, err error) {
+	rows, err := tx.QueryContext(ctx, `SELECT region_id FROM user_regions WHERE user_id = ?`, userID)
+	if err != nil {
+		return false, false, fmt.Errorf("failed to list user memberships: %w", err)
+	}
+	var regionIDs []string
+	for rows.Next() {
+		var id string
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			_ = rows.Close()
+			return false, false, fmt.Errorf("failed to scan membership: %w", scanErr)
+		}
+		regionIDs = append(regionIDs, id)
+	}
+	if err = rows.Err(); err != nil {
+		_ = rows.Close()
+		return false, false, fmt.Errorf("failed to read memberships: %w", err)
+	}
+	if err = rows.Close(); err != nil {
+		return false, false, fmt.Errorf("failed to close memberships: %w", err)
+	}
+
+	for _, id := range regionIDs {
+		if id == oldCountyID || id == oldStateID {
+			continue // these are the candidates for removal, not evidence to keep them
+		}
+		// Walk up the ancestor chain (bounded; hierarchy is at most 6 deep).
+		inCity, sawCounty, sawState := false, false, false
+		cur := sql.NullString{String: id, Valid: true}
+		for depth := 0; cur.Valid && depth < 10; depth++ {
+			if cur.String == cityID {
+				inCity = true
+				break
+			}
+			if cur.String == oldCountyID && depth > 0 {
+				sawCounty = true
+			}
+			if cur.String == oldStateID && depth > 0 {
+				sawState = true
+			}
+			var parent sql.NullString
+			if err = tx.QueryRowContext(ctx, `SELECT parent_region_id FROM geographic_regions WHERE id = ?`, cur.String).Scan(&parent); err != nil {
+				return false, false, fmt.Errorf("failed to walk region ancestors: %w", err)
+			}
+			cur = parent
+		}
+		if inCity {
+			continue
+		}
+		underCounty = underCounty || sawCounty
+		underState = underState || sawState
+	}
+	return underCounty, underState, nil
 }

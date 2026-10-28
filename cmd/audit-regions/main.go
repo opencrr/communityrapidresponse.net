@@ -34,35 +34,27 @@ func main() {
 
 	slog.Info("connected to database, starting audit...", "env", *envFlag, "apply", *applyFlag)
 
-	var issues []audit.Issue
-	var counts audit.Counts
-	var repairResult *audit.RepairResult
-
 	if *applyFlag {
-		// Run repair with apply
-		regionRepo := database.NewRegionRepository(db)
-		auditRepo := database.NewAuditRepository(db)
 		mapboxService := services.NewMapboxService(&cfg.Mapbox)
-		repairResult, counts, err = audit.RepairWithApply(ctx, db, auditRepo, regionRepo, mapboxService)
+		result, err := audit.RepairWithApply(ctx, db, mapboxService, audit.RepairOptions{})
 		if err != nil {
 			slog.Error("repair failed", "error", err)
 			os.Exit(1)
 		}
-	} else {
-		// Run audit in read-only mode
-		issues, counts, err = audit.Run(ctx, db)
-		if err != nil {
-			slog.Error("audit failed", "error", err)
+		printRepairResults(result)
+		if len(result.Errors) > 0 {
 			os.Exit(1)
 		}
+		return
 	}
 
-	// Print results
-	if *applyFlag {
-		printRepairResults(repairResult, counts)
-	} else {
-		printResults(issues, counts)
+	// Dry-run: read-only audit
+	issues, counts, err := audit.Run(ctx, db)
+	if err != nil {
+		slog.Error("audit failed", "error", err)
+		os.Exit(1)
 	}
+	printResults(issues, counts)
 }
 
 func printResults(issues []audit.Issue, counts audit.Counts) {
@@ -90,7 +82,7 @@ func printResults(issues []audit.Issue, counts audit.Counts) {
 	fmt.Printf("Total issues: %d\n", len(issues))
 }
 
-func printRepairResults(result *audit.RepairResult, counts audit.Counts) {
+func printRepairResults(result *audit.RepairResult) {
 	fmt.Println("\n========== REPAIR RESULTS ==========")
 
 	if len(result.Repaired) > 0 {
@@ -98,6 +90,10 @@ func printRepairResults(result *audit.RepairResult, counts audit.Counts) {
 		for _, id := range result.Repaired {
 			fmt.Printf("  - %s\n", id)
 		}
+	}
+
+	if len(result.NoOp) > 0 {
+		fmt.Printf("ℹ️  %d flagged cities already under the correct state (no change made)\n", len(result.NoOp))
 	}
 
 	if len(result.Skipped) > 0 {
@@ -108,19 +104,34 @@ func printRepairResults(result *audit.RepairResult, counts audit.Counts) {
 	}
 
 	if len(result.Errors) > 0 {
-		fmt.Printf("❌ Errors repairing %d cities:\n", len(result.Errors))
+		fmt.Printf("❌ Errors repairing %d cities (rolled back):\n", len(result.Errors))
 		for _, err := range result.Errors {
 			fmt.Printf("  - %s\n", err)
 		}
 	}
 
 	if len(result.Repaired) == 0 && len(result.Skipped) == 0 && len(result.Errors) == 0 {
-		fmt.Println("ℹ️  No repairs needed (all cities are correctly parented)")
+		fmt.Println("ℹ️  No repairs needed")
+	}
+
+	// Categories (b) and (c) are report-only: print their per-region detail.
+	manual := 0
+	for _, issue := range result.Issues {
+		if issue.Category != "b" && issue.Category != "c" {
+			continue
+		}
+		if manual == 0 {
+			fmt.Println("\n========== REPORT-ONLY FINDINGS (MANUAL REVIEW REQUIRED) ==========")
+			fmt.Println("Categories (b) and (c) are never modified by --apply; review each region by hand.")
+		}
+		manual++
+		fmt.Printf("\n[%s] Region ID: %s\nType: %s\nName: %s\nParent Chain: %s\nReason: %s\n",
+			issue.Category, issue.RegionID, issue.Type, issue.Name, issue.ParentChain, issue.Reason)
 	}
 
 	fmt.Println("\n========== ISSUE CATEGORIES ==========")
-	fmt.Printf("Cities with bad geometry (category a): %d\n", counts.CitiesWithBadGeometry)
-	fmt.Printf("Cities with bad state suffix: %d\n", counts.CitiesWithBadSuffix)
-	fmt.Printf("Regions not contained by parent (category b - requires manual review): %d\n", counts.RegionsNotContained)
-	fmt.Printf("Duplicate county names (category c - requires manual review): %d\n", counts.DuplicateCountyNames)
+	fmt.Printf("Cities with bad geometry (category a): %d\n", result.Counts.CitiesWithBadGeometry)
+	fmt.Printf("Cities with bad state suffix (category a): %d\n", result.Counts.CitiesWithBadSuffix)
+	fmt.Printf("Regions not contained by parent (category b - manual review): %d\n", result.Counts.RegionsNotContained)
+	fmt.Printf("Duplicate county names (category c - manual review): %d\n", result.Counts.DuplicateCountyNames)
 }
