@@ -591,26 +591,9 @@ func (r *GroupRepository) AddMember(ctx context.Context, groupID, userID string,
 			return err
 		}
 
-		// Determine access tier based on is_admin status
-		var accessTier models.AccessTier
-		if isAdmin {
-			accessTier = models.AccessTierAdminOnly
-		} else {
-			// Check if user is postcard_verified to determine resident vs member tier
-			var isPostcardVerified bool
-			if err := tx.QueryRowContext(ctx, "SELECT postcard_verified FROM users WHERE id = ?", userID).Scan(&isPostcardVerified); err != nil {
-				return fmt.Errorf("check user verification: %w", err)
-			}
-			if isPostcardVerified {
-				accessTier = models.AccessTierResident
-			} else {
-				accessTier = models.AccessTierMember
-			}
-		}
-
-		// Insert placeholder encrypted_secret_keys for the user's access tier
+		// Insert placeholder encrypted_secret_keys for all applicable access tiers
 		secretRepo := NewEncryptedSecretRepository(r.db)
-		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID, accessTier); err != nil {
+		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
 			return fmt.Errorf("insert membership placeholders: %w", err)
 		}
 
@@ -998,21 +981,9 @@ func (r *GroupRepository) JoinViaInviteLink(ctx context.Context, token, userID s
 			return fmt.Errorf("insert membership: %w", err)
 		}
 
-		// Determine access tier based on user's postcard_verified status
-		var isPostcardVerified bool
-		if err := tx.QueryRowContext(ctx, "SELECT postcard_verified FROM users WHERE id = ?", userID).Scan(&isPostcardVerified); err != nil {
-			return fmt.Errorf("check user verification: %w", err)
-		}
-		var accessTier models.AccessTier
-		if isPostcardVerified {
-			accessTier = models.AccessTierResident
-		} else {
-			accessTier = models.AccessTierMember
-		}
-
-		// Insert placeholder encrypted_secret_keys for the user's access tier
+		// Insert placeholder encrypted_secret_keys for all applicable access tiers
 		secretRepo := NewEncryptedSecretRepository(r.db)
-		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, link.GroupID, accessTier); err != nil {
+		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, link.GroupID); err != nil {
 			return fmt.Errorf("insert membership placeholders: %w", err)
 		}
 
@@ -1366,21 +1337,9 @@ func (r *GroupRepository) AcceptInvitation(ctx context.Context, invitationID, us
 			return fmt.Errorf("insert membership: %w", err)
 		}
 
-		// Determine access tier based on user's postcard_verified status
-		var isPostcardVerified bool
-		if err := tx.QueryRowContext(ctx, "SELECT postcard_verified FROM users WHERE id = ?", userID).Scan(&isPostcardVerified); err != nil {
-			return fmt.Errorf("check user verification: %w", err)
-		}
-		var accessTier models.AccessTier
-		if isPostcardVerified {
-			accessTier = models.AccessTierResident
-		} else {
-			accessTier = models.AccessTierMember
-		}
-
-		// Insert placeholder encrypted_secret_keys for the user's access tier
+		// Insert placeholder encrypted_secret_keys for all applicable access tiers
 		secretRepo := NewEncryptedSecretRepository(r.db)
-		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, invitation.GroupID, accessTier); err != nil {
+		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, invitation.GroupID); err != nil {
 			return fmt.Errorf("insert membership placeholders: %w", err)
 		}
 
@@ -1465,6 +1424,7 @@ func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) 
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("iterate founding members: %w", err)
 		}
+		rows.Close()
 
 		// Promote founding members to admin
 		_, err = tx.ExecContext(ctx,
@@ -1478,7 +1438,7 @@ func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) 
 		// Insert membership placeholders for each promoted user (now admin tier)
 		secretRepo := NewEncryptedSecretRepository(r.db)
 		for _, userID := range foundingUserIDs {
-			if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID, models.AccessTierAdminOnly); err != nil {
+			if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
 				return fmt.Errorf("insert membership placeholders for user %s: %w", userID, err)
 			}
 		}
@@ -1611,9 +1571,9 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 				return fmt.Errorf("promote to trusted: %w", err)
 			}
 
-			// Insert membership placeholders for trusted-tier secrets
+			// Insert membership placeholders for all applicable access tiers
 			secretRepo := NewEncryptedSecretRepository(r.db)
-			if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, vouchedUserID, groupID, models.AccessTierTrusted); err != nil {
+			if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, vouchedUserID, groupID); err != nil {
 				return fmt.Errorf("insert membership placeholders: %w", err)
 			}
 

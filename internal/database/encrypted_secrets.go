@@ -311,7 +311,7 @@ func (r *EncryptedSecretRepository) SubmitRekey(ctx context.Context, secretID, t
 // signal groups owned by the group that have the specified access_tier.
 // Only inserts if the user has a user_encryption_keys row; otherwise rotation would wedge.
 // Uses INSERT IGNORE semantics to handle duplicates idempotently.
-func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Context, tx *sql.Tx, userID, groupID string, accessTier models.AccessTier) error {
+func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Context, tx *sql.Tx, userID, groupID string) error {
 	// Check if user has encryption keys
 	var hasKeys int
 	if err := tx.QueryRowContext(ctx, "SELECT 1 FROM user_encryption_keys WHERE user_id = ?", userID).Scan(&hasKeys); err != nil {
@@ -321,21 +321,61 @@ func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Con
 		return fmt.Errorf("check user encryption keys: %w", err)
 	}
 
-	// Convert access tier to string for SQL query
-	tierStr := string(accessTier)
+	// Get user's postcard_verified status
+	var isPostcardVerified bool
+	if err := tx.QueryRowContext(ctx, "SELECT postcard_verified FROM users WHERE id = ?", userID).Scan(&isPostcardVerified); err != nil {
+		return fmt.Errorf("check user postcard_verified: %w", err)
+	}
 
-	// Find all encrypted secrets for signal groups owned by this group with the matching access tier
-	// and insert placeholder rows with empty wrapped_dek and rekey_needed=TRUE.
-	query := `
-		INSERT IGNORE INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at)
-		SELECT es.id, ?, '', TRUE, NOW()
-		FROM encrypted_secrets es
-		INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
-		WHERE sg.owner_group_id = ? AND sg.access_tier = ?
-	`
+	// Get user's group membership status (is_admin, trust_level)
+	var isAdmin bool
+	var trustLevel sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		"SELECT is_admin, trust_level FROM group_members WHERE group_id = ? AND user_id = ?",
+		groupID, userID,
+	).Scan(&isAdmin, &trustLevel); err != nil {
+		return fmt.Errorf("check group membership: %w", err)
+	}
 
-	_, err := tx.ExecContext(ctx, query, userID, groupID, tierStr)
-	return err
+	// Determine which tiers this user meets
+	tiersToInsert := []models.AccessTier{}
+
+	// Everyone who is a member meets the "member" tier
+	tiersToInsert = append(tiersToInsert, models.AccessTierMember)
+
+	// Postcard-verified members also meet the "resident" tier
+	if isPostcardVerified {
+		tiersToInsert = append(tiersToInsert, models.AccessTierResident)
+	}
+
+	// Trusted members (trust_level='trusted' OR is_admin) meet the "trusted" tier
+	isTrusted := trustLevel.Valid && trustLevel.String == "trusted"
+	if isTrusted || isAdmin {
+		tiersToInsert = append(tiersToInsert, models.AccessTierTrusted)
+	}
+
+	// Admins meet the "admin_only" tier
+	if isAdmin {
+		tiersToInsert = append(tiersToInsert, models.AccessTierAdminOnly)
+	}
+
+	// Insert placeholders for each tier the user meets
+	for _, tier := range tiersToInsert {
+		tierStr := string(tier)
+		query := `
+			INSERT IGNORE INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at)
+			SELECT es.id, ?, '', TRUE, NOW()
+			FROM encrypted_secrets es
+			INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
+			WHERE sg.owner_group_id = ? AND sg.access_tier = ?
+		`
+
+		if _, err := tx.ExecContext(ctx, query, userID, groupID, tierStr); err != nil {
+			return fmt.Errorf("insert membership placeholders for tier %s: %w", tier, err)
+		}
+	}
+
+	return nil
 }
 
 // PendingRekey represents a pending re-key operation

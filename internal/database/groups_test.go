@@ -4226,18 +4226,9 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user3)
 		}()
 
-		// Add user3 to the group
-		if err := grpRepo.AddMember(ctx, groupID, user3, false, false); err != nil {
-			t.Fatalf("AddMember user3 failed: %v", err)
-		}
-
-		// user1 is admin, so they can vouch
-		// user3 can vouch if promoted to trusted first, but let's just have user1 vouch twice
-		// Actually, the code checks for unique vouches, so we can't have user1 vouch twice
-		// Let me promote user3 to trusted first
-		if err := grpRepo.CreateTrustVouch(ctx, groupID, user1, user3); err != nil {
-			// If it fails because threshold not met, we'll handle it
-			_ = err
+		// Add user3 to the group as admin so they can vouch
+		if err := grpRepo.AddMember(ctx, groupID, user3, true, false); err != nil {
+			t.Fatalf("AddMember user3 (as admin) failed: %v", err)
 		}
 
 		// Now vouch for user2 (threshold is probably 2, so we need 2 vouches)
@@ -4266,11 +4257,12 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		err = db.QueryRowContext(ctx,
 			"SELECT 1 FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ? AND wrapped_dek = '' AND rekey_needed = TRUE",
 			secretTrusted.ID, user2).Scan()
-		if err == nil {
+		switch err {
+		case nil:
 			t.Logf("✓ user2 has trusted-tier placeholder after promotion")
-		} else if err == sql.ErrNoRows {
-			t.Logf("✗ user2 does NOT have trusted-tier placeholder after promotion (may need manual check)")
-		} else {
+		case sql.ErrNoRows:
+			t.Errorf("user2 does NOT have trusted-tier placeholder after promotion")
+		default:
 			t.Fatalf("Failed to check placeholder: %v", err)
 		}
 	})

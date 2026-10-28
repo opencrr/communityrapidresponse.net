@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
+	"fmt"
 	"testing"
 	"time"
 
@@ -3063,8 +3064,15 @@ func TestInsertMembershipPlaceholders(t *testing.T) {
 	}()
 
 	t.Run("inserts placeholder for member-tier access", func(t *testing.T) {
+		// Add user2 as a non-admin, non-postcard-verified member
 		err := db.Transaction(ctx, func(tx *sql.Tx) error {
-			return secretRepo.InsertMembershipPlaceholders(ctx, tx, user2.ID, group.ID, models.AccessTierMember)
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at) VALUES (?, ?, ?, ?, ?, ?)",
+				uuid.New().String(), group.ID, user2.ID, false, false, time.Now().UTC(),
+			); err != nil {
+				return fmt.Errorf("insert member: %w", err)
+			}
+			return secretRepo.InsertMembershipPlaceholders(ctx, tx, user2.ID, group.ID)
 		})
 		if err != nil {
 			t.Fatalf("InsertMembershipPlaceholders failed: %v", err)
@@ -3099,8 +3107,15 @@ func TestInsertMembershipPlaceholders(t *testing.T) {
 	})
 
 	t.Run("skips user with no encryption keys", func(t *testing.T) {
+		// Add userNoKeys as a member
 		err := db.Transaction(ctx, func(tx *sql.Tx) error {
-			return secretRepo.InsertMembershipPlaceholders(ctx, tx, userNoKeys.ID, group.ID, models.AccessTierMember)
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at) VALUES (?, ?, ?, ?, ?, ?)",
+				uuid.New().String(), group.ID, userNoKeys.ID, false, false, time.Now().UTC(),
+			); err != nil {
+				return fmt.Errorf("insert member: %w", err)
+			}
+			return secretRepo.InsertMembershipPlaceholders(ctx, tx, userNoKeys.ID, group.ID)
 		})
 		if err != nil {
 			t.Fatalf("InsertMembershipPlaceholders failed: %v", err)
@@ -3119,33 +3134,53 @@ func TestInsertMembershipPlaceholders(t *testing.T) {
 		}
 	})
 
-	t.Run("inserts placeholder only for trusted-tier access", func(t *testing.T) {
-		// First, insert placeholders for member tier
+	t.Run("inserts multiple tier placeholders based on membership", func(t *testing.T) {
+		// Create a new user with encryption keys
+		user3 := encCreateUser(t, db, "member_u3")
+		_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
+			UserID: user3.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv3",
+			KeySalt: "salt3_12345678901234", KeyIV: "iv3_123456789012",
+		})
+		defer func() {
+			_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id = ?", user3.ID)
+			_, _ = db.ExecContext(ctx, "DELETE FROM group_members WHERE group_id = ? AND user_id = ?", group.ID, user3.ID)
+			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user3.ID)
+		}()
+
+		// Add user3 as admin (meets all tiers: member, trusted, admin_only)
 		err := db.Transaction(ctx, func(tx *sql.Tx) error {
-			return secretRepo.InsertMembershipPlaceholders(ctx, tx, user2.ID, group.ID, models.AccessTierMember)
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at) VALUES (?, ?, ?, ?, ?, ?)",
+				uuid.New().String(), group.ID, user3.ID, true, false, time.Now().UTC(),
+			); err != nil {
+				return fmt.Errorf("insert admin member: %w", err)
+			}
+			return secretRepo.InsertMembershipPlaceholders(ctx, tx, user3.ID, group.ID)
 		})
 		if err != nil {
-			t.Fatalf("InsertMembershipPlaceholders for member tier failed: %v", err)
+			t.Fatalf("InsertMembershipPlaceholders for admin failed: %v", err)
 		}
 
-		// Then, insert placeholders for trusted tier
-		err = db.Transaction(ctx, func(tx *sql.Tx) error {
-			return secretRepo.InsertMembershipPlaceholders(ctx, tx, user2.ID, group.ID, models.AccessTierTrusted)
-		})
-		if err != nil {
-			t.Fatalf("InsertMembershipPlaceholders for trusted tier failed: %v", err)
-		}
-
-		// Verify placeholder for trusted-tier secret exists
-		var count int
+		// Verify placeholder for both member-tier and trusted-tier secrets exist
+		var countMember, countTrusted int
 		err = db.QueryRowContext(ctx,
 			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ? AND wrapped_dek = '' AND rekey_needed = TRUE",
-			secretTrusted.ID, user2.ID).Scan(&count)
+			secretMember.ID, user3.ID).Scan(&countMember)
+		if err != nil {
+			t.Fatalf("Failed to count member-tier placeholder: %v", err)
+		}
+		if countMember != 1 {
+			t.Errorf("expected 1 placeholder for member-tier secret, found %d", countMember)
+		}
+
+		err = db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ? AND wrapped_dek = '' AND rekey_needed = TRUE",
+			secretTrusted.ID, user3.ID).Scan(&countTrusted)
 		if err != nil {
 			t.Fatalf("Failed to count trusted-tier placeholder: %v", err)
 		}
-		if count != 1 {
-			t.Errorf("expected 1 placeholder for trusted-tier secret, found %d", count)
+		if countTrusted != 1 {
+			t.Errorf("expected 1 placeholder for trusted-tier secret, found %d", countTrusted)
 		}
 	})
 }
