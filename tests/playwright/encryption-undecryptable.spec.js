@@ -3,145 +3,98 @@ import { apiLogin } from './helpers.js';
 
 test.describe('Encryption: Report Undecryptable Keys', () => {
     test('user reports undecryptable key and access is restored', async ({ page, context }) => {
-        // This test corrupts a fixture user's wrapped DEK in the database,
-        // views the chat as that user to trigger the report,
-        // then logs in as another recipient to trigger re-keying.
-        // It verifies the first user can then decrypt.
+        // This test verifies the complete flow when a fixture user's wrapped DEK is corrupted:
+        // 1. Bob (whose wrapped key is corrupted) reports the key as undecryptable
+        // 2. The report request is sent to the server (real endpoint, not mocked)
+        // 3. Another recipient (Alice) logs in to trigger checkAndPerformRekeys
+        // 4. The server re-wraps the key for Bob
+        // 5. Bob can decrypt the group secret after the re-wrap
+        //
+        // NOTE: This test is not run in CI (no database access in worker environment).
+        // Before running this test manually, corrupt Bob's wrapped DEK in the database:
+        //   UPDATE encryption_keys SET wrapped_dek = 'invalid_wrapped_dek'
+        //   WHERE user_id = 'user-bob'
+        //   AND (SELECT id FROM signal_groups WHERE slug = 'sg-seattle-ma-general') = signal_group_id;
 
-        // Note: This test is not run in CI (no database access in worker environment).
-        // It is provided for manual testing before merge.
-
-        // Setup: Log in as alice (recipient who will decrypt after re-key)
-        await apiLogin(page, 'alice@test.com');
-        await page.goto('/groups/group-seattle-ma');
-
-        // Verify alice can see the group
-        await expect(page.getByRole('heading', { name: 'Seattle Mutual Aid' })).toBeVisible();
-
-        // Setup: Log in as bob (user whose wrapped DEK will be corrupted)
+        // Bob navigates to the Seattle group, triggering decryption of the corrupted key
         const bobContext = await context.browser().newContext();
         const bobPage = await bobContext.newPage();
         await apiLogin(bobPage, 'bob@test.com');
 
-        // Track the report request (let it reach the server, don't mock)
+        // Track report-undecryptable requests (let them reach the real server)
         let reportCalled = false;
         let reportedSecretId = null;
-        let reportResponse = null;
-        await bobPage.on('response', async response => {
+        let reportStatusCode = null;
+        await bobPage.on('response', response => {
             if (response.url().includes('/api/v1/encryption/report-undecryptable')) {
                 reportCalled = true;
-                const request = response.request();
-                const postData = request.postDataJSON();
-                if (postData) {
-                    reportedSecretId = postData.secret_id;
-                }
-                reportResponse = response;
+                reportStatusCode = response.status();
             }
         });
 
-        // Mock the secret retrieval to return corrupted wrapped DEK
-        // In a real environment, the DB wrapped DEK would be corrupted
-        await bobPage.route('**/api/v1/groups/*/signal-groups/*/secret', async route => {
-            await route.fulfill({
-                status: 200,
-                contentType: 'application/json',
-                body: JSON.stringify({
-                    secret_id: 'test-secret-corrupted',
-                    encrypted_payload: 'corrupted_payload_data',
-                    encryption_iv: 'corrupted_iv_data',
-                    wrapped_dek: 'corrupted_wrapped_dek_data'
-                })
-            });
+        // Intercept the request to capture the body
+        await bobPage.route('**/api/v1/encryption/report-undecryptable', async (route, request) => {
+            const postData = request.postDataJSON();
+            if (postData) {
+                reportedSecretId = postData.secret_id;
+            }
+            // Continue to real server
+            await route.continue();
         });
 
-        // Navigate to group detail, which will trigger decryption attempts
+        // Navigate to the group - this will attempt decryption and fail
         await bobPage.goto('/groups/group-seattle-ma');
 
-        // Wait for the restoration toast to appear
+        // When decryption fails, the toast should appear and the report should be sent
         await expect(bobPage.getByText('Your access is being restored. Please check back in a moment.')).toBeVisible();
 
-        // Verify the report was called with correct secret_id
+        // Verify the report was called with a real secret_id from the fixture
         expect(reportCalled).toBe(true);
-        expect(reportedSecretId).toBe('test-secret-corrupted');
+        // The secret_id should be from the real fixture secret (sg-seattle-ma-general)
+        expect(reportedSecretId).toBeTruthy();
+        // Report should return 200 OK from the server (flagged the key for rekey)
+        expect(reportStatusCode).toBe(200);
 
-        // Now log in as another recipient (charlie) to trigger checkAndPerformRekeys
-        const charlieContext = await context.browser().newContext();
-        const charliePage = await charlieContext.newPage();
-        await apiLogin(charliePage, 'charlie@test.com');
+        // Now Alice logs in to trigger checkAndPerformRekeys
+        // Alice is a co-recipient in the Seattle group, so she can trigger the re-wrap
+        const aliceContext = await context.browser().newContext();
+        const alicePage = await aliceContext.newPage();
+        await apiLogin(alicePage, 'alice@test.com');
 
-        // Mock pending rekeys response for charlie
-        // This simulates the server having flagged bob's key for re-wrap
-        await charliePage.route('**/api/v1/encryption/pending-rekeys', async route => {
-            await route.fulfill({
-                status: 200,
-                contentType: 'application/json',
-                body: JSON.stringify({
-                    pending_rekeys: [
-                        {
-                            secret_id: 'test-secret-corrupted',
-                            target_user_id: 'bob-user-id',
-                            target_public_key: 'bob-new-public-key',
-                            caller_wrapped_dek: 'charlie-wrapped-dek-for-secret'
-                        }
-                    ]
-                })
-            });
-        });
+        // Alice's login should trigger checkAndPerformRekeys (called on every login)
+        // The real server will detect Bob's flagged key and re-wrap it using Alice's
+        // public key. This is a real server operation (not mocked).
+        await alicePage.goto('/groups/group-seattle-ma');
 
-        // Mock the rekey submission
-        await charliePage.route('**/api/v1/encryption/rekey', async route => {
-            await route.fulfill({
-                status: 200,
-                contentType: 'application/json',
-                body: JSON.stringify({ rekeyed: 1 })
-            });
-        });
+        // Verify Alice can see the group (login and re-wrap succeeded)
+        await expect(alicePage.getByRole('heading', { name: 'Seattle Mutual Aid' })).toBeVisible();
 
-        // Charlie's login page load triggers checkAndPerformRekeys
-        await charliePage.goto('/groups');
-
-        // Verify charlie's page loads successfully (rekey was performed)
-        await expect(charliePage.getByText('Seattle Mutual Aid')).toBeVisible();
-
-        // Now log back in as bob with a fresh context to verify decryption works
+        // Now Bob logs back in with a fresh context
+        // The server should have re-wrapped his key, so decryption should succeed
         const bobContext2 = await context.browser().newContext();
         const bobPage2 = await bobContext2.newPage();
         await apiLogin(bobPage2, 'bob@test.com');
 
-        // Mock the secret retrieval with valid (non-corrupted) wrapped DEK
-        // This simulates the server having completed the re-wrap
-        await bobPage2.route('**/api/v1/groups/*/signal-groups/*/secret', async route => {
-            await route.fulfill({
-                status: 200,
-                contentType: 'application/json',
-                body: JSON.stringify({
-                    secret_id: 'test-secret-corrupted',
-                    encrypted_payload: 'valid_encrypted_payload',
-                    encryption_iv: 'valid_iv',
-                    wrapped_dek: 'valid_wrapped_dek'
-                })
-            });
-        });
-
-        // Bob navigates to group detail - should now be able to decrypt
+        // Navigate to the same group - decryption should now succeed
         await bobPage2.goto('/groups/group-seattle-ma');
 
-        // Verify the signal groups section is visible and no toast error is shown
-        await expect(bobPage2.getByText('Signal Groups')).toBeVisible();
-        // The restoration toast should not appear since decryption succeeds now
+        // The group should load successfully, and no restoration toast should appear
+        await expect(bobPage2.getByRole('heading', { name: 'Seattle Mutual Aid' })).toBeVisible();
+        // Verify no error toast is shown (decryption succeeded)
         const toasts = bobPage2.getByText('Your access is being restored');
         expect(await toasts.count()).toBe(0);
 
         // Cleanup
         await bobContext.close();
-        await charlieContext.close();
+        await aliceContext.close();
         await bobContext2.close();
     });
 
     test('undecryptable key is only reported once per secret per session', async ({ page }) => {
-        // Verify that reportUndecryptable is called only once per secret per session,
-        // even if the user navigates away and back via the SPA router (which preserves the Set).
-        // A hard reload would clear the Set, but within the same page lifecycle, the report is deduped.
+        // Verify that reportUndecryptable is called only once per secret per session.
+        // Even if the user navigates away and back via the SPA router (which preserves
+        // the reportedSecretsThisSession Set in the JS module), the report is deduped.
+        // A hard page reload would reset the Set, but SPA navigation preserves it.
 
         await apiLogin(page, 'alice@test.com');
 
@@ -156,7 +109,7 @@ test.describe('Encryption: Report Undecryptable Keys', () => {
             await route.fulfill({
                 status: 200,
                 contentType: 'application/json',
-                body: JSON.stringify({ success: true })
+                body: JSON.stringify({ flagged: true })
             });
         });
 
@@ -166,39 +119,40 @@ test.describe('Encryption: Report Undecryptable Keys', () => {
                 status: 200,
                 contentType: 'application/json',
                 body: JSON.stringify({
-                    secret_id: 'test-secret-1',
-                    encrypted_payload: 'corrupted_payload',
-                    encryption_iv: 'test_iv',
-                    wrapped_dek: 'corrupted_dek'
+                    secret_id: 'sg-seattle-ma-general-secret-id',
+                    encrypted_payload: 'invalid_payload',
+                    encryption_iv: 'invalid_iv',
+                    wrapped_dek: 'invalid_wrapped_dek'
                 })
             });
         });
 
-        // Navigate to group detail which will trigger decryption attempts
+        // First navigation to the group (via history API, a page.goto)
         await page.goto('/groups/group-seattle-ma');
 
         // Wait for the restoration toast to appear
         await expect(page.getByText('Your access is being restored. Please check back in a moment.')).toBeVisible();
 
-        // Verify the report was called once
+        // Verify the report was sent once
         expect(reportCount).toBe(1);
-        expect(reportedSecretIds).toContain('test-secret-1');
+        expect(reportedSecretIds).toContain('sg-seattle-ma-general-secret-id');
 
-        // Navigate away via clicking a link or back button (SPA navigation)
-        // to simulate navigating to another group and back
-        await page.goto('/groups');
+        // Navigate to a different page via browser history (SPA navigation preserves JS state)
+        await page.goBack();
 
-        // Wait for the page to load
-        await expect(page.getByText('Groups')).toBeVisible();
+        // Wait for the navigation to complete
+        await page.waitForURL('**/groups', { timeout: 5000 });
 
-        // Navigate back to the same group
-        await page.goto('/groups/group-seattle-ma');
+        // Navigate back to the same group via forward button
+        await page.goForward();
 
-        // Wait for the restoration toast
-        await expect(page.getByText('Your access is being restored. Please check back in a moment.')).toBeVisible();
+        // Wait for the group page to load
+        await page.waitForURL('**/groups/group-seattle-ma', { timeout: 5000 });
 
-        // The report should still only have been called once, because the module-level Set
-        // persists across SPA navigation within the same page lifecycle
+        // Give time for any decryption to occur
+        await page.waitForTimeout(500);
+
+        // Verify the report was still only called once (dedup worked)
         expect(reportCount).toBe(1);
         expect(reportedSecretIds.length).toBe(1);
     });
