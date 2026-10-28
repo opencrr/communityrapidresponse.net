@@ -2918,15 +2918,6 @@ func TestFlagRekeyForCaller_AppearsInPendingRekeys(t *testing.T) {
 		KeySalt: "salt2_12345678901234", KeyIV: "iv2_123456789012",
 	})
 
-	defer func() {
-		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id = ?", secret.ID)
-		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id = ?", secret.ID)
-		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", user1.ID, user2.ID)
-		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
-		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
-		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", user1.ID, user2.ID)
-	}()
-
 	// Create a secret with both users having keys
 	secret := &models.EncryptedSecret{
 		SecretType:       models.SecretTypeSignalInvite,
@@ -2942,6 +2933,15 @@ func TestFlagRekeyForCaller_AppearsInPendingRekeys(t *testing.T) {
 	if err := repo.Create(ctx, secret, wrappedKeys); err != nil {
 		t.Fatalf("Failed to create secret: %v", err)
 	}
+
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id = ?", secret.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id = ?", secret.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", user1.ID, user2.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", user1.ID, user2.ID)
+	}()
 
 	// Flag rekey for user1
 	if err := repo.FlagRekeyForCaller(ctx, secret.ID, user1.ID); err != nil {

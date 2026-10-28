@@ -1179,11 +1179,11 @@ func TestEncryptionHandler_SubmitRekeys_Success(t *testing.T) {
 
 	// Audit log expectations for the two rekey submissions
 	suite.keyMock.ExpectExec("INSERT INTO audit_log").
-		WithArgs(sqlmock.AnyArg(), "user-123", "rekey_submit", nil, "secret-1", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
+		WithArgs(sqlmock.AnyArg(), "user-123", models.AuditActionRekeySubmit, nil, "secret-1", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	suite.keyMock.ExpectExec("INSERT INTO audit_log").
-		WithArgs(sqlmock.AnyArg(), "user-123", "rekey_submit", nil, "secret-2", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
+		WithArgs(sqlmock.AnyArg(), "user-123", models.AuditActionRekeySubmit, nil, "secret-2", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
@@ -1311,7 +1311,7 @@ func TestEncryptionHandler_SubmitRekeys_PartialFailures(t *testing.T) {
 
 	// Audit log expectation only for the first (successful) entry
 	suite.keyMock.ExpectExec("INSERT INTO audit_log").
-		WithArgs(sqlmock.AnyArg(), "user-123", "rekey_submit", nil, "secret-1", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
+		WithArgs(sqlmock.AnyArg(), "user-123", models.AuditActionRekeySubmit, nil, "secret-1", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{

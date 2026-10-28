@@ -547,7 +547,7 @@ func (h *EncryptionHandler) SubmitRekeys(w http.ResponseWriter, r *http.Request)
 				"target_user_id": entry.TargetUserID,
 				"secret_id":      entry.SecretID,
 			}
-			if err := h.auditRepo.Log(r.Context(), &claims.UserID, "rekey_submit", nil, &entry.SecretID, auditDetails); err != nil {
+			if err := h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionRekeySubmit, nil, &entry.SecretID, auditDetails); err != nil {
 				slog.WarnContext(r.Context(), "failed to log rekey audit", "error", err)
 			}
 		}

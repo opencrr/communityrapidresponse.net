@@ -108,6 +108,7 @@ const (
 	// Encryption key actions
 	AuditActionEncryptionKeyRotated = "encryption_key_rotated"
 	AuditActionSecretRekeyed        = "secret_rekeyed"
+	AuditActionRekeySubmit          = "rekey_submit"
 
 	// Meshtastic channel actions
 	AuditActionMeshtasticChannelCreated = "meshtastic_channel_created"
