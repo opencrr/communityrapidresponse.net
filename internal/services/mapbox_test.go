@@ -700,9 +700,9 @@ func TestGeocodeAddressWithURL_ClosedListenerHideSensitiveData(t *testing.T) {
 		t.Errorf("Error message leaked city: %s", errStr)
 	}
 
-	// Verify error still contains useful debug info (host)
-	if !strings.Contains(errStr, "127.0.0.1") && !strings.Contains(errStr, "http request") {
-		t.Errorf("Error message missing useful debug info: %s", errStr)
+	// Verify error still contains useful debug info
+	if !strings.Contains(errStr, "http request") {
+		t.Errorf("Error message missing operation info: %s", errStr)
 	}
 
 	if result != nil {
