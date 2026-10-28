@@ -170,10 +170,10 @@ async function loadSignalChats(connectionId) {
                     }
                 } catch (e) {
                     // Report undecryptable key once per secret per session
-                    if (secretResp && secretResp.id && !reportedSecretsThisSession.has(secretResp.id)) {
-                        reportedSecretsThisSession.add(secretResp.id);
+                    if (secretResp && secretResp.secret_id && !reportedSecretsThisSession.has(secretResp.secret_id)) {
+                        reportedSecretsThisSession.add(secretResp.secret_id);
                         try {
-                            await reportUndecryptable(secretResp.id);
+                            await reportUndecryptable(secretResp.secret_id);
                             toast.info('Your access is being restored. Please check back in a moment.');
                         } catch { /* reporting failed, but don't block rendering */ }
                     }
