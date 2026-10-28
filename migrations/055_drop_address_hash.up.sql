@@ -8,4 +8,4 @@
 DROP TABLE IF EXISTS blocked_addresses;
 
 -- Remove address_hash column from users table
-ALTER TABLE users DROP COLUMN address_hash;
+ALTER TABLE users DROP COLUMN IF EXISTS address_hash;
