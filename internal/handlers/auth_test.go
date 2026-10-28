@@ -245,6 +245,21 @@ func (failingEmailService) IsEnabled() bool { return true }
 
 func (failingEmailService) Backend() string { return "failing-mock" }
 
+// successfulEmailService is an EmailServiceInterface that always succeeds to send
+type successfulEmailService struct{}
+
+func (successfulEmailService) SendVerificationEmail(ctx context.Context, toEmail, token string) error {
+	return nil
+}
+
+func (successfulEmailService) Send(ctx context.Context, msg *services.EmailMessage) error {
+	return nil
+}
+
+func (successfulEmailService) IsEnabled() bool { return true }
+
+func (successfulEmailService) Backend() string { return "successful-mock" }
+
 func TestAuthHandler_Register_EmailSendFailure(t *testing.T) {
 	db := testDB(t)
 	userRepo := database.NewUserRepository(db)
@@ -2664,6 +2679,63 @@ func TestAuthHandler_Register_DuplicateEmail(t *testing.T) {
 
 	if rec2.Code != http.StatusCreated {
 		t.Errorf("Expected status 201 for duplicate email (anti-enumeration), got %d: %s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestAuthHandler_Register_IdenticalResponseForDuplicateAndNewWithEmailVerification(t *testing.T) {
+	db := testDB(t)
+	userRepo := database.NewUserRepository(db)
+	jwtAuth := testJWTAuth()
+	handler := NewAuthHandlerWithEmailService(
+		nil, userRepo, jwtAuth, successfulEmailService{}, "test_secret_key_at_least_32_characters_long",
+		false, false, nil, nil, nil, "http://localhost:3000", nil,
+	)
+
+	_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@identicalresptest.com'")
+
+	// First registration — new account
+	body1 := map[string]string{
+		"username": "identicalresp1",
+		"email":    "user@identicalresptest.com",
+		"password": "securepassword123",
+	}
+	bodyBytes1, _ := json.Marshal(body1)
+	req1 := httptest.NewRequest("POST", "/api/v1/auth/register", bytes.NewReader(bodyBytes1))
+	req1.Header.Set("Content-Type", "application/json")
+	rec1 := httptest.NewRecorder()
+	handler.Register(rec1, req1)
+
+	if rec1.Code != http.StatusCreated {
+		t.Fatalf("First registration failed: %d %s", rec1.Code, rec1.Body.String())
+	}
+
+	firstUser := getUserByEmail(t, db, "user@identicalresptest.com")
+	defer func() {
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", firstUser.ID)
+	}()
+
+	// Second registration — duplicate email
+	body2 := map[string]string{
+		"username": "identicalresp2",
+		"email":    "user@identicalresptest.com",
+		"password": "securepassword123",
+	}
+	bodyBytes2, _ := json.Marshal(body2)
+	req2 := httptest.NewRequest("POST", "/api/v1/auth/register", bytes.NewReader(bodyBytes2))
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	handler.Register(rec2, req2)
+
+	if rec2.Code != http.StatusCreated {
+		t.Errorf("Expected status 201 for duplicate email (anti-enumeration), got %d: %s", rec2.Code, rec2.Body.String())
+	}
+
+	// Compare JSON response bodies — they should be byte-identical to prevent enumeration
+	resp1Body := rec1.Body.Bytes()
+	resp2Body := rec2.Body.Bytes()
+
+	if !bytes.Equal(resp1Body, resp2Body) {
+		t.Errorf("Response bodies should be byte-identical to prevent account enumeration.\nNew account: %s\nDuplicate: %s", resp1Body, resp2Body)
 	}
 }
 
