@@ -77,7 +77,7 @@ type MapboxServiceInterface interface {
 	// GetCityBoundary returns a boundary polygon for the city/place containing the given coordinates
 	// Attempts authoritative name-based lookups: address city, then geocoded boundary name
 	// Returns a boundary with GeoJSON polygon if either lookup succeeds
-	// If both lookups fail, returns a null-geometry boundary (no polygon); never synthesizes geometry from coordinates
+	// If both lookups fail, returns a sanitized error; never synthesizes geometry from the coordinates
 	GetCityBoundary(ctx context.Context, lat, lng float64, geocodeResult *GeocodeResult, address *models.Address) (*CityBoundary, error)
 
 	// GetStateBoundary fetches the state boundary polygon from OSM Nominatim
