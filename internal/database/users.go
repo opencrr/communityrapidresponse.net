@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -757,22 +758,96 @@ func (r *UserRepository) SetPostcardVerifiedTx(ctx context.Context, tx *sql.Tx, 
 	return err
 }
 
-// SoftDelete scrubs PII from a user while preserving the row for block enforcement
-func (r *UserRepository) SoftDelete(ctx context.Context, userID, scrubUUID string) error {
+// softDeleteClearStmts lists the user-referencing columns removed on soft delete,
+// mirroring ON DELETE CASCADE. Block-enforcement tables (blocked_users,
+// school_blocked_users, group_blocked_users) are deliberately absent.
+var softDeleteClearStmts = []string{
+	"DELETE FROM user_regions WHERE user_id = ?",
+	"DELETE FROM admin_boundaries WHERE user_id = ?",
+	"DELETE FROM verification_requests WHERE user_id = ?",
+	"DELETE FROM vouches WHERE voucher_user_id = ?",
+	"DELETE FROM vouches WHERE vouched_user_id = ?",
+	"DELETE FROM deletion_votes WHERE voter_id = ?",
+	// blocked_users.proposal_id has no ON DELETE action (RESTRICT); detach the kept
+	// block rows from their legacy proposals before the proposals are deleted.
+	"UPDATE blocked_users SET proposal_id = NULL WHERE proposal_id IN (SELECT id FROM blocklist_proposals WHERE target_user_id = ?)",
+	"DELETE FROM blocklist_proposals WHERE target_user_id = ?",
+	"DELETE FROM blocklist_votes WHERE voter_id = ?",
+	"DELETE FROM email_notifications WHERE user_id = ?",
+	"DELETE FROM sub_region_membership_requests WHERE user_id = ?",
+	"DELETE FROM sub_region_membership_requests WHERE initiated_by = ?",
+	"DELETE FROM sub_region_membership_votes WHERE voter_id = ?",
+	"DELETE FROM password_reset_tokens WHERE user_id = ?",
+	"DELETE FROM user_schools WHERE user_id = ?",
+	"DELETE FROM school_vouches WHERE voucher_user_id = ?",
+	"DELETE FROM school_vouches WHERE vouched_user_id = ?",
+	"DELETE FROM user_reports WHERE reporter_id = ?",
+	"DELETE FROM user_reports WHERE reported_user_id = ?",
+	"DELETE FROM user_encryption_keys WHERE user_id = ?",
+	"DELETE FROM encrypted_secret_keys WHERE user_id = ?",
+	"DELETE FROM secret_update_votes WHERE voter_id = ?",
+	"DELETE FROM proposal_wrapped_keys WHERE user_id = ?",
+	"DELETE FROM group_members WHERE user_id = ?",
+	"DELETE FROM group_invitations WHERE user_id = ?",
+	"DELETE FROM group_trust_vouches WHERE voucher_user_id = ?",
+	"DELETE FROM group_trust_vouches WHERE vouched_user_id = ?",
+}
+
+// softDeleteNullStmts lists the user-referencing columns set to NULL on soft
+// delete, mirroring ON DELETE SET NULL.
+var softDeleteNullStmts = []string{
+	"UPDATE geographic_regions SET created_by = NULL WHERE created_by = ?",
+	"UPDATE signal_groups SET created_by = NULL WHERE created_by = ?",
+	"UPDATE deletion_proposals SET proposed_by = NULL WHERE proposed_by = ?",
+	"UPDATE blocklist_proposals SET proposed_by = NULL WHERE proposed_by = ?",
+	"UPDATE audit_log SET user_id = NULL WHERE user_id = ?",
+	"UPDATE user_reports SET resolved_by = NULL WHERE resolved_by = ?",
+	"UPDATE `groups` SET created_by = NULL WHERE created_by = ?",
+	"UPDATE group_invite_links SET created_by = NULL WHERE created_by = ?",
+	"UPDATE group_invitations SET invited_by = NULL WHERE invited_by = ?",
+	"UPDATE group_resources SET created_by = NULL WHERE created_by = ?",
+	"UPDATE group_blocked_users SET blocked_by = NULL WHERE blocked_by = ?",
+	"UPDATE connection_chat_proposals SET proposer_user_id = NULL WHERE proposer_user_id = ?",
+}
+
+// SoftDelete scrubs PII from a user while preserving only what block enforcement
+// needs. In a single transaction it replaces the username and email, stores the
+// keyed email fingerprint in email_normalized, removes the user's rows from every
+// table that would cascade on a hard delete (except the block tables), nulls
+// SET NULL references, and resets the remaining non-block columns on the users row.
+func (r *UserRepository) SoftDelete(ctx context.Context, userID, scrubUUID, emailFingerprint string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	query := `
 		UPDATE users
 		SET username = ?,
 		    email = ?,
+		    email_normalized = ?,
+		    email_verified = FALSE,
 		    password_hash = '',
+		    verification_tier = 0,
+		    postcard_verified = FALSE,
+		    vouch_verified = FALSE,
+		    is_superuser = FALSE,
 		    mfa_secret = NULL,
 		    mfa_backup_codes = NULL,
 		    mfa_enabled = FALSE,
+		    mfa_setup_required = TRUE,
+		    last_login = NULL,
+		    failed_login_attempts = 0,
+		    failed_mfa_attempts = 0,
+		    locked_until = NULL,
+		    token_invalidated_at = NULL,
 		    deleted_at = NOW()
 		WHERE id = ?
 	`
 	scrubUsername := "deleted-" + scrubUUID
 	scrubEmail := "deleted-" + scrubUUID + "@deleted.invalid"
-	result, err := r.db.ExecContext(ctx, query, scrubUsername, scrubEmail, userID)
+	result, err := tx.ExecContext(ctx, query, scrubUsername, scrubEmail, emailFingerprint, userID)
 	if err != nil {
 		return err
 	}
@@ -783,7 +858,26 @@ func (r *UserRepository) SoftDelete(ctx context.Context, userID, scrubUUID strin
 	if rowsAffected == 0 {
 		return ErrUserNotFound
 	}
-	return nil
+
+	for _, stmt := range softDeleteClearStmts {
+		if _, err := tx.ExecContext(ctx, stmt, userID); err != nil {
+			return fmt.Errorf("clearing user rows (%s): %w", stmt, err)
+		}
+	}
+	for _, stmt := range softDeleteNullStmts {
+		if _, err := tx.ExecContext(ctx, stmt, userID); err != nil {
+			return fmt.Errorf("nulling user references (%s): %w", stmt, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// ExistsByNormalizedEmail reports whether any user row (including soft-deleted
+// ones) has the given value in email_normalized.
+func (r *UserRepository) ExistsByNormalizedEmail(ctx context.Context, normalizedEmail string) (bool, error) {
+	var exists bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE email_normalized = ?)`, normalizedEmail).Scan(&exists)
+	return exists, err
 }
 
 // IsUserBlockedAnywhere checks if a user is blocked in any context (global, region, or school)

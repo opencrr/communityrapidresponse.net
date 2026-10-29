@@ -224,6 +224,7 @@ func main() {
 		encryptionKeyRepo,
 	)
 	authHandler.SetRateLimiter(rateLimiter)
+	authHandler.SetBlockedEmailKeySource(cfg.MFA.EncryptionKey, cfg.JWT.Secret)
 
 	mfaHandler := handlers.NewMFAHandler(db, userRepo, mfaService, jwtAuth, cfg.Server.SecureCookies, auditRepo)
 	regionHandler := handlers.NewRegionHandler(regionRepo, userRepo, mapboxService, auditRepo)

@@ -2969,3 +2969,57 @@ func TestAuthHandler_DeletionPreflight_SoleAdminWarning(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthHandler_Register_SoftDeletedEmailFingerprint(t *testing.T) {
+	db := testDB(t)
+	userRepo := database.NewUserRepository(db)
+	handler := NewAuthHandler(userRepo, testJWTAuth())
+	handler.SetBlockedEmailKeySource("01234567890123456789012345678901", "test_secret_key_at_least_32_characters_long")
+	ctx := context.Background()
+
+	_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE email LIKE '%@sdfingerprint.com' OR username LIKE 'sdfp%'")
+
+	register := func(username, email string) int {
+		body, _ := json.Marshal(map[string]string{"username": username, "email": email, "password": "securepassword123"})
+		req := httptest.NewRequest("POST", "/api/v1/auth/register", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.Register(rec, req)
+		return rec.Code
+	}
+
+	if code := register("sdfp_first", "Blocked@sdfingerprint.com"); code != http.StatusCreated {
+		t.Fatalf("initial registration: %d", code)
+	}
+	first := getUserByEmail(t, db, "Blocked@sdfingerprint.com")
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM users WHERE username LIKE 'sdfp%'") })
+
+	normalized, err := services.NormalizeEmail("Blocked@sdfingerprint.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := userRepo.SoftDelete(ctx, first.ID, "sdfp-scrub", handler.blockedEmailFingerprint(normalized)); err != nil {
+		t.Fatalf("SoftDelete: %v", err)
+	}
+
+	for i, email := range []string{"blocked@sdfingerprint.com", "BLOCKED@SDFINGERPRINT.COM", "Blocked@SdFingerprint.com"} {
+		username := fmt.Sprintf("sdfp_again%d", i)
+		if code := register(username, email); code != http.StatusCreated {
+			t.Errorf("%s: expected duplicate response 201, got %d", email, code)
+		}
+		var n int
+		_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE username = ?", username).Scan(&n)
+		if n != 0 {
+			t.Errorf("%s: user was created for a soft-deleted email", email)
+		}
+	}
+
+	if code := register("sdfp_other", "different@sdfingerprint.com"); code != http.StatusCreated {
+		t.Fatalf("different email: %d", code)
+	}
+	var n int
+	_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE username = 'sdfp_other'").Scan(&n)
+	if n != 1 {
+		t.Errorf("different email should register, found %d users", n)
+	}
+}
