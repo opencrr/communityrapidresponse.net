@@ -166,6 +166,9 @@ func main() {
 	notificationQueue := database.NewDatabaseQueue(db)
 	notificationService := services.NewNotificationService(notificationQueue)
 
+	// Start notification cleanup worker (runs every 24 hours)
+	notificationQueue.StartCleanupWorker(context.Background(), 24*time.Hour, time.Duration(cfg.Notification.RetentionDays)*24*time.Hour)
+
 	// Initialize email templates
 	appName := "Community Rapid Response"
 	loginURL := cfg.Email.VerificationURL // Reuse email verification URL base
