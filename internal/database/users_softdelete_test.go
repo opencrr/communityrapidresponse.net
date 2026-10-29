@@ -44,7 +44,9 @@ func TestUserRepository_SoftDelete_MinimalRecord(t *testing.T) {
 	exec("INSERT INTO vouches (id, voucher_user_id, vouched_user_id) VALUES (?, ?, ?)", "sd-v1-"+target.ID[:8], other.ID, target.ID)
 	exec("INSERT INTO vouches (id, voucher_user_id, vouched_user_id) VALUES (?, ?, ?)", "sd-v2-"+target.ID[:8], target.ID, other.ID)
 	exec("INSERT INTO user_encryption_keys (user_id, public_key, wrapped_private_key, key_salt, key_iv) VALUES (?, 'pk', 'wpk', 'salt', 'iv')", target.ID)
-	exec("INSERT INTO blocked_users (id, user_id, region_id) VALUES (?, ?, ?)", "sd-bl-"+target.ID[:8], target.ID, regionID)
+	proposalID := "sd-bp-" + target.ID[:8]
+	exec("INSERT INTO blocklist_proposals (id, target_user_id, region_id, proposed_by, reason) VALUES (?, ?, ?, ?, 'abuse')", proposalID, target.ID, regionID, other.ID)
+	exec("INSERT INTO blocked_users (id, user_id, region_id, proposal_id) VALUES (?, ?, ?, ?)", "sd-bl-"+target.ID[:8], target.ID, regionID, proposalID)
 	exec("INSERT INTO group_blocked_users (id, group_id, user_id) VALUES (?, ?, ?)", "sd-gb-"+target.ID[:8], groupID, target.ID)
 	exec("UPDATE users SET is_blocked = TRUE, block_reason = 'abuse', vouch_verified = TRUE, postcard_verified = TRUE, verification_tier = 2, failed_login_attempts = 3, last_login = NOW() WHERE id = ?", target.ID)
 
