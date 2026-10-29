@@ -163,6 +163,7 @@ type MockMapboxService struct {
 	DefaultBoundaryState    string
 	DefaultPlaceID          string
 	DefaultCountyName       string
+	DefaultDistrictName     string
 	DefaultLocalityName     string
 	DefaultNeighborhoodName string
 	PublicToken             string
@@ -191,6 +192,7 @@ func NewMockMapboxService() *MockMapboxService {
 		DefaultBoundaryState:    "California",
 		DefaultPlaceID:          "mock_place_id",
 		DefaultCountyName:       "San Francisco County",
+		DefaultDistrictName:     "San Francisco County",
 		DefaultLocalityName:     "",
 		DefaultNeighborhoodName: "",
 		PublicToken:             "pk.mock_public_token", // #nosec G101 -- test mock value
@@ -226,6 +228,7 @@ func (m *MockMapboxService) GeocodeAddress(ctx context.Context, address *models.
 		BoundaryState:    m.DefaultBoundaryState,
 		PlaceID:          m.DefaultPlaceID,
 		CountyName:       m.DefaultCountyName,
+		DistrictName:     m.DefaultDistrictName,
 		LocalityName:     m.DefaultLocalityName,
 		NeighborhoodName: m.DefaultNeighborhoodName,
 	}, nil
@@ -258,6 +261,7 @@ func (m *MockMapboxService) ReverseGeocode(ctx context.Context, lat, lng float64
 		BoundaryState:    m.DefaultBoundaryState,
 		PlaceID:          m.DefaultPlaceID,
 		CountyName:       m.DefaultCountyName,
+		DistrictName:     m.DefaultDistrictName,
 		LocalityName:     m.DefaultLocalityName,
 		NeighborhoodName: m.DefaultNeighborhoodName,
 	}, nil

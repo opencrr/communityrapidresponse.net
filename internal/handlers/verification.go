@@ -793,7 +793,8 @@ func (h *VerificationHandler) getOrCreateCountyRegion(ctx context.Context, geoco
 		if err != nil {
 			return "", fmt.Errorf("failed to reverse geocode for county name: %w", err)
 		}
-		countyName = reverseResult.BoundaryName
+		// Use DistrictName (county) instead of BoundaryName (which is city)
+		countyName = reverseResult.DistrictName
 	}
 
 	if countyName == "" {

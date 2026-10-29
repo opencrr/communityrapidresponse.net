@@ -43,6 +43,7 @@ type GeocodeResult struct {
 	PlaceID       string
 	// Extended hierarchy fields from Mapbox context
 	CountyName       string // from district.* context
+	DistrictName     string // from reverse geocode district feature (county level)
 	LocalityName     string // from locality.* context (boroughs, sub-cities like Brooklyn)
 	NeighborhoodName string // from neighborhood.* context
 }
@@ -259,10 +260,14 @@ func (s *MapboxService) getReverseGeocodeWithURL(ctx context.Context, apiURL str
 				result.BoundaryType = "city"
 				result.BoundaryName = feature.Text
 				result.PlaceID = feature.ID
-			} else if placeType == "district" && result.BoundaryType == "" {
-				result.BoundaryType = "county"
-				result.BoundaryName = feature.Text
-				result.PlaceID = feature.ID
+			} else if placeType == "district" {
+				// Always capture district name separately for county extraction
+				result.DistrictName = feature.Text
+				if result.BoundaryType == "" {
+					result.BoundaryType = "county"
+					result.BoundaryName = feature.Text
+					result.PlaceID = feature.ID
+				}
 			} else if placeType == "region" {
 				result.BoundaryState = feature.Text
 			}
@@ -301,6 +306,18 @@ func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, g
 		}
 		if err != nil {
 			slog.Warn("city name lookup failed, continuing without boundary", "error", err)
+		}
+	}
+
+	// If geocodeResult names a city or county, try name search for it
+	if geocodeResult.BoundaryName != "" && geocodeResult.BoundaryType != "" {
+		cityBoundary, err := s.fetchCityBoundaryByName(ctx, geocodeResult.BoundaryName, geocodeResult.BoundaryState, lat, lng)
+		if err == nil && cityBoundary != nil {
+			slog.Debug("found city boundary via geocode result name lookup")
+			return cityBoundary, nil
+		}
+		if err != nil {
+			slog.Warn("geocode result name lookup failed, continuing without boundary", "error", err)
 		}
 	}
 
