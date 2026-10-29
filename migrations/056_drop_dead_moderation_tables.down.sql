@@ -1,5 +1,8 @@
--- Migration 053 Down: Recreate dead moderation tables
+-- Migration 056 Down: Recreate dead moderation tables
 -- Reconstructed from migrations 001, 016, 017, and 023
+
+-- First restore proposal_id column to blocked_users
+ALTER TABLE blocked_users ADD COLUMN proposal_id CHAR(36) NULL AFTER region_id;
 
 -- Recreate blocklist_proposals (from 001, modified by 016 to add expires_at)
 CREATE TABLE blocklist_proposals (
@@ -73,3 +76,6 @@ CREATE INDEX idx_user_reports_school ON user_reports (school_id, status);
 CREATE INDEX idx_user_reports_district ON user_reports (district_id, status);
 CREATE INDEX idx_user_reports_reported ON user_reports (reported_user_id);
 CREATE INDEX idx_user_reports_reporter_created ON user_reports (reporter_id, created_at);
+
+-- Restore FK for blocked_users.proposal_id
+ALTER TABLE blocked_users ADD CONSTRAINT blocked_users_ibfk_3 FOREIGN KEY (proposal_id) REFERENCES blocklist_proposals(id);

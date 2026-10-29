@@ -239,54 +239,101 @@ func TestMockQueue_ContentDeduplication(t *testing.T) {
 }
 
 func TestDatabaseQueue_DeleteOlderThan(t *testing.T) {
-	// This test requires a database connection
-	// It validates that:
-	// 1. Old terminal rows (sent/failed) with old queued_at are deleted
-	// 2. Recent rows are NOT deleted
-	// 3. Queued rows are NEVER deleted (even if old)
-	t.Skip("Integration test - requires database connection")
+	db := testDB(t)
+	queue := NewDatabaseQueue(db)
+	ctx := context.Background()
 
-	// The actual implementation would look like:
-	// db, err := setupTestDB()
-	// if err != nil {
-	//     t.Fatalf("Failed to setup test DB: %v", err)
-	// }
-	// defer db.Close()
-	//
-	// queue := NewDatabaseQueue(db)
-	//
-	// now := time.Now().UTC()
-	// oldTime := now.Add(-100 * 24 * time.Hour)  // 100 days ago
-	// recentTime := now.Add(-10 * 24 * time.Hour) // 10 days ago
-	//
-	// // Insert test data
-	// oldSentNotif := &models.EmailNotification{
-	//     ID:       "old-sent-1",
-	//     UserID:   "user-1",
-	//     Status:   models.NotificationStatusSent,
-	//     QueuedAt: oldTime,
-	//     SentAt:   &oldTime,
-	// }
-	// recentSentNotif := &models.EmailNotification{
-	//     ID:       "recent-sent-1",
-	//     UserID:   "user-2",
-	//     Status:   models.NotificationStatusSent,
-	//     QueuedAt: recentTime,
-	//     SentAt:   &recentTime,
-	// }
-	// oldQueuedNotif := &models.EmailNotification{
-	//     ID:       "old-queued-1",
-	//     UserID:   "user-3",
-	//     Status:   models.NotificationStatusQueued,
-	//     QueuedAt: oldTime,
-	// }
-	// ... enqueue test notifications ...
-	//
-	// deleted, err := queue.DeleteOlderThan(ctx, 90*24*time.Hour)
-	// if err != nil {
-	//     t.Fatalf("DeleteOlderThan failed: %v", err)
-	// }
-	// if deleted != 1 { // Only old-sent-1 should be deleted
-	//     t.Errorf("Expected 1 notification deleted, got %d", deleted)
-	// }
+	now := time.Now().UTC()
+	oldTime := now.Add(-100 * 24 * time.Hour)  // 100 days ago
+	recentTime := now.Add(-10 * 24 * time.Hour) // 10 days ago
+
+	// Create a test user so FK constraints are satisfied
+	userRepo := NewUserRepository(db)
+	user := &models.User{
+		Username:     "cleanup_test_user",
+		Email:        "cleanup_test@example.test",
+		PasswordHash: "hash",
+	}
+	if err := userRepo.Create(ctx, user); err != nil {
+		t.Fatalf("failed to create test user: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
+	})
+
+	// Insert test notifications directly with specific timestamps
+	// Old sent notification - should be deleted
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO email_notifications (id, user_id, notification_type, status, queued_at, sent_at)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		"old-sent-1", user.ID, "test", models.NotificationStatusSent, oldTime, oldTime,
+	); err != nil {
+		t.Fatalf("failed to insert old sent notification: %v", err)
+	}
+
+	// Recent sent notification - should NOT be deleted
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO email_notifications (id, user_id, notification_type, status, queued_at, sent_at)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		"recent-sent-1", user.ID, "test", models.NotificationStatusSent, recentTime, recentTime,
+	); err != nil {
+		t.Fatalf("failed to insert recent sent notification: %v", err)
+	}
+
+	// Old queued notification - should NOT be deleted (still being processed)
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO email_notifications (id, user_id, notification_type, status, queued_at)
+		VALUES (?, ?, ?, ?, ?)`,
+		"old-queued-1", user.ID, "test", models.NotificationStatusQueued, oldTime,
+	); err != nil {
+		t.Fatalf("failed to insert old queued notification: %v", err)
+	}
+
+	// Old failed notification - should be deleted
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO email_notifications (id, user_id, notification_type, status, queued_at, error_message)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		"old-failed-1", user.ID, "test", models.NotificationStatusFailed, oldTime, "test error",
+	); err != nil {
+		t.Fatalf("failed to insert old failed notification: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM email_notifications WHERE user_id = ?", user.ID)
+	})
+
+	// Run cleanup with 90-day retention
+	deleted, err := queue.DeleteOlderThan(ctx, 90*24*time.Hour)
+	if err != nil {
+		t.Fatalf("DeleteOlderThan failed: %v", err)
+	}
+
+	// Should delete old-sent-1 and old-failed-1 (2 rows)
+	if deleted != 2 {
+		t.Errorf("expected 2 notifications deleted (old sent and old failed), got %d", deleted)
+	}
+
+	// Verify that recent sent and old queued are still there
+	var count int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM email_notifications WHERE user_id = ? AND id IN (?, ?)",
+		user.ID, "recent-sent-1", "old-queued-1",
+	).Scan(&count); err != nil {
+		t.Fatalf("failed to count remaining rows: %v", err)
+	}
+	if count != 2 {
+		t.Errorf("expected 2 remaining notifications (recent sent and old queued), got %d", count)
+	}
+
+	// Verify that old rows are gone
+	var oldCount int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM email_notifications WHERE user_id = ? AND id IN (?, ?)",
+		user.ID, "old-sent-1", "old-failed-1",
+	).Scan(&oldCount); err != nil {
+		t.Fatalf("failed to count deleted rows: %v", err)
+	}
+	if oldCount != 0 {
+		t.Errorf("expected 0 old rows remaining, got %d", oldCount)
+	}
 }

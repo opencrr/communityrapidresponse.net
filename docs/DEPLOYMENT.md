@@ -128,12 +128,13 @@ Postgrid (legacy):
 
 Common:
 
-| Variable                 | Required | Notes                                          |
-|--------------------------|----------|------------------------------------------------|
-| `EMAIL_ENABLED`          | yes      | `true` in production                           |
-| `EMAIL_VERIFICATION_URL` | yes      | Public URL for email-verify links              |
-| `EMAIL_FROM_ADDRESS`     | yes      | Must match a verified sender at the provider   |
-| `EMAIL_FROM_NAME`        | optional |                                                |
+| Variable                          | Required | Notes                                          |
+|-----------------------------------|----------|------------------------------------------------|
+| `EMAIL_ENABLED`                   | yes      | `true` in production                           |
+| `EMAIL_VERIFICATION_URL`          | yes      | Public URL for email-verify links              |
+| `EMAIL_FROM_ADDRESS`              | yes      | Must match a verified sender at the provider   |
+| `EMAIL_FROM_NAME`                 | optional |                                                |
+| `EMAIL_NOTIFICATION_RETENTION_DAYS` | optional | Retention period for terminal emails (default: 90, minimum: 2) |
 
 Reminder: invite links, postcard codes, and addresses **must never** appear in
 email content (see [SECURITY.md](../SECURITY.md)).
