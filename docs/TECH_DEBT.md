@@ -264,7 +264,7 @@ Findings are classified by **category** and **priority**.
 
 | Location | Category | Tag | Detail |
 |---|---|---|---|
-| `internal/config/config_test.go:1` | size | oversized-file | 840 lines (>500) |
+| `internal/config/config_test.go:1` | size | oversized-file | 850 lines (>500) |
 | `internal/config/config_test.go:241` | size | long-function | TestValidate: 458 lines (>80) |
 
 #### `internal/database`
