@@ -286,8 +286,9 @@ func (s *MapboxService) getReverseGeocodeWithURL(ctx context.Context, apiURL str
 
 // GetCityBoundary returns a boundary for the city/place containing the given coordinates
 // Uses OpenStreetMap Nominatim API to get actual administrative boundary polygons via name search only
-// Returns empty GeoJSON if actual boundary cannot be retrieved (no geometry; region still valid)
-// If geocoding returns county but address has a city, tries to look up city boundary by name
+// Attempts two authoritative lookups: first by address city name, then by geocoded boundary name
+// Returns a boundary with GeoJSON polygon if either lookup succeeds
+// If both lookups fail, returns an error; never synthesizes geometry from coordinates
 func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, geocodeResult *GeocodeResult, address *models.Address) (*CityBoundary, error) {
 	if span := appSentry.StartSpan(ctx, "http.client", "GET nominatim /city-boundary"); span != nil {
 		defer span.Finish()
@@ -299,13 +300,13 @@ func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, g
 	// Always try city name lookup first if we have a city in the address
 	// This is more reliable than coordinate-based lookup which may return county boundaries
 	if address != nil && address.City != "" {
-		cityBoundary, err := s.fetchCityBoundaryByName(ctx, address.City, address.State, lat, lng)
+		cityBoundary, err := s.fetchCityBoundaryByName(ctx, address.City, address.State)
 		if err == nil && cityBoundary != nil {
 			slog.Debug("found city boundary via name lookup")
 			return cityBoundary, nil
 		}
 		if err != nil {
-			slog.Warn("city name lookup failed, continuing without boundary", "error", err)
+			slog.Warn("city name lookup failed", "error", err)
 		}
 	}
 
@@ -313,31 +314,24 @@ func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, g
 	// Skip if it's the same as the address city we already tried
 	if geocodeResult.BoundaryName != "" && geocodeResult.BoundaryType != "" &&
 		(address == nil || address.City == "" || !strings.EqualFold(geocodeResult.BoundaryName, address.City)) {
-		cityBoundary, err := s.fetchCityBoundaryByName(ctx, geocodeResult.BoundaryName, geocodeResult.BoundaryState, lat, lng)
+		cityBoundary, err := s.fetchCityBoundaryByName(ctx, geocodeResult.BoundaryName, geocodeResult.BoundaryState)
 		if err == nil && cityBoundary != nil {
 			slog.Debug("found city boundary via geocode result name lookup")
 			return cityBoundary, nil
 		}
 		if err != nil {
-			slog.Warn("geocode result name lookup failed, continuing without boundary", "error", err)
+			slog.Warn("geocode result name lookup failed", "error", err)
 		}
 	}
 
-	// Return boundary with empty GeoJSON (region without geometry)
-	// This is the standard approach for regions without real boundaries
-	return &CityBoundary{
-		PlaceID: geocodeResult.PlaceID,
-		Name:    geocodeResult.BoundaryName,
-		State:   geocodeResult.BoundaryState,
-		Type:    geocodeResult.BoundaryType,
-		GeoJSON: "",
-		Center:  [2]float64{lng, lat},
-	}, nil
+	// Both authoritative lookups failed - return an error
+	slog.Warn("could not determine city boundary: both lookups failed")
+	return nil, fmt.Errorf("no city boundary found for the given address")
 }
 
 // fetchCityBoundaryByName looks up a city boundary by name using OSM Nominatim search API
 // This is used as a fallback when coordinate-based lookup returns county instead of city
-func (s *MapboxService) fetchCityBoundaryByName(ctx context.Context, cityName, stateName string, lat, lng float64) (*CityBoundary, error) {
+func (s *MapboxService) fetchCityBoundaryByName(ctx context.Context, cityName, stateName string) (*CityBoundary, error) {
 	// Build search query: "City, State, USA"
 	// Use the state name as-is (could be abbreviation or full name)
 	var searchQuery string
@@ -356,11 +350,11 @@ func (s *MapboxService) fetchCityBoundaryByName(ctx context.Context, cityName, s
 		url.QueryEscape(searchQuery),
 	)
 
-	return s.fetchCityBoundaryByNameWithURL(ctx, apiURL, cityName, stateName, lat, lng)
+	return s.fetchCityBoundaryByNameWithURL(ctx, apiURL, cityName, stateName)
 }
 
 // fetchCityBoundaryByNameWithURL performs a city boundary search with a custom URL (for testing)
-func (s *MapboxService) fetchCityBoundaryByNameWithURL(ctx context.Context, apiURL, cityName, stateName string, lat, lng float64) (*CityBoundary, error) {
+func (s *MapboxService) fetchCityBoundaryByNameWithURL(ctx context.Context, apiURL, cityName, stateName string) (*CityBoundary, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
@@ -404,6 +398,8 @@ func (s *MapboxService) fetchCityBoundaryByNameWithURL(ctx context.Context, apiU
 	slog.Debug("osm search returned results", "count", len(osmResults))
 
 	if len(osmResults) == 0 {
+		// No results found - return error so that GetCityBoundary can try the next lookup
+		slog.Debug("no results found for city", "city_name", cityName)
 		return nil, fmt.Errorf("no results found for: %s", cityName)
 	}
 
@@ -461,6 +457,8 @@ func (s *MapboxService) fetchCityBoundaryByNameWithURL(ctx context.Context, apiU
 	}
 
 	if result == nil {
+		// No polygon found - return error so that GetCityBoundary can try the next lookup
+		slog.Debug("no polygon found for city lookup", "city_name", cityName)
 		return nil, fmt.Errorf("no valid polygon boundary found for: %s", cityName)
 	}
 
@@ -478,7 +476,6 @@ func (s *MapboxService) fetchCityBoundaryByNameWithURL(ctx context.Context, apiU
 		State:   stateName,
 		Type:    "city",
 		GeoJSON: string(result.GeoJSON),
-		Center:  [2]float64{lng, lat},
 	}, nil
 }
 

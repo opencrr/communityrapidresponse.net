@@ -1,8 +1,10 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
 
 // getTestDataDir returns the path to the testdata directory
@@ -292,7 +296,6 @@ func TestGetCityBoundary_Seattle(t *testing.T) {
 		server.URL+"/search?format=jsonv2&q=Seattle,+Washington,+USA&polygon_geojson=1&limit=5&countrycodes=us&addressdetails=1",
 		"Seattle",
 		"Washington",
-		47.6, -122.3,
 	)
 
 	if err != nil {
@@ -309,6 +312,176 @@ func TestGetCityBoundary_Seattle(t *testing.T) {
 
 	if result.Type != "city" {
 		t.Errorf("Expected type 'city', got '%s'", result.Type)
+	}
+}
+
+type secondLookupFallthroughTransport struct {
+	callCount int
+}
+
+func (t *secondLookupFallthroughTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.callCount++
+
+	// First call should be for Fakecity (will return empty results)
+	// Second call should be for Seattle (will return valid polygon)
+	if strings.Contains(req.URL.RawQuery, "Fakecity") {
+		// Return empty results for Fakecity
+		body, _ := json.Marshal([]interface{}{})
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(string(body))),
+		}, nil
+	} else if strings.Contains(req.URL.RawQuery, "Seattle") {
+		// Return Seattle with polygon
+		response := []map[string]interface{}{
+			{
+				"place_id":     12345,
+				"display_name": "Seattle, Washington, United States",
+				"name":         "Seattle",
+				"type":         "city",
+				"category":     "place",
+				"addresstype":  "city",
+				"lat":          "47.6",
+				"lon":          "-122.3",
+				"geojson": map[string]interface{}{
+					"type": "Polygon",
+					"coordinates": [][][]float64{
+						{
+							{-122.5, 47.5},
+							{-122.3, 47.5},
+							{-122.3, 47.7},
+							{-122.5, 47.7},
+							{-122.5, 47.5},
+						},
+					},
+				},
+			},
+		}
+		body, _ := json.Marshal(response)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(string(body))),
+		}, nil
+	}
+
+	// Shouldn't reach here
+	body, _ := json.Marshal([]interface{}{})
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(string(body))),
+	}, nil
+}
+
+// TestGetCityBoundary_SecondLookupFallthrough verifies that when address city lookup fails (no results),
+// the second lookup (geocode result name) is tried and succeeds
+func TestGetCityBoundary_SecondLookupFallthrough(t *testing.T) {
+	transport := &secondLookupFallthroughTransport{}
+
+	svc := &MapboxService{
+		client: &http.Client{Transport: transport},
+	}
+
+	geocodeResult := &GeocodeResult{
+		BoundaryName:  "Seattle",
+		BoundaryState: "Washington",
+		BoundaryType:  "city",
+	}
+
+	address := &models.Address{
+		City:  "Fakecity", // This city doesn't exist in OSM
+		State: "Washington",
+	}
+
+	// GetCityBoundary should try address.City first (Fakecity), fail, then try geocodeResult.BoundaryName (Seattle), succeed
+	result, err := svc.GetCityBoundary(context.Background(), 47.6, -122.3, geocodeResult, address)
+
+	if err != nil {
+		t.Fatalf("Expected no error, got: %v", err)
+	}
+
+	if result == nil {
+		t.Fatal("Expected result, got nil")
+	}
+
+	// Should return Seattle, not Fakecity
+	if result.Name != "Seattle" {
+		t.Errorf("Expected name 'Seattle' from second lookup, got '%s'", result.Name)
+	}
+
+	// Should have geometry from the successful second lookup
+	if result.GeoJSON == "" {
+		t.Error("Expected GeoJSON to be present from successful lookup")
+	}
+
+	// Should have made exactly 2 calls (first to Fakecity, second to Seattle)
+	if transport.callCount != 2 {
+		t.Errorf("Expected exactly 2 API calls, got %d", transport.callCount)
+	}
+}
+
+type successfulLookupTransport struct {
+	fixture []byte
+}
+
+func (t *successfulLookupTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Return Seattle with polygon for any request
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(bytes.NewReader(t.fixture)),
+	}, nil
+}
+
+// TestGetCityBoundary_SuccessfulLookupNoRequestCoordinates verifies that successful polygon lookup
+// returns a boundary without request-derived coordinates
+func TestGetCityBoundary_SuccessfulLookupNoRequestCoordinates(t *testing.T) {
+	seattleFixture := loadFixture(t, "city_seattle_simplified.json")
+
+	transport := &successfulLookupTransport{
+		fixture: seattleFixture,
+	}
+
+	svc := &MapboxService{
+		client: &http.Client{Transport: transport},
+	}
+
+	geocodeResult := &GeocodeResult{
+		BoundaryName:  "Seattle",
+		BoundaryState: "Washington",
+		BoundaryType:  "city",
+	}
+
+	address := &models.Address{
+		City:  "Seattle",
+		State: "Washington",
+	}
+
+	// Verify that even though we pass coordinates, the returned boundary has no Center
+	lat, lng := 47.6, -122.3
+	result, err := svc.GetCityBoundary(context.Background(), lat, lng, geocodeResult, address)
+
+	if err != nil {
+		t.Fatalf("Expected no error, got: %v", err)
+	}
+
+	if result == nil {
+		t.Fatal("Expected result, got nil")
+	}
+
+	if result.Name != "Seattle" {
+		t.Errorf("Expected name 'Seattle', got '%s'", result.Name)
+	}
+
+	if result.GeoJSON == "" {
+		t.Error("Expected GeoJSON to be present")
+	}
+
+	// Verify the Center field is zero value (not set to request coordinates)
+	if result.Center != [2]float64{0, 0} {
+		t.Errorf("Expected Center to be zero value [0, 0], got [%v, %v]", result.Center[0], result.Center[1])
 	}
 }
 
