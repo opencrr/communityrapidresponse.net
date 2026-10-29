@@ -768,11 +768,6 @@ var softDeleteClearStmts = []string{
 	"DELETE FROM vouches WHERE voucher_user_id = ?",
 	"DELETE FROM vouches WHERE vouched_user_id = ?",
 	"DELETE FROM deletion_votes WHERE voter_id = ?",
-	// blocked_users.proposal_id has no ON DELETE action (RESTRICT); detach the kept
-	// block rows from their legacy proposals before the proposals are deleted.
-	"UPDATE blocked_users SET proposal_id = NULL WHERE proposal_id IN (SELECT id FROM blocklist_proposals WHERE target_user_id = ?)",
-	"DELETE FROM blocklist_proposals WHERE target_user_id = ?",
-	"DELETE FROM blocklist_votes WHERE voter_id = ?",
 	"DELETE FROM email_notifications WHERE user_id = ?",
 	"DELETE FROM sub_region_membership_requests WHERE user_id = ?",
 	"DELETE FROM sub_region_membership_requests WHERE initiated_by = ?",
@@ -781,8 +776,6 @@ var softDeleteClearStmts = []string{
 	"DELETE FROM user_schools WHERE user_id = ?",
 	"DELETE FROM school_vouches WHERE voucher_user_id = ?",
 	"DELETE FROM school_vouches WHERE vouched_user_id = ?",
-	"DELETE FROM user_reports WHERE reporter_id = ?",
-	"DELETE FROM user_reports WHERE reported_user_id = ?",
 	"DELETE FROM user_encryption_keys WHERE user_id = ?",
 	"DELETE FROM encrypted_secret_keys WHERE user_id = ?",
 	"DELETE FROM secret_update_votes WHERE voter_id = ?",
@@ -799,9 +792,7 @@ var softDeleteNullStmts = []string{
 	"UPDATE geographic_regions SET created_by = NULL WHERE created_by = ?",
 	"UPDATE signal_groups SET created_by = NULL WHERE created_by = ?",
 	"UPDATE deletion_proposals SET proposed_by = NULL WHERE proposed_by = ?",
-	"UPDATE blocklist_proposals SET proposed_by = NULL WHERE proposed_by = ?",
 	"UPDATE audit_log SET user_id = NULL WHERE user_id = ?",
-	"UPDATE user_reports SET resolved_by = NULL WHERE resolved_by = ?",
 	"UPDATE `groups` SET created_by = NULL WHERE created_by = ?",
 	"UPDATE group_invite_links SET created_by = NULL WHERE created_by = ?",
 	"UPDATE group_invitations SET invited_by = NULL WHERE invited_by = ?",
@@ -880,7 +871,8 @@ func (r *UserRepository) ExistsByNormalizedEmail(ctx context.Context, normalized
 	return exists, err
 }
 
-// IsUserBlockedAnywhere checks if a user is blocked in any context (global, region, or school)
+// IsUserBlockedAnywhere checks if a user is blocked in any context (global, region, school, or group).
+// Blocked users take the soft-delete path to preserve block enforcement data.
 func (r *UserRepository) IsUserBlockedAnywhere(ctx context.Context, userID string) (bool, error) {
 	query := `
 		SELECT EXISTS(
@@ -889,10 +881,12 @@ func (r *UserRepository) IsUserBlockedAnywhere(ctx context.Context, userID strin
 			SELECT 1 FROM blocked_users WHERE user_id = ?
 			UNION ALL
 			SELECT 1 FROM school_blocked_users WHERE user_id = ?
+			UNION ALL
+			SELECT 1 FROM group_blocked_users WHERE user_id = ?
 		)
 	`
 	var isBlocked bool
-	err := r.db.QueryRowContext(ctx, query, userID, userID, userID).Scan(&isBlocked)
+	err := r.db.QueryRowContext(ctx, query, userID, userID, userID, userID).Scan(&isBlocked)
 	if err != nil {
 		return false, err
 	}
