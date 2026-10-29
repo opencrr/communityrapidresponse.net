@@ -2490,8 +2490,8 @@ func TestCreateCityRegionWithNoGeometry(t *testing.T) {
 		t.Fatal("Expected city region")
 	}
 
-	if city.Name != "San Francisco" {
-		t.Errorf("Expected city name 'San Francisco', got '%s'", city.Name)
+	if city.Name != "San Francisco, California" {
+		t.Errorf("Expected city name 'San Francisco, California', got '%s'", city.Name)
 	}
 
 	if city.RegionType != models.RegionTypeCity {

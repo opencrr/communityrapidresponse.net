@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
@@ -194,7 +195,7 @@ func TestCreateWithOptionalGeometry_EmptyGeoJSON_ProducesNULLGeometry(t *testing
 	}
 }
 
-func TestCreate_WithEmptyGeoJSON_ProducesNULLGeometry(t *testing.T) {
+func TestCreateTx_WithEmptyGeoJSON_ProducesNULLGeometry(t *testing.T) {
 	db := testDB(t)
 	repo := &RegionRepository{db: db}
 	ctx := context.Background()
@@ -217,14 +218,29 @@ func TestCreate_WithEmptyGeoJSON_ProducesNULLGeometry(t *testing.T) {
 		ParentRegionID: &parentRegion.ID,
 	}
 
-	// When Create is called with empty GeoJSON, it should still work
-	// (The CreateTx method handles this, but the non-transactional Create delegates to the DB with empty string)
-	// However, ST_GeomFromGeoJSON with empty string may produce NULL
-	// The acceptance criteria require that the geometry be NULL when GeoJSON is empty
-	err = repo.CreateWithOptionalGeometry(ctx, childRegion, "")
+	// Start a transaction to test CreateTx with empty GeoJSON
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		t.Fatalf("failed to create child region: %v", err)
+		t.Fatalf("BeginTx failed: %v", err)
 	}
+	defer func() {
+		if err := tx.Rollback(); err != nil && err != sql.ErrTxDone {
+			t.Logf("Rollback error (expected): %v", err)
+		}
+	}()
+
+	// CreateTx with empty GeoJSON should produce NULL geometry
+	err = repo.CreateTx(ctx, tx, childRegion, "")
+	if err != nil {
+		t.Fatalf("failed to create child region via CreateTx: %v", err)
+	}
+
+	// Commit the transaction
+	err = tx.Commit()
+	if err != nil {
+		t.Fatalf("failed to commit transaction: %v", err)
+	}
+
 	defer cleanupRegion(t, db, childRegion.ID)
 
 	// Verify geometry is NULL
