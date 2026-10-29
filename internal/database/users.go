@@ -419,9 +419,20 @@ func (r *UserRepository) Unblock(ctx context.Context, userID string) error {
 
 // Delete permanently deletes a user and all associated data
 func (r *UserRepository) Delete(ctx context.Context, userID string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Audit rows survive the delete (user_id SET NULL); remove their IP/UA/identifying details first
+	if err := scrubAuditEntriesForUser(ctx, tx, userID); err != nil {
+		return err
+	}
+
 	// The foreign key constraints with ON DELETE CASCADE will handle related records
 	query := `DELETE FROM users WHERE id = ?`
-	result, err := r.db.ExecContext(ctx, query, userID)
+	result, err := tx.ExecContext(ctx, query, userID)
 	if err != nil {
 		return err
 	}
@@ -432,7 +443,7 @@ func (r *UserRepository) Delete(ctx context.Context, userID string) error {
 	if rowsAffected == 0 {
 		return ErrUserNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // GetUserWithRegions retrieves a user with their associated regions
@@ -813,6 +824,10 @@ func (r *UserRepository) SoftDelete(ctx context.Context, userID, scrubUUID, emai
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := scrubAuditEntriesForUser(ctx, tx, userID); err != nil {
+		return err
+	}
+
 	query := `
 		UPDATE users
 		SET username = ?,
@@ -871,7 +886,8 @@ func (r *UserRepository) ExistsByNormalizedEmail(ctx context.Context, normalized
 	return exists, err
 }
 
-// IsUserBlockedAnywhere checks if a user is blocked in any context (global, region, or school)
+// IsUserBlockedAnywhere checks if a user is blocked in any context (global, region, school, or group).
+// Blocked users take the soft-delete path to preserve block enforcement data.
 func (r *UserRepository) IsUserBlockedAnywhere(ctx context.Context, userID string) (bool, error) {
 	query := `
 		SELECT EXISTS(
@@ -880,10 +896,12 @@ func (r *UserRepository) IsUserBlockedAnywhere(ctx context.Context, userID strin
 			SELECT 1 FROM blocked_users WHERE user_id = ?
 			UNION ALL
 			SELECT 1 FROM school_blocked_users WHERE user_id = ?
+			UNION ALL
+			SELECT 1 FROM group_blocked_users WHERE user_id = ?
 		)
 	`
 	var isBlocked bool
-	err := r.db.QueryRowContext(ctx, query, userID, userID, userID).Scan(&isBlocked)
+	err := r.db.QueryRowContext(ctx, query, userID, userID, userID, userID).Scan(&isBlocked)
 	if err != nil {
 		return false, err
 	}

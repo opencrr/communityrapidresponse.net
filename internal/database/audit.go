@@ -290,3 +290,43 @@ func (r *AuditRepository) StartCleanupWorker(ctx context.Context, interval, rete
 
 	slog.Info("audit log cleanup worker started", "interval", interval, "retention", retention)
 }
+
+// auditIdentifyingDetailKeys are details keys that may hold personal data.
+// Current handlers no longer write them; they are stripped on account deletion
+// so that rows written by earlier versions are scrubbed too.
+var auditIdentifyingDetailKeys = []string{
+	"$.email", "$.username", "$.target_email", "$.target_username",
+	"$.name", "$.new_name", "$.reason", "$.group_name", "$.signal_group_name",
+	"$.resource_title", "$.meshtastic_channel_name", "$.tags",
+	"$.query", "$.updates",
+}
+
+type auditExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func scrubAuditEntriesForUser(ctx context.Context, ex auditExecer, userID string) error {
+	removals := strings.TrimSuffix(strings.Repeat("?, ", len(auditIdentifyingDetailKeys)), ", ")
+	query := `
+		UPDATE audit_log
+		SET ip_address = NULL,
+		    user_agent = NULL,
+		    details = CASE WHEN details IS NULL THEN NULL ELSE JSON_REMOVE(details, ` + removals + `) END
+		WHERE user_id = ?
+	`
+	args := make([]any, 0, len(auditIdentifyingDetailKeys)+1)
+	for _, k := range auditIdentifyingDetailKeys {
+		args = append(args, k)
+	}
+	args = append(args, userID)
+	if _, err := ex.ExecContext(ctx, query, args...); err != nil {
+		return fmt.Errorf("scrubbing audit entries: %w", err)
+	}
+	return nil
+}
+
+// ScrubUserEntries nulls ip_address and user_agent and strips identifying
+// details keys from every audit entry belonging to the user.
+func (r *AuditRepository) ScrubUserEntries(ctx context.Context, userID string) error {
+	return scrubAuditEntriesForUser(ctx, r.db, userID)
+}

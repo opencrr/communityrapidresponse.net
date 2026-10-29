@@ -1305,4 +1305,42 @@ func TestUserRepository_IsUserBlockedAnywhere(t *testing.T) {
 		_, _ = db.ExecContext(ctx, "DELETE FROM schools WHERE id = ?", schoolID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
 	})
+
+	t.Run("returns true for group-blocked user", func(t *testing.T) {
+		user := &models.User{
+			Username:     "blocktest_group",
+			Email:        "blocktest_group@example.com",
+			PasswordHash: "hash",
+		}
+		if err := userRepo.Create(ctx, user); err != nil {
+			t.Fatalf("Failed to create user: %v", err)
+		}
+
+		// Create a group for the block
+		groupID := uuid.New().String()
+		_, err := db.ExecContext(ctx, "INSERT INTO `groups` (id, name) VALUES (?, ?)", groupID, "Test Group")
+		if err != nil {
+			t.Fatalf("Failed to insert group: %v", err)
+		}
+
+		// Add user to group_blocked_users table (id is required)
+		blockID := uuid.New().String()
+		_, err = db.ExecContext(ctx, "INSERT INTO group_blocked_users (id, group_id, user_id) VALUES (?, ?, ?)", blockID, groupID, user.ID)
+		if err != nil {
+			t.Fatalf("Failed to insert group_blocked_users row: %v", err)
+		}
+
+		blocked, err := userRepo.IsUserBlockedAnywhere(ctx, user.ID)
+		if err != nil {
+			t.Fatalf("Failed to check if blocked: %v", err)
+		}
+		if !blocked {
+			t.Error("Expected group-blocked user to return true")
+		}
+
+		// Cleanup
+		_, _ = db.ExecContext(ctx, "DELETE FROM group_blocked_users WHERE user_id = ?", user.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM `groups` WHERE id = ?", groupID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
+	})
 }

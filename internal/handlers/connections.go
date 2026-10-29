@@ -584,7 +584,6 @@ func (h *ConnectionHandler) ProposeSignalChat(w http.ResponseWriter, r *http.Req
 		&resourceType, &proposal.ID, map[string]interface{}{
 			"connection_id":     connectionID,
 			"proposer_group_id": proposerGroupID,
-			"group_name":        req.GroupName,
 			"access_level":      req.AccessLevel,
 		}), models.AuditActionConnectionChatProposed)
 

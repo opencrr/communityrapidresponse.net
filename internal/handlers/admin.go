@@ -86,7 +86,6 @@ func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	// Audit log: superuser user search (only if searching, not just listing)
 	if h.auditRepo != nil && query != "" {
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionSuperuserUserSearch, nil, nil, map[string]interface{}{
-			"query":         query,
 			"results_count": len(users),
 		}), "superuser_user_search")
 	}
@@ -211,8 +210,6 @@ func (h *AdminHandler) GrantVouchVerification(w http.ResponseWriter, r *http.Req
 	if h.auditRepo != nil {
 		resourceType := "user"
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionSuperuserGrantVouch, &resourceType, &userID, map[string]interface{}{
-			"target_username":  user.Username,
-			"target_email":     user.Email,
 			"regions_upgraded": upgradedCount,
 		}), "superuser_grant_vouch")
 	}
@@ -274,10 +271,7 @@ func (h *AdminHandler) RevokeVouchVerification(w http.ResponseWriter, r *http.Re
 	// Audit log: superuser revoke vouch
 	if h.auditRepo != nil {
 		resourceType := "user"
-		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionSuperuserRevokeVouch, &resourceType, &userID, map[string]interface{}{
-			"target_username": user.Username,
-			"target_email":    user.Email,
-		}), "superuser_revoke_vouch")
+		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionSuperuserRevokeVouch, &resourceType, &userID, nil), "superuser_revoke_vouch")
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -360,11 +354,7 @@ func (h *AdminHandler) BlockUser(w http.ResponseWriter, r *http.Request) {
 	// Audit log: user blocked
 	if h.auditRepo != nil {
 		resourceType := "user"
-		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionUserBlocked, &resourceType, &userID, map[string]interface{}{
-			"target_username": user.Username,
-			"target_email":    user.Email,
-			"reason":          req.Reason,
-		}), "user_blocked")
+		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionUserBlocked, &resourceType, &userID, nil), "user_blocked")
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -425,10 +415,7 @@ func (h *AdminHandler) UnblockUser(w http.ResponseWriter, r *http.Request) {
 	// Audit log: user unblocked
 	if h.auditRepo != nil {
 		resourceType := "user"
-		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionUserUnblocked, &resourceType, &userID, map[string]interface{}{
-			"target_username": user.Username,
-			"target_email":    user.Email,
-		}), "user_unblocked")
+		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionUserUnblocked, &resourceType, &userID, nil), "user_unblocked")
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -501,10 +488,7 @@ func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	// Audit log: user deleted
 	if h.auditRepo != nil {
 		resourceType := "user"
-		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionSuperuserUserDelete, &resourceType, &userID, map[string]interface{}{
-			"target_username": user.Username,
-			"target_email":    user.Email,
-		}), "superuser_user_delete")
+		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionSuperuserUserDelete, &resourceType, &userID, nil), "superuser_user_delete")
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{

@@ -272,10 +272,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 
 	// Audit log: user registered
 	if h.auditRepo != nil {
-		logAuditError(r, h.auditRepo.Log(r.Context(), &user.ID, models.AuditActionUserRegistered, nil, nil, map[string]string{
-			"username": user.Username,
-			"email":    user.Email,
-		}), "user_registered")
+		logAuditError(r, h.auditRepo.Log(r.Context(), &user.ID, models.AuditActionUserRegistered, nil, nil, nil), "user_registered")
 	}
 
 	// Build response
@@ -331,7 +328,6 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		// Audit log: login failed (user not found)
 		if h.auditRepo != nil {
 			logAuditError(r, h.auditRepo.Log(r.Context(), nil, models.AuditActionUserLoginFailed, nil, nil, map[string]string{
-				"email":  req.Email,
 				"reason": "user_not_found",
 			}), "user_login_failed")
 		}

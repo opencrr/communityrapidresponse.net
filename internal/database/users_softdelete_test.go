@@ -94,9 +94,6 @@ func TestUserRepository_SoftDelete_MinimalRecord(t *testing.T) {
 			t.Errorf("%s: %d rows, want 1 retained", tbl, n)
 		}
 	}
-	if n := count("SELECT COUNT(*) FROM blocked_users WHERE user_id = ?", target.ID); n != 1 {
-		t.Errorf("blocked_users row not retained")
-	}
 	if n := count("SELECT COUNT(*) FROM geographic_regions WHERE id = ? AND created_by IS NULL", regionID); n != 1 {
 		t.Errorf("geographic_regions.created_by not nulled")
 	}

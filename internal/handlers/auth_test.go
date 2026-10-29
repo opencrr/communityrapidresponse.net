@@ -1648,6 +1648,128 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		}
 	})
 
+	t.Run("soft deletes user with group_blocked_users row", func(t *testing.T) {
+		// Create a test user
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@deletegroupban.com'")
+		registerBody := map[string]string{
+			"username": "deletegroupban",
+			"email":    "user@deletegroupban.com",
+			"password": "securepassword123",
+		}
+		registerBytes, _ := json.Marshal(registerBody)
+		registerReq := httptest.NewRequest("POST", "/api/v1/auth/register", bytes.NewReader(registerBytes))
+		registerReq.Header.Set("Content-Type", "application/json")
+		registerRec := httptest.NewRecorder()
+		handler.Register(registerRec, registerReq)
+
+		var registerResp models.RegisterResponse
+		_ = json.NewDecoder(registerRec.Body).Decode(&registerResp)
+
+		userID := getUserIDByEmail(db, "user@deletegroupban.com")
+
+		// Disable MFA
+		_, _ = db.ExecContext(context.Background(),
+			"UPDATE users SET mfa_setup_required = FALSE, mfa_enabled = FALSE WHERE id = ?",
+			userID)
+
+		// Create a group and group_blocked_users entry
+		groupID := "test-group-ban-" + userID[:8]
+		if _, err := db.ExecContext(context.Background(),
+			"INSERT INTO `groups` (id, name) VALUES (?, ?) ON DUPLICATE KEY UPDATE name=name",
+			groupID, "Test Group Ban"); err != nil {
+			t.Fatalf("Failed to create group: %v", err)
+		}
+		blockID := "gb-" + userID[:8]
+		if _, err := db.ExecContext(context.Background(),
+			"INSERT INTO group_blocked_users (id, group_id, user_id) VALUES (?, ?, ?)",
+			blockID, groupID, userID); err != nil {
+			t.Fatalf("Failed to create group_blocked_users entry: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM group_blocked_users WHERE user_id = ?", userID)
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM `groups` WHERE id = ?", groupID)
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
+		})
+
+		// Login
+		loginBody := map[string]string{"email": "user@deletegroupban.com", "password": "securepassword123"}
+		loginBytes, _ := json.Marshal(loginBody)
+		loginReq := httptest.NewRequest("POST", "/api/v1/auth/login", bytes.NewReader(loginBytes))
+		loginReq.Header.Set("Content-Type", "application/json")
+		loginRec := httptest.NewRecorder()
+		handler.Login(loginRec, loginReq)
+
+		var loginResp models.LoginResponse
+		_ = json.NewDecoder(loginRec.Body).Decode(&loginResp)
+
+		// Delete account
+		deleteBody := map[string]string{"password": "securepassword123"}
+		deleteBytes, _ := json.Marshal(deleteBody)
+		deleteReq := httptest.NewRequest("DELETE", "/api/v1/users/me", bytes.NewReader(deleteBytes))
+		deleteReq.Header.Set("Content-Type", "application/json")
+		deleteReq.Header.Set("Authorization", "Bearer "+loginResp.Token)
+		deleteRec := httptest.NewRecorder()
+
+		jwtAuth.Authenticate(http.HandlerFunc(handler.DeleteAccount)).ServeHTTP(deleteRec, deleteReq)
+
+		if deleteRec.Code != http.StatusOK {
+			t.Errorf("Expected status 200, got %d: %s", deleteRec.Code, deleteRec.Body.String())
+		}
+
+		// Verify soft delete (user row still exists, PII scrubbed)
+		user, err := userRepo.GetByID(context.Background(), userID)
+		if err != nil {
+			t.Fatalf("Expected soft-deleted user row to still exist: %v", err)
+		}
+		if user.DeletedAt == nil {
+			t.Error("Expected deleted_at to be set")
+		}
+		if user.Email == "user@deletegroupban.com" {
+			t.Error("Expected email to be scrubbed")
+		}
+		if user.Username == "deletegroupban" {
+			t.Error("Expected username to be scrubbed")
+		}
+
+		// Verify group_blocked_users row still exists
+		var blockCount int
+		err = db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM group_blocked_users WHERE user_id = ?", userID).Scan(&blockCount)
+		if err != nil {
+			t.Fatalf("Failed to check group_blocked_users row: %v", err)
+		}
+		if blockCount != 1 {
+			t.Errorf("Expected 1 group_blocked_users row to remain, got %d", blockCount)
+		}
+
+		// Verify re-registration with same email gets anti-enumeration response
+		reregisterBody := map[string]string{
+			"username": "newusername",
+			"email":    "user@deletegroupban.com",
+			"password": "newpassword123",
+		}
+		reregisterBytes, _ := json.Marshal(reregisterBody)
+		reregisterReq := httptest.NewRequest("POST", "/api/v1/auth/register", bytes.NewReader(reregisterBytes))
+		reregisterReq.Header.Set("Content-Type", "application/json")
+		reregisterRec := httptest.NewRecorder()
+		handler.Register(reregisterRec, reregisterReq)
+
+		if reregisterRec.Code != http.StatusCreated {
+			t.Errorf("Expected status 201 for re-registration (anti-enumeration), got %d: %s", reregisterRec.Code, reregisterRec.Body.String())
+		}
+
+		// Verify no new user was created with the attempted username
+		var newUserCount int
+		err = db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM users WHERE username = ?", "newusername").Scan(&newUserCount)
+		if err != nil {
+			t.Fatalf("Failed to check for new user: %v", err)
+		}
+		if newUserCount != 0 {
+			t.Errorf("Expected 0 users with username 'newusername', got %d (anti-enumeration should block new user creation)", newUserCount)
+		}
+	})
+
 	t.Run("rejects wrong password", func(t *testing.T) {
 		// Create a test user
 		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@deletewrongpass.com'")
