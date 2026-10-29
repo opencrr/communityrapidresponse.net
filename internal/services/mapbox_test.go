@@ -806,3 +806,139 @@ func TestGetCityBoundary_BothLookupsFailReturnsEmptyGeometry(t *testing.T) {
 		t.Errorf("Expected place ID %q, got %q", geocodeResult.PlaceID, boundary.PlaceID)
 	}
 }
+
+func TestMapboxService_ReverseGeocode_CapturesDistrictName(t *testing.T) {
+	// Test that getReverseGeocodeWithURL captures both place (city) and district (county) names
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response := map[string]interface{}{
+			"features": []map[string]interface{}{
+				{
+					"id":         "place.test_city",
+					"place_type": []string{"place"},
+					"text":       "San Francisco",
+					"center":     []float64{-122.4194, 37.7749},
+				},
+				{
+					"id":         "district.test_county",
+					"place_type": []string{"district"},
+					"text":       "San Francisco County",
+					"center":     []float64{-122.4194, 37.7749},
+				},
+				{
+					"id":         "region.test_state",
+					"place_type": []string{"region"},
+					"text":       "California",
+				},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(response)
+	}))
+	defer server.Close()
+
+	svc := &MapboxService{
+		secretToken: "test_token",
+		client:      server.Client(),
+	}
+
+	// Simulate a ReverseGeocode call (which would normally use coordinates)
+	result, err := svc.getReverseGeocodeWithURL(context.Background(), server.URL+"/test", 37.7749, -122.4194)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	// Should capture the city in BoundaryName
+	if result.BoundaryName != "San Francisco" {
+		t.Errorf("Expected BoundaryName 'San Francisco', got %q", result.BoundaryName)
+	}
+
+	// Should separately capture the district in DistrictName
+	if result.DistrictName != "San Francisco County" {
+		t.Errorf("Expected DistrictName 'San Francisco County', got %q", result.DistrictName)
+	}
+
+	if result.BoundaryState != "California" {
+		t.Errorf("Expected BoundaryState 'California', got %q", result.BoundaryState)
+	}
+}
+
+type coordinateCheckingRoundTripper struct {
+	t *testing.T
+}
+
+func (c *coordinateCheckingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Check for coordinate parameters - these should never appear
+	if strings.Contains(req.URL.RawQuery, "lat=") || strings.Contains(req.URL.RawQuery, "lon=") {
+		c.t.Errorf("Request contains coordinates: %s", req.URL.String())
+	}
+	// Check for reverse endpoint - should never be called
+	if strings.Contains(req.URL.Path, "reverse") {
+		c.t.Errorf("Reverse geocode endpoint called: %s", req.URL.String())
+	}
+	// Return a valid boundary polygon for name searches (Nominatim jsonv2 format)
+	response := []map[string]interface{}{
+		{
+			"place_id":     12345,
+			"display_name": "San Francisco, California, United States",
+			"name":         "San Francisco",
+			"type":         "city",
+			"category":     "place",
+			"addresstype":  "city",
+			"lat":          "37.7749",
+			"lon":          "-122.4194",
+			"geojson": map[string]interface{}{
+				"type": "Polygon",
+				"coordinates": [][][]float64{
+					{
+						{-122.5, 37.7},
+						{-122.3, 37.7},
+						{-122.3, 37.9},
+						{-122.5, 37.9},
+						{-122.5, 37.7},
+					},
+				},
+			},
+		},
+	}
+	body, _ := json.Marshal(response)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(string(body))),
+	}, nil
+}
+
+func TestGetCityBoundary_NeverSendsCoordinatesToNominatim(t *testing.T) {
+	// Test that GetCityBoundary never makes requests with lat=/lon= parameters (Nominatim reverse geocode)
+	// and returns a boundary through name-based search
+	svc := &MapboxService{
+		client: &http.Client{Transport: &coordinateCheckingRoundTripper{t: t}},
+	}
+
+	geocodeResult := &GeocodeResult{
+		Latitude:      37.7749,
+		Longitude:     -122.4194,
+		BoundaryType:  "city",
+		BoundaryName:  "San Francisco",
+		BoundaryState: "California",
+		PlaceID:       "test_place_id",
+	}
+
+	address := &models.Address{
+		City:  "San Francisco",
+		State: "California",
+	}
+
+	boundary, err := svc.GetCityBoundary(context.Background(), 37.7749, -122.4194, geocodeResult, address)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	// Verify a boundary was returned with geometry
+	if boundary == nil {
+		t.Fatal("Expected boundary to be returned")
+	}
+	if boundary.GeoJSON == "" {
+		t.Error("Expected boundary to have geometry through name-based search")
+	}
+}

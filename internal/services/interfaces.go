@@ -85,7 +85,9 @@ type MapboxServiceInterface interface {
 	// GetCountyBoundary fetches the county boundary polygon from OSM Nominatim by name
 	GetCountyBoundary(ctx context.Context, countyName, stateName string, lat, lng float64) (*CountyBoundary, error)
 
-	// GetCountyForCoordinates uses reverse geocoding to find the county containing the given coordinates
+	// GetCountyForCoordinates uses reverse geocoding to find the county containing the given coordinates.
+	// WARNING: MUST NOT be used with verification (resident address) coordinates.
+	// For verification flows, use GetCountyBoundary with county name from Mapbox geocoding instead.
 	GetCountyForCoordinates(ctx context.Context, lat, lng float64, stateName string) (*CountyBoundary, error)
 
 	// GetLocalityBoundary fetches a locality (borough/sub-city) boundary from OSM

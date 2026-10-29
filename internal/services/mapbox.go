@@ -43,6 +43,7 @@ type GeocodeResult struct {
 	PlaceID       string
 	// Extended hierarchy fields from Mapbox context
 	CountyName       string // from district.* context
+	DistrictName     string // from reverse geocode district feature (county level)
 	LocalityName     string // from locality.* context (boroughs, sub-cities like Brooklyn)
 	NeighborhoodName string // from neighborhood.* context
 }
@@ -259,10 +260,14 @@ func (s *MapboxService) getReverseGeocodeWithURL(ctx context.Context, apiURL str
 				result.BoundaryType = "city"
 				result.BoundaryName = feature.Text
 				result.PlaceID = feature.ID
-			} else if placeType == "district" && result.BoundaryType == "" {
-				result.BoundaryType = "county"
-				result.BoundaryName = feature.Text
-				result.PlaceID = feature.ID
+			} else if placeType == "district" {
+				// Always capture district name separately for county extraction
+				result.DistrictName = feature.Text
+				if result.BoundaryType == "" {
+					result.BoundaryType = "county"
+					result.BoundaryName = feature.Text
+					result.PlaceID = feature.ID
+				}
 			} else if placeType == "region" {
 				result.BoundaryState = feature.Text
 			}
@@ -280,7 +285,7 @@ func (s *MapboxService) getReverseGeocodeWithURL(ctx context.Context, apiURL str
 }
 
 // GetCityBoundary returns a boundary for the city/place containing the given coordinates
-// Uses OpenStreetMap Nominatim API to get actual administrative boundary polygons
+// Uses OpenStreetMap Nominatim API to get actual administrative boundary polygons via name search only
 // Returns empty GeoJSON if actual boundary cannot be retrieved (no geometry; region still valid)
 // If geocoding returns county but address has a city, tries to look up city boundary by name
 func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, geocodeResult *GeocodeResult, address *models.Address) (*CityBoundary, error) {
@@ -300,23 +305,22 @@ func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, g
 			return cityBoundary, nil
 		}
 		if err != nil {
-			slog.Warn("city name lookup failed, trying coordinate-based lookup", "error", err)
+			slog.Warn("city name lookup failed, continuing without boundary", "error", err)
 		}
 	}
 
-	// Fall back to coordinate-based OSM lookup
-	boundary, err := s.fetchOSMBoundary(ctx, lat, lng, geocodeResult)
-	if err == nil && boundary != nil {
-		// Check if OSM returned a county when we expected a city
-		if geocodeResult.BoundaryType == "city" && boundary.Type == "county" {
-			slog.Warn("osm returned county boundary for city-type geocode result")
+	// If geocodeResult names a city or county, try name search for it
+	// Skip if it's the same as the address city we already tried
+	if geocodeResult.BoundaryName != "" && geocodeResult.BoundaryType != "" &&
+		(address == nil || address.City == "" || !strings.EqualFold(geocodeResult.BoundaryName, address.City)) {
+		cityBoundary, err := s.fetchCityBoundaryByName(ctx, geocodeResult.BoundaryName, geocodeResult.BoundaryState, lat, lng)
+		if err == nil && cityBoundary != nil {
+			slog.Debug("found city boundary via geocode result name lookup")
+			return cityBoundary, nil
 		}
-		return boundary, nil
-	}
-
-	// Log the error but continue with empty geometry
-	if err != nil {
-		slog.Warn("failed to fetch osm boundary, returning region without geometry", "error", err)
+		if err != nil {
+			slog.Warn("geocode result name lookup failed, continuing without boundary", "error", err)
+		}
 	}
 
 	// Return boundary with empty GeoJSON (region without geometry)
@@ -327,127 +331,6 @@ func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, g
 		State:   geocodeResult.BoundaryState,
 		Type:    geocodeResult.BoundaryType,
 		GeoJSON: "",
-		Center:  [2]float64{lng, lat},
-	}, nil
-}
-
-// fetchOSMBoundary fetches the actual administrative boundary from OpenStreetMap Nominatim
-func (s *MapboxService) fetchOSMBoundary(ctx context.Context, lat, lng float64, geocodeResult *GeocodeResult) (*CityBoundary, error) {
-	// Use Nominatim reverse geocoding with polygon output
-	// zoom level 10 = city, 8 = county
-	zoom := 10
-	if geocodeResult.BoundaryType == "county" {
-		zoom = 8
-	}
-
-	apiURL := fmt.Sprintf(
-		"https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%f&lon=%f&zoom=%d&polygon_geojson=1",
-		lat, lng, zoom,
-	)
-
-	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	// Nominatim requires a User-Agent header
-	req.Header.Set("User-Agent", "CommunityRapidResponse/1.0 (https://communityrapidresponse.net)")
-
-	resp, err := doSafeRequest(s.client, req)
-	if err != nil {
-		return nil, fmt.Errorf("osm boundary request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := readLimitedBody(resp.Body, maxAPIResponseSize)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("osm boundary api error (status %d)", resp.StatusCode)
-	}
-
-	// Parse response
-	var osmResp struct {
-		PlaceID     int64  `json:"place_id"`
-		DisplayName string `json:"display_name"`
-		Name        string `json:"name"`
-		Type        string `json:"type"`
-		AddressType string `json:"addresstype"`
-		Address     struct {
-			City    string `json:"city"`
-			Town    string `json:"town"`
-			Village string `json:"village"`
-			County  string `json:"county"`
-			State   string `json:"state"`
-		} `json:"address"`
-		GeoJSON json.RawMessage `json:"geojson"`
-	}
-
-	if err := json.Unmarshal(body, &osmResp); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	// Check if we got a valid polygon
-	if len(osmResp.GeoJSON) == 0 || string(osmResp.GeoJSON) == "null" {
-		return nil, fmt.Errorf("no boundary polygon returned")
-	}
-
-	// Parse the GeoJSON to validate it and potentially convert MultiPolygon to Polygon
-	var geoType struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(osmResp.GeoJSON, &geoType); err != nil {
-		return nil, fmt.Errorf("failed to parse geojson type: %w", err)
-	}
-
-	// We only support Polygon and MultiPolygon
-	if geoType.Type != "Polygon" && geoType.Type != "MultiPolygon" {
-		return nil, fmt.Errorf("unsupported geometry type: %s", geoType.Type)
-	}
-
-	// Determine the name from the response
-	// The type should stay as what was requested (based on geocodeResult.BoundaryType)
-	// since we used the appropriate zoom level for that type
-	boundaryName := osmResp.Name
-	boundaryType := geocodeResult.BoundaryType
-	boundaryState := geocodeResult.BoundaryState
-
-	// Fall back to address fields if name is empty, but DON'T change the type
-	// The type is determined by the zoom level we used, not the address fields
-	if boundaryName == "" {
-		if boundaryType == "county" && osmResp.Address.County != "" {
-			boundaryName = osmResp.Address.County
-		} else if osmResp.Address.City != "" {
-			boundaryName = osmResp.Address.City
-		} else if osmResp.Address.Town != "" {
-			boundaryName = osmResp.Address.Town
-		} else if osmResp.Address.Village != "" {
-			boundaryName = osmResp.Address.Village
-		} else if osmResp.Address.County != "" {
-			boundaryName = osmResp.Address.County
-		}
-	}
-
-	// Use address state if not set
-	if boundaryState == "" && osmResp.Address.State != "" {
-		boundaryState = osmResp.Address.State
-	}
-
-	// Use the original geocode result name if OSM didn't give us one
-	if boundaryName == "" {
-		boundaryName = geocodeResult.BoundaryName
-	}
-
-	slog.Debug("osm boundary lookup result", "name", boundaryName, "type", boundaryType, "state", boundaryState)
-
-	return &CityBoundary{
-		PlaceID: fmt.Sprintf("osm_%d", osmResp.PlaceID),
-		Name:    boundaryName,
-		State:   boundaryState,
-		Type:    boundaryType,
-		GeoJSON: string(osmResp.GeoJSON),
 		Center:  [2]float64{lng, lat},
 	}, nil
 }
@@ -848,7 +731,11 @@ func (s *MapboxService) getCountyBoundaryWithURL(ctx context.Context, apiURL, co
 	return nil, fmt.Errorf("no valid county boundary found for: %s", countyName)
 }
 
-// GetCountyForCoordinates uses reverse geocoding to find the county containing the given coordinates
+// GetCountyForCoordinates uses reverse geocoding to find the county containing the given coordinates.
+// WARNING: This function MUST NOT be used with verification (resident address) coordinates,
+// as it sends coordinates to the public Nominatim service, violating the zero-address-disclosure policy.
+// For verification flows, use GetCountyBoundary with county name from Mapbox geocoding instead.
+// This function is used by admin region-creation paths with admin-drawn boundaries and audit/repair utilities.
 func (s *MapboxService) GetCountyForCoordinates(ctx context.Context, lat, lng float64, stateName string) (*CountyBoundary, error) {
 	if span := appSentry.StartSpan(ctx, "http.client", "GET nominatim /county-reverse"); span != nil {
 		defer span.Finish()

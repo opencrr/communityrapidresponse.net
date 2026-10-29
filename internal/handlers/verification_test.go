@@ -1815,29 +1815,10 @@ func TestVerificationHandler_PostcardVerification_CountyNameDuplication(t *testi
 		suite.mapboxService.Reset()
 
 		// For the first verification request (40.0, -117.0)
-		// GetCountyForCoordinates will return "Washington County" with State=state1
-		suite.mapboxService.GetCountyForCoordinatesFunc = func(ctx context.Context, lat, lng float64, stateName string) (*services.CountyBoundary, error) {
-			if lat == 40.0 && lng == -117.0 {
-				return &services.CountyBoundary{
-					Name:    "Washington County",
-					State:   "WashingtonTest State1",
-					GeoJSON: `{"type":"Polygon","coordinates":[[[-120,38],[-116,38],[-116,42],[-120,42],[-120,38]]]}`,
-				}, nil
-			}
-			// For state2, return same county name but different state
-			if lat == 47.0 && lng == -120.0 {
-				return &services.CountyBoundary{
-					Name:    "Washington County",
-					State:   "WashingtonTest State2",
-					GeoJSON: `{"type":"Polygon","coordinates":[[[-121,46],[-119,46],[-119,48],[-121,48],[-121,46]]]}`,
-				}, nil
-			}
-			return nil, fmt.Errorf("unexpected coordinates: %f, %f", lat, lng)
-		}
-
 		suite.mapboxService.DefaultLatitude = 40.0
 		suite.mapboxService.DefaultLongitude = -117.0
 		suite.mapboxService.DefaultBoundaryState = "WashingtonTest State1"
+		suite.mapboxService.DefaultCountyName = "Washington County"
 
 		// Request 1: Verify user for state1/county1
 		reqBody := map[string]interface{}{
@@ -1903,6 +1884,7 @@ func TestVerificationHandler_PostcardVerification_CountyNameDuplication(t *testi
 		suite.mapboxService.DefaultLatitude = 47.0
 		suite.mapboxService.DefaultLongitude = -120.0
 		suite.mapboxService.DefaultBoundaryState = "WashingtonTest State2"
+		suite.mapboxService.DefaultCountyName = "Washington County"
 
 		req2Body := map[string]interface{}{
 			"address": map[string]string{
@@ -2496,5 +2478,248 @@ func TestCreateCityRegionWithNoGeometry(t *testing.T) {
 
 	if city.RegionType != models.RegionTypeCity {
 		t.Errorf("Expected region type city, got %s", city.RegionType)
+	}
+}
+
+// =============================================================================
+// County Name Tests - Verification Privacy & Accuracy
+// =============================================================================
+
+func TestVerificationHandler_CountyFromGeocodeResult_DoesNotCallGetCountyForCoordinates(t *testing.T) {
+	suite := setupVerificationTestSuite(t)
+
+	// Clean up test data
+	_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@countytestverif.com'")
+	_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE name LIKE '%CountyVerifTest%'")
+
+	user := &models.User{
+		Username:         "county_test_user",
+		Email:            "county_test_user@countytestverif.com",
+		PasswordHash:     "$2a$12$test.hash.for.testing.only",
+		VerificationTier: models.TierVouched,
+	}
+	if err := suite.userRepo.Create(context.Background(), user); err != nil {
+		t.Fatalf("Failed to create test user: %v", err)
+	}
+	defer suite.cleanup(user.ID)
+
+	suite.postgridService.Reset()
+	suite.mapboxService.Reset()
+
+	// Create test state region
+	testState := suite.createTestRegion("CountyVerifTest State", models.RegionTypeState, nil, user.ID)
+
+	// Set up the mock to return CountyName from geocodeResult
+	suite.mapboxService.DefaultLatitude = 42.0
+	suite.mapboxService.DefaultLongitude = -121.0
+	suite.mapboxService.DefaultBoundaryState = "CountyVerifTest State"
+	suite.mapboxService.DefaultCountyName = "CountyVerifTest County"
+	suite.mapboxService.GetCountyForCoordinatesFunc = func(ctx context.Context, lat, lng float64, stateName string) (*services.CountyBoundary, error) {
+		// This should NOT be called during verification
+		t.Error("GetCountyForCoordinates was called during verification - violates privacy requirement")
+		return nil, fmt.Errorf("should not be called")
+	}
+
+	reqBody := map[string]interface{}{
+		"address": map[string]string{
+			"line1":       "123 County St",
+			"city":        "CountyVerifTest City",
+			"state":       "CA",
+			"postal_code": "94102",
+		},
+	}
+	bodyBytes, _ := json.Marshal(reqBody)
+
+	req := httptest.NewRequest("POST", "/api/v1/verification/postcard/request", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+
+	claims := &middleware.Claims{
+		UserID:           user.ID,
+		Email:            user.Email,
+		VerificationTier: models.TierVouched,
+		VouchVerified:    true,
+	}
+	ctx := middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.RequestPostcardVerification(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Errorf("Expected status 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify county was created with the right name from geocodeResult
+	county, err := suite.regionRepo.GetByNameTypeAndParent(context.Background(), "CountyVerifTest County", models.RegionTypeCounty, testState.ID)
+	if err != nil {
+		t.Errorf("Failed to find county region: %v", err)
+	}
+	if county == nil {
+		t.Error("Expected to find CountyVerifTest County region created from geocodeResult.CountyName")
+	}
+}
+
+func TestVerificationHandler_DistrictNameFallback_ReverseGeocodeSuppliesCountyName(t *testing.T) {
+	suite := setupVerificationTestSuite(t)
+
+	// Clean up test data
+	_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@districttest.com'")
+	_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE name LIKE '%DistrictTest%'")
+
+	user := &models.User{
+		Username:         "district_test_user",
+		Email:            "district_test_user@districttest.com",
+		PasswordHash:     "$2a$12$test.hash.for.testing.only",
+		VerificationTier: models.TierVouched,
+	}
+	if err := suite.userRepo.Create(context.Background(), user); err != nil {
+		t.Fatalf("Failed to create test user: %v", err)
+	}
+	defer suite.cleanup(user.ID)
+
+	suite.postgridService.Reset()
+	suite.mapboxService.Reset()
+
+	// Create test state region
+	testState := suite.createTestRegion("DistrictTest State", models.RegionTypeState, nil, user.ID)
+
+	// Set up the mock: CountyName is empty, but ReverseGeocode returns DistrictName
+	suite.mapboxService.DefaultLatitude = 43.0
+	suite.mapboxService.DefaultLongitude = -122.5
+	suite.mapboxService.DefaultBoundaryState = "DistrictTest State"
+	suite.mapboxService.DefaultCountyName = "" // Empty - will trigger ReverseGeocode
+	suite.mapboxService.DefaultDistrictName = "DistrictTest County" // ReverseGeocode should provide this
+	suite.mapboxService.DefaultBoundaryName = "DistrictTest City" // ReverseGeocode returns city as BoundaryName
+
+	reqBody := map[string]interface{}{
+		"address": map[string]string{
+			"line1":       "456 District Ave",
+			"city":        "DistrictTest City",
+			"state":       "CA",
+			"postal_code": "94102",
+		},
+	}
+	bodyBytes, _ := json.Marshal(reqBody)
+
+	req := httptest.NewRequest("POST", "/api/v1/verification/postcard/request", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+
+	claims := &middleware.Claims{
+		UserID:           user.ID,
+		Email:            user.Email,
+		VerificationTier: models.TierVouched,
+		VouchVerified:    true,
+	}
+	ctx := middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.RequestPostcardVerification(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Errorf("Expected status 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify county was created with DistrictName from ReverseGeocode fallback
+	county, err := suite.regionRepo.GetByNameTypeAndParent(context.Background(), "DistrictTest County", models.RegionTypeCounty, testState.ID)
+	if err != nil {
+		t.Errorf("Failed to find county region: %v", err)
+	}
+	if county == nil {
+		t.Error("Expected to find DistrictTest County region created from ReverseGeocode.DistrictName")
+	}
+}
+
+func TestVerificationHandler_CountyBoundaryFailure_CreatesWithNULLGeometry(t *testing.T) {
+	suite := setupVerificationTestSuite(t)
+
+	// Clean up test data
+	_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@boundarytest.com'")
+	_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE name LIKE '%BoundaryTest%'")
+
+	user := &models.User{
+		Username:         "boundary_test_user",
+		Email:            "boundary_test_user@boundarytest.com",
+		PasswordHash:     "$2a$12$test.hash.for.testing.only",
+		VerificationTier: models.TierVouched,
+	}
+	if err := suite.userRepo.Create(context.Background(), user); err != nil {
+		t.Fatalf("Failed to create test user: %v", err)
+	}
+	defer suite.cleanup(user.ID)
+
+	suite.postgridService.Reset()
+	suite.mapboxService.Reset()
+
+	// Create test state region
+	testState := suite.createTestRegion("BoundaryTest State", models.RegionTypeState, nil, user.ID)
+
+	// Set up the mock: GetCountyBoundary fails but we still create the county
+	suite.mapboxService.DefaultLatitude = 44.0
+	suite.mapboxService.DefaultLongitude = -123.0
+	suite.mapboxService.DefaultBoundaryState = "BoundaryTest State"
+	suite.mapboxService.DefaultCountyName = "BoundaryTest County"
+	suite.mapboxService.GetCountyBoundaryFunc = func(ctx context.Context, countyName, stateName string, lat, lng float64) (*services.CountyBoundary, error) {
+		if countyName == "BoundaryTest County" {
+			// Boundary search fails, but verification should succeed with NULL geometry
+			return nil, fmt.Errorf("boundary not found")
+		}
+		// For other counties, return default behavior
+		return &services.CountyBoundary{
+			Name:    countyName,
+			State:   stateName,
+			GeoJSON: `{"type":"Polygon","coordinates":[[[-120,38],[-116,38],[-116,42],[-120,42],[-120,38]]]}`,
+		}, nil
+	}
+
+	reqBody := map[string]interface{}{
+		"address": map[string]string{
+			"line1":       "789 Boundary St",
+			"city":        "BoundaryTest City",
+			"state":       "CA",
+			"postal_code": "94102",
+		},
+	}
+	bodyBytes, _ := json.Marshal(reqBody)
+
+	req := httptest.NewRequest("POST", "/api/v1/verification/postcard/request", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+
+	claims := &middleware.Claims{
+		UserID:           user.ID,
+		Email:            user.Email,
+		VerificationTier: models.TierVouched,
+		VouchVerified:    true,
+	}
+	ctx := middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.RequestPostcardVerification(rec, req)
+
+	// Verification should succeed despite boundary lookup failure
+	if rec.Code != http.StatusCreated {
+		t.Errorf("Expected status 201 (verification succeeds with NULL geometry), got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify county was created with NULL geometry
+	county, err := suite.regionRepo.GetByNameTypeAndParent(context.Background(), "BoundaryTest County", models.RegionTypeCounty, testState.ID)
+	if err != nil {
+		t.Errorf("Failed to find county region: %v", err)
+	}
+	if county == nil {
+		t.Error("Expected to find BoundaryTest County region created with NULL geometry")
+	} else {
+		// Check that geometry is NULL
+		var geometryValue interface{}
+		err = suite.db.QueryRowContext(context.Background(),
+			"SELECT ST_AsGeoJSON(geometry) FROM geographic_regions WHERE id = ?",
+			county.ID).Scan(&geometryValue)
+		if err != nil {
+			t.Fatalf("Failed to check geometry: %v", err)
+		}
+		if geometryValue != nil {
+			t.Errorf("Expected NULL geometry for county with failed boundary lookup, got: %v", geometryValue)
+		}
 	}
 }
