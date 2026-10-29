@@ -862,28 +862,56 @@ func TestMapboxService_ReverseGeocode_CapturesDistrictName(t *testing.T) {
 	}
 }
 
+type coordinateCheckingRoundTripper struct {
+	t *testing.T
+}
+
+func (c *coordinateCheckingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Check for coordinate parameters - these should never appear
+	if strings.Contains(req.URL.RawQuery, "lat=") || strings.Contains(req.URL.RawQuery, "lon=") {
+		c.t.Errorf("Request contains coordinates: %s", req.URL.String())
+	}
+	// Check for reverse endpoint - should never be called
+	if strings.Contains(req.URL.Path, "reverse") {
+		c.t.Errorf("Reverse geocode endpoint called: %s", req.URL.String())
+	}
+	// Return a valid boundary polygon for name searches
+	response := map[string]interface{}{
+		"type": "FeatureCollection",
+		"features": []map[string]interface{}{
+			{
+				"type": "Feature",
+				"properties": map[string]interface{}{
+					"name": "San Francisco",
+				},
+				"geometry": map[string]interface{}{
+					"type": "Polygon",
+					"coordinates": [][][]float64{
+						{
+							{-122.5, 37.7},
+							{-122.3, 37.7},
+							{-122.3, 37.9},
+							{-122.5, 37.9},
+							{-122.5, 37.7},
+						},
+					},
+				},
+			},
+		},
+	}
+	body, _ := json.Marshal(response)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(string(body))),
+	}, nil
+}
+
 func TestGetCityBoundary_NeverSendsCoordinatesToNominatim(t *testing.T) {
 	// Test that GetCityBoundary never makes requests with lat=/lon= parameters (Nominatim reverse geocode)
-	requestsWithCoordinates := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Check for Nominatim reverse geocode URL pattern
-		if strings.Contains(r.URL.Host, "nominatim") || strings.Contains(r.URL.Path, "reverse") {
-			if strings.Contains(r.URL.RawQuery, "lat=") || strings.Contains(r.URL.RawQuery, "lon=") {
-				requestsWithCoordinates++
-			}
-		}
-		// Return empty result to avoid further processing
-		response := map[string]interface{}{
-			"type":     "FeatureCollection",
-			"features": []interface{}{},
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(response)
-	}))
-	defer server.Close()
-
+	// and returns a boundary through name-based search
 	svc := &MapboxService{
-		client: server.Client(),
+		client: &http.Client{Transport: &coordinateCheckingRoundTripper{t: t}},
 	}
 
 	geocodeResult := &GeocodeResult{
@@ -900,9 +928,16 @@ func TestGetCityBoundary_NeverSendsCoordinatesToNominatim(t *testing.T) {
 		State: "California",
 	}
 
-	_, _ = svc.GetCityBoundary(context.Background(), 37.7749, -122.4194, geocodeResult, address)
+	boundary, err := svc.GetCityBoundary(context.Background(), 37.7749, -122.4194, geocodeResult, address)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
 
-	if requestsWithCoordinates > 0 {
-		t.Errorf("Expected no requests with lat=/lon= parameters, got %d", requestsWithCoordinates)
+	// Verify a boundary was returned with geometry
+	if boundary == nil {
+		t.Fatal("Expected boundary to be returned")
+	}
+	if boundary.GeoJSON == "" {
+		t.Error("Expected boundary to have geometry through name-based search")
 	}
 }
