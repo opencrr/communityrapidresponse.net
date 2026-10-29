@@ -880,7 +880,8 @@ func (r *UserRepository) ExistsByNormalizedEmail(ctx context.Context, normalized
 	return exists, err
 }
 
-// IsUserBlockedAnywhere checks if a user is blocked in any context (global, region, or school)
+// IsUserBlockedAnywhere checks if a user is blocked in any context (global, region, school, or group).
+// Blocked users take the soft-delete path to preserve block enforcement data.
 func (r *UserRepository) IsUserBlockedAnywhere(ctx context.Context, userID string) (bool, error) {
 	query := `
 		SELECT EXISTS(
@@ -889,10 +890,12 @@ func (r *UserRepository) IsUserBlockedAnywhere(ctx context.Context, userID strin
 			SELECT 1 FROM blocked_users WHERE user_id = ?
 			UNION ALL
 			SELECT 1 FROM school_blocked_users WHERE user_id = ?
+			UNION ALL
+			SELECT 1 FROM group_blocked_users WHERE user_id = ?
 		)
 	`
 	var isBlocked bool
-	err := r.db.QueryRowContext(ctx, query, userID, userID, userID).Scan(&isBlocked)
+	err := r.db.QueryRowContext(ctx, query, userID, userID, userID, userID).Scan(&isBlocked)
 	if err != nil {
 		return false, err
 	}
