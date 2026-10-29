@@ -550,7 +550,7 @@ func TestFetchCityBoundaryByName_SkipsStateAndCountyResults(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	result, err := service.fetchCityBoundaryByNameWithURL(ctx, server.URL, "New York", "New York", 40.7, -74.0)
+	result, err := service.fetchCityBoundaryByNameWithURL(ctx, server.URL, "New York", "New York")
 
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
@@ -711,8 +711,8 @@ func TestGeocodeAddressWithURL_ClosedListenerHideSensitiveData(t *testing.T) {
 	}
 }
 
-func TestFetchCityBoundaryByName_NoResultsReturnsError(t *testing.T) {
-	// Test that when OSM returns no city results, we get an error
+func TestFetchCityBoundaryByName_NoResultsReturnsNullGeometry(t *testing.T) {
+	// Test that when OSM returns no city results, returns null-geometry boundary (privacy: no coordinate geometry)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Return empty results
 		response := []map[string]interface{}{}
@@ -726,13 +726,25 @@ func TestFetchCityBoundaryByName_NoResultsReturnsError(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	result, err := service.fetchCityBoundaryByNameWithURL(ctx, server.URL, "Nonexistent", "XX", 37.7749, -122.4194)
+	result, err := service.fetchCityBoundaryByNameWithURL(ctx, server.URL, "Nonexistent", "XX")
 
-	if err == nil {
-		t.Error("Expected error when no city results found")
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
 	}
-	if result != nil {
-		t.Errorf("Expected nil result, got: %+v", result)
+	if result == nil {
+		t.Fatal("Expected result, got nil")
+	}
+
+	// Should return null-geometry boundary
+	if result.GeoJSON != "" {
+		t.Errorf("Expected empty GeoJSON for null-geometry fallback, got: %s", result.GeoJSON)
+	}
+	if result.Name != "Nonexistent" {
+		t.Errorf("Expected name 'Nonexistent', got: %s", result.Name)
+	}
+	// Verify no Center field with verification coordinates
+	if result.Center != [2]float64{} {
+		t.Errorf("Expected no Center coordinates in null-geometry boundary, got: %v", result.Center)
 	}
 }
 
@@ -751,9 +763,9 @@ func (f *failingRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	}, nil
 }
 
-func TestGetCityBoundary_BothLookupsFailReturnsError(t *testing.T) {
+func TestGetCityBoundary_BothLookupsFailReturnsNullGeometry(t *testing.T) {
 	// Test that when both name-based OSM lookups fail,
-	// GetCityBoundary returns an error (no synthesized coordinate-based boundary)
+	// GetCityBoundary returns a null-geometry boundary (privacy: no coordinate-derived geometry)
 	service := &MapboxService{
 		client: &http.Client{
 			Transport: &failingRoundTripper{},
@@ -777,18 +789,28 @@ func TestGetCityBoundary_BothLookupsFailReturnsError(t *testing.T) {
 
 	boundary, err := service.GetCityBoundary(ctx, 37.7749, -122.4194, geocodeResult, address)
 
-	// Should fail when both lookups fail
-	if err == nil {
-		t.Fatalf("Expected error, got nil")
+	// Should return null-geometry boundary when both lookups fail
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
 	}
 
-	if boundary != nil {
-		t.Errorf("Expected nil boundary, got: %+v", boundary)
+	if boundary == nil {
+		t.Fatal("Expected boundary, got nil")
 	}
 
-	// Verify error doesn't expose coordinates
-	if strings.Contains(err.Error(), "37.7749") || strings.Contains(err.Error(), "-122.4194") {
-		t.Errorf("Error message leaked coordinates: %v", err)
+	// Verify null-geometry boundary (privacy: no coordinate geometry)
+	if boundary.GeoJSON != "" {
+		t.Errorf("Expected empty GeoJSON for null-geometry fallback, got: %s", boundary.GeoJSON)
+	}
+	if boundary.Name != "San Francisco" {
+		t.Errorf("Expected name 'San Francisco', got: %s", boundary.Name)
+	}
+	if boundary.State != "California" {
+		t.Errorf("Expected state 'California', got: %s", boundary.State)
+	}
+	// Verify no Center field with verification coordinates
+	if boundary.Center != [2]float64{} {
+		t.Errorf("Expected no Center coordinates in null-geometry boundary, got: %v", boundary.Center)
 	}
 }
 
@@ -930,7 +952,7 @@ func TestGetCityBoundary_NeverSendsCoordinatesToNominatim(t *testing.T) {
 
 func TestGetCityBoundary_SuccessfulNameLookupWithoutPolygon(t *testing.T) {
 	// Test that when name-based lookup succeeds but returns no polygon,
-	// fetchCityBoundaryByName returns an error (doesn't synthesize coordinates)
+	// returns a region with empty GeoJSON (null geometry, not coordinates)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Return a result with no geometry but valid name
 		response := []map[string]interface{}{
@@ -955,14 +977,29 @@ func TestGetCityBoundary_SuccessfulNameLookupWithoutPolygon(t *testing.T) {
 
 	ctx := context.Background()
 
-	boundary, err := service.fetchCityBoundaryByName(ctx, "TestCity", "TestState", 37.7749, -122.4194)
+	boundary, err := service.fetchCityBoundaryByNameWithURL(ctx, server.URL, "TestCity", "TestState")
 
-	// fetchCityBoundaryByName should error when no geometry is found
-	if err == nil {
-		t.Fatalf("Expected error when no geometry found, got nil")
+	// Should succeed with null-geometry boundary
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
 	}
 
-	if boundary != nil {
-		t.Errorf("Expected nil boundary, got: %+v", boundary)
+	if boundary == nil {
+		t.Error("Expected boundary, got nil")
+	} else {
+		// Verify it's a null-geometry boundary (privacy: no coordinates)
+		if boundary.GeoJSON != "" {
+			t.Errorf("Expected empty GeoJSON for null-geometry fallback, got: %s", boundary.GeoJSON)
+		}
+		if boundary.Name != "TestCity" {
+			t.Errorf("Expected name 'TestCity', got: %s", boundary.Name)
+		}
+		if boundary.State != "TestState" {
+			t.Errorf("Expected state 'TestState', got: %s", boundary.State)
+		}
+		// Verify no Center field with verification coordinates
+		if boundary.Center != [2]float64{} {
+			t.Errorf("Expected no Center coordinates in null-geometry boundary, got: %v", boundary.Center)
+		}
 	}
 }

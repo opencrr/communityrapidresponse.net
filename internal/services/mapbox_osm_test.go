@@ -292,7 +292,6 @@ func TestGetCityBoundary_Seattle(t *testing.T) {
 		server.URL+"/search?format=jsonv2&q=Seattle,+Washington,+USA&polygon_geojson=1&limit=5&countrycodes=us&addressdetails=1",
 		"Seattle",
 		"Washington",
-		47.6, -122.3,
 	)
 
 	if err != nil {
