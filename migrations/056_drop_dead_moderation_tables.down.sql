@@ -4,12 +4,12 @@
 -- First restore proposal_id column to blocked_users
 ALTER TABLE blocked_users ADD COLUMN proposal_id CHAR(36) NULL AFTER region_id;
 
--- Recreate blocklist_proposals (from 001, modified by 016 to add expires_at)
+-- Recreate blocklist_proposals (from 001, modified by 016 to add expires_at, modified by 006 for user delete cascade)
 CREATE TABLE blocklist_proposals (
     id CHAR(36) PRIMARY KEY,
     target_user_id CHAR(36) NOT NULL,
     region_id CHAR(36),
-    proposed_by CHAR(36),
+    proposed_by CHAR(36) NULL,
     reason TEXT NOT NULL,
     evidence TEXT,
     status VARCHAR(50) NOT NULL DEFAULT 'pending',
@@ -22,7 +22,7 @@ CREATE TABLE blocklist_proposals (
     INDEX idx_blocklist_proposals_expires (status, expires_at),
     FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (region_id) REFERENCES geographic_regions(id),
-    FOREIGN KEY (proposed_by) REFERENCES users(id)
+    CONSTRAINT fk_blacklist_proposals_proposed_by FOREIGN KEY (proposed_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Recreate blocklist_votes (from 001)

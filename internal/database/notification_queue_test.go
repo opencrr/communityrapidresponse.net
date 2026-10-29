@@ -244,7 +244,7 @@ func TestDatabaseQueue_DeleteOlderThan(t *testing.T) {
 	ctx := context.Background()
 
 	now := time.Now().UTC()
-	oldTime := now.Add(-100 * 24 * time.Hour)  // 100 days ago
+	oldTime := now.Add(-100 * 24 * time.Hour)   // 100 days ago
 	recentTime := now.Add(-10 * 24 * time.Hour) // 10 days ago
 
 	// Create a test user so FK constraints are satisfied

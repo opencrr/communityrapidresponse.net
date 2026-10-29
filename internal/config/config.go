@@ -91,11 +91,11 @@ type BootstrapConfig struct {
 
 // NotificationConfig holds settings for the email notification system
 type NotificationConfig struct {
-	WorkerInterval      time.Duration // How often the worker processes the queue (default: 1 minute)
-	BatchSize           int           // Max notifications per worker run (default: 50)
-	RateLimitDuration   time.Duration // Rate limit window for duplicate notifications (default: 24 hours)
-	RetryFailedAfter    time.Duration // Retry failed notifications after this duration (default: 1 hour)
-	RetentionDays       int           // How many days to retain terminal notifications (default: 90)
+	WorkerInterval    time.Duration // How often the worker processes the queue (default: 1 minute)
+	BatchSize         int           // Max notifications per worker run (default: 50)
+	RateLimitDuration time.Duration // Rate limit window for duplicate notifications (default: 24 hours)
+	RetryFailedAfter  time.Duration // Retry failed notifications after this duration (default: 1 hour)
+	RetentionDays     int           // How many days to retain terminal notifications (default: 90)
 }
 
 // ConsensusConfig holds settings for admin consensus voting
