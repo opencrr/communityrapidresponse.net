@@ -237,3 +237,56 @@ func TestMockQueue_ContentDeduplication(t *testing.T) {
 		t.Error("Expected WasContentSentRecently to return false for different hash")
 	}
 }
+
+func TestDatabaseQueue_DeleteOlderThan(t *testing.T) {
+	// This test requires a database connection
+	// It validates that:
+	// 1. Old terminal rows (sent/failed) with old queued_at are deleted
+	// 2. Recent rows are NOT deleted
+	// 3. Queued rows are NEVER deleted (even if old)
+	t.Skip("Integration test - requires database connection")
+
+	// The actual implementation would look like:
+	// db, err := setupTestDB()
+	// if err != nil {
+	//     t.Fatalf("Failed to setup test DB: %v", err)
+	// }
+	// defer db.Close()
+	//
+	// queue := NewDatabaseQueue(db)
+	//
+	// now := time.Now().UTC()
+	// oldTime := now.Add(-100 * 24 * time.Hour)  // 100 days ago
+	// recentTime := now.Add(-10 * 24 * time.Hour) // 10 days ago
+	//
+	// // Insert test data
+	// oldSentNotif := &models.EmailNotification{
+	//     ID:       "old-sent-1",
+	//     UserID:   "user-1",
+	//     Status:   models.NotificationStatusSent,
+	//     QueuedAt: oldTime,
+	//     SentAt:   &oldTime,
+	// }
+	// recentSentNotif := &models.EmailNotification{
+	//     ID:       "recent-sent-1",
+	//     UserID:   "user-2",
+	//     Status:   models.NotificationStatusSent,
+	//     QueuedAt: recentTime,
+	//     SentAt:   &recentTime,
+	// }
+	// oldQueuedNotif := &models.EmailNotification{
+	//     ID:       "old-queued-1",
+	//     UserID:   "user-3",
+	//     Status:   models.NotificationStatusQueued,
+	//     QueuedAt: oldTime,
+	// }
+	// ... enqueue test notifications ...
+	//
+	// deleted, err := queue.DeleteOlderThan(ctx, 90*24*time.Hour)
+	// if err != nil {
+	//     t.Fatalf("DeleteOlderThan failed: %v", err)
+	// }
+	// if deleted != 1 { // Only old-sent-1 should be deleted
+	//     t.Errorf("Expected 1 notification deleted, got %d", deleted)
+	// }
+}

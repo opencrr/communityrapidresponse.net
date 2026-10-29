@@ -87,8 +87,6 @@ func CleanupDB(t *testing.T, db *database.DB) {
 		"email_notifications",
 		"audit_log",
 		"blocked_users",
-		"blocklist_votes",
-		"blocklist_proposals",
 		"proposal_wrapped_keys",
 		"secret_update_votes",
 		"secret_update_proposals",

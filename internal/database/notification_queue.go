@@ -3,9 +3,14 @@ package database
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"log/slog"
 	"time"
 
+	gosentry "github.com/getsentry/sentry-go"
+
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
+	appSentry "github.com/opencrr/communityrapidresponse.net/internal/sentry"
 )
 
 // DatabaseQueue implements the NotificationQueue interface using the email_notifications table
@@ -203,4 +208,77 @@ func (q *DatabaseQueue) RetryFailed(ctx context.Context, failedAfter time.Durati
 	}
 
 	return result.RowsAffected()
+}
+
+// DeleteOlderThan deletes terminal notifications older than the retention period
+func (q *DatabaseQueue) DeleteOlderThan(ctx context.Context, retention time.Duration) (int64, error) {
+	cutoff := time.Now().UTC().Add(-retention)
+
+	const batchSize = 1000
+	var totalDeleted int64
+
+	for {
+		query := `DELETE FROM email_notifications WHERE status IN (?, ?) AND queued_at < ? LIMIT ?`
+		result, err := q.db.ExecContext(ctx, query, models.NotificationStatusSent, models.NotificationStatusFailed, cutoff, batchSize)
+		if err != nil {
+			return totalDeleted, fmt.Errorf("failed to delete old notifications: %w", err)
+		}
+
+		rowsAffected, err := result.RowsAffected()
+		if err != nil {
+			return totalDeleted, fmt.Errorf("failed to get rows affected: %w", err)
+		}
+
+		totalDeleted += rowsAffected
+
+		if rowsAffected < batchSize {
+			break
+		}
+	}
+
+	return totalDeleted, nil
+}
+
+// StartCleanupWorker starts a background goroutine that periodically cleans up old notifications
+func (q *DatabaseQueue) StartCleanupWorker(ctx context.Context, interval, retention time.Duration) {
+	monitorSlug := "crr-notification-cleanup"
+	intervalHours := int(interval.Hours())
+	if intervalHours < 1 {
+		intervalHours = 1
+	}
+	monitorConfig := appSentry.IntervalSchedule(intervalHours, gosentry.MonitorScheduleUnitHour)
+
+	runCleanup := func() {
+		checkInID := appSentry.CheckIn(monitorSlug, gosentry.CheckInStatusInProgress, nil, monitorConfig)
+		deleted, err := q.DeleteOlderThan(ctx, retention)
+		if err != nil {
+			slog.Error("notification cleanup failed", "error", err)
+			_ = appSentry.CaptureError(err, "component", "notification_worker", "operation", "cleanup")
+			appSentry.CheckIn(monitorSlug, gosentry.CheckInStatusError, checkInID, monitorConfig)
+		} else {
+			if deleted > 0 {
+				slog.Info("notification cleanup deleted old entries", "count", deleted)
+			}
+			appSentry.CheckIn(monitorSlug, gosentry.CheckInStatusOK, checkInID, monitorConfig)
+		}
+	}
+
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		runCleanup()
+
+		for {
+			select {
+			case <-ctx.Done():
+				slog.Info("notification cleanup worker stopped")
+				return
+			case <-ticker.C:
+				runCleanup()
+			}
+		}
+	}()
+
+	slog.Info("notification cleanup worker started", "interval", interval, "retention", retention)
 }

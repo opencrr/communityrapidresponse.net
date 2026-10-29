@@ -91,10 +91,11 @@ type BootstrapConfig struct {
 
 // NotificationConfig holds settings for the email notification system
 type NotificationConfig struct {
-	WorkerInterval    time.Duration // How often the worker processes the queue (default: 1 minute)
-	BatchSize         int           // Max notifications per worker run (default: 50)
-	RateLimitDuration time.Duration // Rate limit window for duplicate notifications (default: 24 hours)
-	RetryFailedAfter  time.Duration // Retry failed notifications after this duration (default: 1 hour)
+	WorkerInterval      time.Duration // How often the worker processes the queue (default: 1 minute)
+	BatchSize           int           // Max notifications per worker run (default: 50)
+	RateLimitDuration   time.Duration // Rate limit window for duplicate notifications (default: 24 hours)
+	RetryFailedAfter    time.Duration // Retry failed notifications after this duration (default: 1 hour)
+	RetentionDays       int           // How many days to retain terminal notifications (default: 90)
 }
 
 // ConsensusConfig holds settings for admin consensus voting
@@ -330,6 +331,7 @@ func Load() *Config {
 			BatchSize:         getEnvInt("NOTIFICATION_BATCH_SIZE", 200),
 			RateLimitDuration: getEnvDuration("NOTIFICATION_RATE_LIMIT_DURATION", 24*time.Hour),
 			RetryFailedAfter:  getEnvDuration("NOTIFICATION_RETRY_FAILED_AFTER", time.Hour),
+			RetentionDays:     getEnvInt("EMAIL_NOTIFICATION_RETENTION_DAYS", 90),
 		},
 		Blocklist: BlocklistConfig{
 			AddressBlocklistDuration:  getEnvDuration("BLOCKLIST_ADDRESS_DURATION", 2*365*24*time.Hour), // Default: 2 years
@@ -437,6 +439,11 @@ func (c *Config) Validate() error {
 	// Mail provider must be valid
 	if !c.MailProvider.IsValid() {
 		errs = append(errs, fmt.Sprintf("MAIL_PROVIDER %q is not valid (must be lob or postgrid)", string(c.MailProvider)))
+	}
+
+	// Notification retention must be at least 2 days (rate limit window uses 24 hours)
+	if c.Notification.RetentionDays < 2 {
+		errs = append(errs, fmt.Sprintf("EMAIL_NOTIFICATION_RETENTION_DAYS must be at least 2 (got %d)", c.Notification.RetentionDays))
 	}
 
 	// Production/staging-only checks

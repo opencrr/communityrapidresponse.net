@@ -185,6 +185,9 @@ func validDevConfig() *Config {
 			Backend: EmailBackendMock,
 		},
 		MailProvider: MailProviderLob,
+		Notification: NotificationConfig{
+			RetentionDays: 90,
+		},
 		Log: LogConfig{
 			Format: "text",
 			Level:  "info",
@@ -221,6 +224,9 @@ func validProdConfig() *Config {
 			Backend:        EmailBackendSendGrid,
 			Enabled:        true,
 			SendGridAPIKey: "sg-api-key",
+		},
+		Notification: NotificationConfig{
+			RetentionDays: 90,
 		},
 		CORS: CORSConfig{
 			AllowedOrigins: []string{"https://communityrapidresponse.net"},
@@ -474,6 +480,9 @@ func TestValidate(t *testing.T) {
 				Enabled:        true,
 				SendGridAPIKey: "sg-api-key",
 			},
+			Notification: NotificationConfig{
+				RetentionDays: 90,
+			},
 			CORS: CORSConfig{
 				AllowedOrigins: []string{"https://staging.example.com"},
 			},
@@ -516,6 +525,9 @@ func TestValidate(t *testing.T) {
 				Backend:        EmailBackendSendGrid,
 				Enabled:        true,
 				SendGridAPIKey: "sg-api-key",
+			},
+			Notification: NotificationConfig{
+				RetentionDays: 90,
 			},
 			CORS: CORSConfig{
 				AllowedOrigins: []string{"https://staging.example.com"},
@@ -669,6 +681,7 @@ func TestValidate(t *testing.T) {
 			JWT:          JWTConfig{Secret: ""},
 			Email:        EmailConfig{Backend: EmailBackendMock},
 			MailProvider: MailProviderLob,
+			Notification: NotificationConfig{RetentionDays: 90},
 		}
 		err := cfg.Validate()
 		if err == nil {
@@ -680,6 +693,60 @@ func TestValidate(t *testing.T) {
 			if !strings.Contains(errorText, keyword) {
 				t.Errorf("expected error to mention %s, got: %v", keyword, err)
 			}
+		}
+	})
+}
+
+func TestNotificationConfig_RetentionValidation(t *testing.T) {
+	t.Run("default retention days passes", func(t *testing.T) {
+		cfg := validDevConfig()
+		// Default is 90 days from Load()
+		cfg.Notification.RetentionDays = 90
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("expected default retention days (90) to pass, got: %v", err)
+		}
+	})
+
+	t.Run("retention days below 2 fails", func(t *testing.T) {
+		cfg := validDevConfig()
+		cfg.Notification.RetentionDays = 1
+		err := cfg.Validate()
+		if err == nil {
+			t.Fatal("expected error for EMAIL_NOTIFICATION_RETENTION_DAYS < 2")
+		}
+		if !strings.Contains(err.Error(), "EMAIL_NOTIFICATION_RETENTION_DAYS") {
+			t.Errorf("expected error to mention EMAIL_NOTIFICATION_RETENTION_DAYS, got: %v", err)
+		}
+		if !strings.Contains(err.Error(), "at least 2") {
+			t.Errorf("expected error to mention minimum value 2, got: %v", err)
+		}
+	})
+
+	t.Run("retention days of 0 fails", func(t *testing.T) {
+		cfg := validDevConfig()
+		cfg.Notification.RetentionDays = 0
+		err := cfg.Validate()
+		if err == nil {
+			t.Fatal("expected error for EMAIL_NOTIFICATION_RETENTION_DAYS = 0")
+		}
+		if !strings.Contains(err.Error(), "EMAIL_NOTIFICATION_RETENTION_DAYS") {
+			t.Errorf("expected error to mention EMAIL_NOTIFICATION_RETENTION_DAYS, got: %v", err)
+		}
+	})
+
+	t.Run("retention days of 2 passes", func(t *testing.T) {
+		cfg := validDevConfig()
+		cfg.Notification.RetentionDays = 2
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("expected retention days = 2 to pass, got: %v", err)
+		}
+	})
+
+	t.Run("retention days of 365 passes", func(t *testing.T) {
+		cfg := validDevConfig()
+		cfg.Notification.RetentionDays = 365
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("expected retention days = 365 to pass, got: %v", err)
 		}
 	})
 }
