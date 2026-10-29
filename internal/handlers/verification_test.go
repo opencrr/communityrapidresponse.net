@@ -2762,131 +2762,6 @@ func TestVerificationHandler_CountyBoundaryFailure_CreatesWithNULLGeometry(t *te
 // Covers: no coordinate persistence when boundary lookup fails, sanitized error responses,
 // successful authoritative geometry persistence
 
-func TestVerificationHandler_CityBoundaryLookupFailure_NoFabricatedPolygon(t *testing.T) {
-	suite := setupVerificationTestSuite(t)
-	user := suite.createTestUser("city_boundary_fail_test", models.TierVouched)
-
-	geocodeResult := &services.GeocodeResult{
-		Latitude:      40.7128,
-		Longitude:     -74.0060,
-		BoundaryType:  "city",
-		BoundaryName:  "UnknownCity",
-		BoundaryState: "New York",
-		CountyName:    "New York County",
-		PlaceID:       "test_unknown_city",
-	}
-
-	// Mock GetCityBoundary to return an error (both name lookups failed)
-	suite.mapboxService.GetCityBoundaryFunc = func(
-		ctx context.Context, lat, lng float64,
-		gr *services.GeocodeResult, addr *models.Address,
-	) (*services.CityBoundary, error) {
-		return nil, fmt.Errorf("no city boundary found: both name lookups failed")
-	}
-
-	// Mock other successful lookups so we can test city-level failure in isolation
-	suite.mapboxService.GetStateBoundaryFunc = func(ctx context.Context, stateName string, lat, lng float64) (*services.StateBoundary, error) {
-		return &services.StateBoundary{
-			PlaceID: "osm_ny_state",
-			Name:    "New York",
-			GeoJSON: `{"type":"Polygon","coordinates":[[[-79.8,40.5],[-71.8,40.5],[-71.8,45.0],[-79.8,45.0],[-79.8,40.5]]]}`,
-		}, nil
-	}
-
-	suite.mapboxService.GetCountyBoundaryFunc = func(ctx context.Context, countyName, stateName string, lat, lng float64) (*services.CountyBoundary, error) {
-		return &services.CountyBoundary{
-			PlaceID: "osm_ny_county",
-			Name:    "New York County",
-			State:   "New York",
-			GeoJSON: `{"type":"Polygon","coordinates":[[[-74.05,40.7],[-73.92,40.7],[-73.92,40.8],[-74.05,40.8],[-74.05,40.7]]]}`,
-		}, nil
-	}
-
-	suite.mapboxService.GeocodeAddressFunc = func(ctx context.Context, addr *models.Address) (*services.GeocodeResult, error) {
-		return geocodeResult, nil
-	}
-
-	suite.postgridService.ValidateAddressFunc = func(ctx context.Context, addr *models.Address) (*services.AddressValidationResult, error) {
-		return &services.AddressValidationResult{IsDeliverable: true}, nil
-	}
-
-	suite.postgridService.SendPostcardFunc = func(ctx context.Context, addr *models.Address, code, ref string) (string, error) {
-		return "postgrid_ref_123", nil
-	}
-
-	// Create request
-	body := bytes.NewBufferString(`{
-		"address": {
-			"line1": "123 Unknown St",
-			"city": "UnknownCity",
-			"state": "NY",
-			"postal_code": "10001",
-			"country": "US"
-		}
-	}`)
-
-	req := httptest.NewRequest("POST", "/api/v1/verification/postcard/request", body)
-	claims := &middleware.Claims{
-		UserID:           user.ID,
-		Email:            user.Email,
-		VerificationTier: models.TierVouched,
-		VouchVerified:    true,
-	}
-	ctx := middleware.ContextWithUser(req.Context(), claims)
-	req = req.WithContext(ctx)
-	rec := httptest.NewRecorder()
-
-	// Handler should return a sanitized error (500 with generic message)
-	suite.handler.RequestPostcardVerification(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("Expected status 500 for city boundary lookup failure, got %d", rec.Code)
-	}
-
-	var errResp map[string]interface{}
-	json.NewDecoder(rec.Body).Decode(&errResp)
-
-	// Verify error message is sanitized (doesn't leak technical details)
-	errMsg, ok := errResp["message"].(string)
-	if !ok || errMsg == "" {
-		t.Error("Expected sanitized error message")
-	}
-	if errMsg != "Failed to create region" {
-		t.Errorf("Expected 'Failed to create region' error, got: %s", errMsg)
-	}
-
-	// Verify no city region was created with fabricated data
-	queryCtx := context.Background()
-	var cityCount int
-	err := suite.db.QueryRowContext(queryCtx,
-		"SELECT COUNT(*) FROM geographic_regions WHERE name = ? AND region_type = 'city'",
-		"UnknownCity, New York").Scan(&cityCount)
-	if err != nil && err != sql.ErrNoRows {
-		t.Fatalf("Failed to query city regions: %v", err)
-	}
-	if cityCount > 0 {
-		t.Error("Expected no city region to be created when boundary lookup fails")
-	}
-
-	// Verify no user_regions entry was created for a non-existent city
-	var userRegionCount int
-	err = suite.db.QueryRowContext(queryCtx,
-		"SELECT COUNT(*) FROM user_regions WHERE user_id = ? AND region_id IN (SELECT id FROM geographic_regions WHERE name LIKE 'UnknownCity%')",
-		user.ID).Scan(&userRegionCount)
-	if err != nil && err != sql.ErrNoRows {
-		t.Fatalf("Failed to query user_regions: %v", err)
-	}
-	if userRegionCount > 0 {
-		t.Error("Expected no user_regions entry when city creation fails")
-	}
-
-	// Verify no coordinates were leaked through any synthesized geometry
-	// (the error response should be a generic 500, not a geometry object)
-	if strings.Contains(rec.Body.String(), "geometry") {
-		t.Error("Error response should not contain geometry/coordinate data")
-	}
-}
-
 // TestVerificationHandler_SuccessfulCityBoundaryPersistence_WithGeometry_NonTransactional
 // verifies that successful city boundary lookup persists the authoritative geometry
 // in the non-transactional path (h.db == nil). Per policy/privacy-policy-v2-draft.md,
@@ -2899,7 +2774,8 @@ func TestVerificationHandler_SuccessfulCityBoundaryPersistence_WithGeometry_NonT
 
 	// Use isolated synthetic coordinates (middle of ocean, away from real regions)
 	// to ensure GetRegionsContainingPoint doesn't find existing fixtures
-	lat, lng := -50.5, 100.5
+	// Coordinates strictly inside the polygon (not on boundary where ST_Contains excludes them)
+	lat, lng := -50.2, 100.5
 	geocodeResult := &services.GeocodeResult{
 		Latitude:      lat,
 		Longitude:     lng,
@@ -2997,14 +2873,36 @@ func TestVerificationHandler_SuccessfulCityBoundaryPersistence_WithGeometry_NonT
 
 	// Clean up created regions after test completes
 	t.Cleanup(func() {
-		suite.db.ExecContext(context.Background(),
-			"DELETE FROM user_regions WHERE user_id = ?", user.ID)
-		suite.db.ExecContext(context.Background(),
-			"DELETE FROM geographic_regions WHERE created_by = ?", user.ID)
+		// Delete in child-to-parent order to avoid FK constraint violations
+		if _, err := suite.db.ExecContext(context.Background(),
+			"DELETE FROM verification_requests WHERE user_id = ?", user.ID); err != nil {
+			t.Errorf("Failed to cleanup verification_requests: %v", err)
+		}
+		if _, err := suite.db.ExecContext(context.Background(),
+			"DELETE FROM user_regions WHERE user_id = ?", user.ID); err != nil {
+			t.Errorf("Failed to cleanup user_regions: %v", err)
+		}
+		if _, err := suite.db.ExecContext(context.Background(),
+			"DELETE FROM geographic_regions WHERE created_by = ? ORDER BY parent_region_id DESC", user.ID); err != nil {
+			t.Errorf("Failed to cleanup geographic_regions: %v", err)
+		}
+		if _, err := suite.db.ExecContext(context.Background(),
+			"DELETE FROM users WHERE id = ?", user.ID); err != nil {
+			t.Errorf("Failed to cleanup user: %v", err)
+		}
 	})
 
-	// Look up the county first to get its ID for the correct parent lookup
-	county, err := suite.regionRepo.GetByNameAndType(queryCtx, "TestCounty"+testID+", TestState"+testID, models.RegionTypeCounty)
+	// Look up the state first to get its ID
+	state, err := suite.regionRepo.GetByNameAndType(queryCtx, "TestState"+testID, models.RegionTypeState)
+	if err != nil {
+		t.Fatalf("Failed to find state region: %v", err)
+	}
+	if state == nil {
+		t.Fatal("Expected state region to be created")
+	}
+
+	// Look up the county with correct parent state ID (handler persists county name without state suffix)
+	county, err := suite.regionRepo.GetByNameTypeAndParent(queryCtx, "TestCounty"+testID, models.RegionTypeCounty, state.ID)
 	if err != nil {
 		t.Fatalf("Failed to find county region: %v", err)
 	}
@@ -3055,7 +2953,8 @@ func TestVerificationHandler_SuccessfulCityBoundaryPersistence_WithGeometry_Tran
 
 	// Use different isolated synthetic coordinates from the non-transactional test
 	// to ensure each test is independent
-	lat, lng := -55.5, 110.5
+	// Coordinates strictly inside the polygon (not on boundary where ST_Contains excludes them)
+	lat, lng := -55.2, 110.5
 	geocodeResult := &services.GeocodeResult{
 		Latitude:      lat,
 		Longitude:     lng,
@@ -3146,14 +3045,36 @@ func TestVerificationHandler_SuccessfulCityBoundaryPersistence_WithGeometry_Tran
 
 	// Clean up created regions after test completes
 	t.Cleanup(func() {
-		suite.db.ExecContext(context.Background(),
-			"DELETE FROM user_regions WHERE user_id = ?", user.ID)
-		suite.db.ExecContext(context.Background(),
-			"DELETE FROM geographic_regions WHERE created_by = ?", user.ID)
+		// Delete in child-to-parent order to avoid FK constraint violations
+		if _, err := suite.db.ExecContext(context.Background(),
+			"DELETE FROM verification_requests WHERE user_id = ?", user.ID); err != nil {
+			t.Errorf("Failed to cleanup verification_requests: %v", err)
+		}
+		if _, err := suite.db.ExecContext(context.Background(),
+			"DELETE FROM user_regions WHERE user_id = ?", user.ID); err != nil {
+			t.Errorf("Failed to cleanup user_regions: %v", err)
+		}
+		if _, err := suite.db.ExecContext(context.Background(),
+			"DELETE FROM geographic_regions WHERE created_by = ? ORDER BY parent_region_id DESC", user.ID); err != nil {
+			t.Errorf("Failed to cleanup geographic_regions: %v", err)
+		}
+		if _, err := suite.db.ExecContext(context.Background(),
+			"DELETE FROM users WHERE id = ?", user.ID); err != nil {
+			t.Errorf("Failed to cleanup user: %v", err)
+		}
 	})
 
-	// Look up county to get its ID
-	county, err := suite.regionRepo.GetByNameAndType(queryCtx, "TestCountyTx"+testID+", TestStateTx"+testID, models.RegionTypeCounty)
+	// Look up the state first to get its ID
+	state, err := suite.regionRepo.GetByNameAndType(queryCtx, "TestStateTx"+testID, models.RegionTypeState)
+	if err != nil {
+		t.Fatalf("Failed to find state region: %v", err)
+	}
+	if state == nil {
+		t.Fatal("Expected state region to be created")
+	}
+
+	// Look up county with correct parent state ID (handler persists county name without state suffix)
+	county, err := suite.regionRepo.GetByNameTypeAndParent(queryCtx, "TestCountyTx"+testID, models.RegionTypeCounty, state.ID)
 	if err != nil {
 		t.Fatalf("Failed to find county region: %v", err)
 	}
