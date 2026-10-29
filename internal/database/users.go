@@ -758,53 +758,53 @@ func (r *UserRepository) SetPostcardVerifiedTx(ctx context.Context, tx *sql.Tx, 
 	return err
 }
 
-// softDeleteClearTables lists the user-referencing columns removed on soft delete,
+// softDeleteClearStmts lists the user-referencing columns removed on soft delete,
 // mirroring ON DELETE CASCADE. Block-enforcement tables (blocked_users,
 // school_blocked_users, group_blocked_users) are deliberately absent.
-var softDeleteClearTables = []struct{ table, column string }{
-	{"user_regions", "user_id"},
-	{"admin_boundaries", "user_id"},
-	{"verification_requests", "user_id"},
-	{"vouches", "voucher_user_id"},
-	{"vouches", "vouched_user_id"},
-	{"deletion_votes", "voter_id"},
-	{"blocklist_proposals", "target_user_id"},
-	{"blocklist_votes", "voter_id"},
-	{"email_notifications", "user_id"},
-	{"sub_region_membership_requests", "user_id"},
-	{"sub_region_membership_requests", "initiated_by"},
-	{"sub_region_membership_votes", "voter_id"},
-	{"password_reset_tokens", "user_id"},
-	{"user_schools", "user_id"},
-	{"school_vouches", "voucher_user_id"},
-	{"school_vouches", "vouched_user_id"},
-	{"user_reports", "reporter_id"},
-	{"user_reports", "reported_user_id"},
-	{"user_encryption_keys", "user_id"},
-	{"encrypted_secret_keys", "user_id"},
-	{"secret_update_votes", "voter_id"},
-	{"proposal_wrapped_keys", "user_id"},
-	{"group_members", "user_id"},
-	{"group_invitations", "user_id"},
-	{"group_trust_vouches", "voucher_user_id"},
-	{"group_trust_vouches", "vouched_user_id"},
+var softDeleteClearStmts = []string{
+	"DELETE FROM user_regions WHERE user_id = ?",
+	"DELETE FROM admin_boundaries WHERE user_id = ?",
+	"DELETE FROM verification_requests WHERE user_id = ?",
+	"DELETE FROM vouches WHERE voucher_user_id = ?",
+	"DELETE FROM vouches WHERE vouched_user_id = ?",
+	"DELETE FROM deletion_votes WHERE voter_id = ?",
+	"DELETE FROM blocklist_proposals WHERE target_user_id = ?",
+	"DELETE FROM blocklist_votes WHERE voter_id = ?",
+	"DELETE FROM email_notifications WHERE user_id = ?",
+	"DELETE FROM sub_region_membership_requests WHERE user_id = ?",
+	"DELETE FROM sub_region_membership_requests WHERE initiated_by = ?",
+	"DELETE FROM sub_region_membership_votes WHERE voter_id = ?",
+	"DELETE FROM password_reset_tokens WHERE user_id = ?",
+	"DELETE FROM user_schools WHERE user_id = ?",
+	"DELETE FROM school_vouches WHERE voucher_user_id = ?",
+	"DELETE FROM school_vouches WHERE vouched_user_id = ?",
+	"DELETE FROM user_reports WHERE reporter_id = ?",
+	"DELETE FROM user_reports WHERE reported_user_id = ?",
+	"DELETE FROM user_encryption_keys WHERE user_id = ?",
+	"DELETE FROM encrypted_secret_keys WHERE user_id = ?",
+	"DELETE FROM secret_update_votes WHERE voter_id = ?",
+	"DELETE FROM proposal_wrapped_keys WHERE user_id = ?",
+	"DELETE FROM group_members WHERE user_id = ?",
+	"DELETE FROM group_invitations WHERE user_id = ?",
+	"DELETE FROM group_trust_vouches WHERE voucher_user_id = ?",
+	"DELETE FROM group_trust_vouches WHERE vouched_user_id = ?",
 }
 
-// softDeleteNullTables lists the user-referencing columns set to NULL on soft
+// softDeleteNullStmts lists the user-referencing columns set to NULL on soft
 // delete, mirroring ON DELETE SET NULL.
-var softDeleteNullTables = []struct{ table, column string }{
-	{"geographic_regions", "created_by"},
-	{"signal_groups", "created_by"},
-	{"deletion_proposals", "proposed_by"},
-	{"blocklist_proposals", "proposed_by"},
-	{"audit_log", "user_id"},
-	{"user_reports", "resolved_by"},
-	{"`groups`", "created_by"},
-	{"group_invite_links", "created_by"},
-	{"group_invitations", "invited_by"},
-	{"group_resources", "created_by"},
-	{"group_blocked_users", "blocked_by"},
-	{"connection_chat_proposals", "proposer_user_id"},
+var softDeleteNullStmts = []string{
+	"UPDATE geographic_regions SET created_by = NULL WHERE created_by = ?",
+	"UPDATE signal_groups SET created_by = NULL WHERE created_by = ?",
+	"UPDATE deletion_proposals SET proposed_by = NULL WHERE proposed_by = ?",
+	"UPDATE blocklist_proposals SET proposed_by = NULL WHERE proposed_by = ?",
+	"UPDATE audit_log SET user_id = NULL WHERE user_id = ?",
+	"UPDATE user_reports SET resolved_by = NULL WHERE resolved_by = ?",
+	"UPDATE `groups` SET created_by = NULL WHERE created_by = ?",
+	"UPDATE group_invite_links SET created_by = NULL WHERE created_by = ?",
+	"UPDATE group_invitations SET invited_by = NULL WHERE invited_by = ?",
+	"UPDATE group_resources SET created_by = NULL WHERE created_by = ?",
+	"UPDATE group_blocked_users SET blocked_by = NULL WHERE blocked_by = ?",
+	"UPDATE connection_chat_proposals SET proposer_user_id = NULL WHERE proposer_user_id = ?",
 }
 
 // SoftDelete scrubs PII from a user while preserving only what block enforcement
@@ -856,14 +856,14 @@ func (r *UserRepository) SoftDelete(ctx context.Context, userID, scrubUUID, emai
 		return ErrUserNotFound
 	}
 
-	for _, t := range softDeleteClearTables {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+t.table+" WHERE "+t.column+" = ?", userID); err != nil {
-			return fmt.Errorf("clearing %s.%s: %w", t.table, t.column, err)
+	for _, stmt := range softDeleteClearStmts {
+		if _, err := tx.ExecContext(ctx, stmt, userID); err != nil {
+			return fmt.Errorf("clearing user rows (%s): %w", stmt, err)
 		}
 	}
-	for _, t := range softDeleteNullTables {
-		if _, err := tx.ExecContext(ctx, "UPDATE "+t.table+" SET "+t.column+" = NULL WHERE "+t.column+" = ?", userID); err != nil {
-			return fmt.Errorf("nulling %s.%s: %w", t.table, t.column, err)
+	for _, stmt := range softDeleteNullStmts {
+		if _, err := tx.ExecContext(ctx, stmt, userID); err != nil {
+			return fmt.Errorf("nulling user references (%s): %w", stmt, err)
 		}
 	}
 	return tx.Commit()
