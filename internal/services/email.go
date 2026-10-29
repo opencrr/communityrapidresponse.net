@@ -1,9 +1,15 @@
 package services
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
+
+	"golang.org/x/crypto/hkdf"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/config"
 )
@@ -52,6 +58,36 @@ func NewEmailService(cfg *config.EmailConfig) (EmailServiceInterface, error) {
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedEmailBackend, cfg.Backend)
 	}
+}
+
+const blockedEmailKeyInfo = "crr-blocked-email-v1"
+
+// DeriveBlockedEmailKey derives the HMAC key used to fingerprint the emails of
+// soft-deleted (blocked) accounts. It uses HKDF-SHA256 over the MFA encryption
+// key, falling back to the JWT secret when that key is empty (dev with MFA off).
+func DeriveBlockedEmailKey(mfaEncryptionKey, jwtSecret string) []byte {
+	source := mfaEncryptionKey
+	if source == "" {
+		source = jwtSecret
+	}
+	key := make([]byte, 32)
+	// HKDF with SHA-256 cannot fail for a 32-byte output.
+	_, _ = io.ReadFull(hkdf.New(sha256.New, []byte(source), nil, []byte(blockedEmailKeyInfo)), key)
+	return key
+}
+
+// BlockedEmailFingerprint returns "hmac:" followed by the lowercase hex
+// HMAC-SHA256 of an already-normalized email, keyed with the output of
+// DeriveBlockedEmailKey. It replaces the real email on soft-deleted users so
+// re-registration with a blocked address can still be detected.
+//
+// Rotating the source key (MFA_ENCRYPTION_KEY, or the JWT secret when that is
+// empty) leaves existing fingerprints unmatched, so blocked addresses would be
+// able to register again.
+func BlockedEmailFingerprint(key []byte, normalizedEmail string) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(normalizedEmail))
+	return "hmac:" + hex.EncodeToString(mac.Sum(nil))
 }
 
 // NormalizeEmail normalizes an email address for duplicate detection.

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -127,5 +128,32 @@ func TestContainsEmailAlias(t *testing.T) {
 		if result != tc.expected {
 			t.Errorf("ContainsEmailAlias(%q) = %v, want %v", tc.email, result, tc.expected)
 		}
+	}
+}
+
+func TestBlockedEmailFingerprint(t *testing.T) {
+	keyA := DeriveBlockedEmailKey("01234567890123456789012345678901", "jwt")
+	keyB := DeriveBlockedEmailKey("abcdefghijklmnopqrstuvwxyz012345", "jwt")
+	const email = "someone@example.com"
+
+	fp := BlockedEmailFingerprint(keyA, email)
+	if !strings.HasPrefix(fp, "hmac:") {
+		t.Errorf("fingerprint %q lacks hmac: prefix", fp)
+	}
+	if strings.Contains(fp, "someone") || strings.Contains(fp, "example") {
+		t.Errorf("fingerprint %q leaks the email", fp)
+	}
+	if fp != BlockedEmailFingerprint(keyA, email) {
+		t.Error("fingerprint is not deterministic")
+	}
+	if fp == BlockedEmailFingerprint(keyB, email) {
+		t.Error("fingerprint did not change with a different key")
+	}
+	if fp == BlockedEmailFingerprint(keyA, "other@example.com") {
+		t.Error("fingerprint did not change with a different email")
+	}
+	// Empty MFA key falls back to the JWT secret.
+	if string(DeriveBlockedEmailKey("", "jwt")) == string(DeriveBlockedEmailKey("", "other")) {
+		t.Error("fallback key did not depend on the JWT secret")
 	}
 }

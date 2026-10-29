@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -56,19 +57,35 @@ type EmailVerificationClaims struct {
 
 // AuthHandler handles authentication endpoints
 type AuthHandler struct {
-	db                *database.DB
-	userRepo          *database.UserRepository
-	jwtAuth           *middleware.JWTAuth
-	emailService      services.EmailServiceInterface
-	jwtSecret         string
-	secureCookies     bool
-	mfaRequired       bool
-	auditRepo         *database.AuditRepository
-	passwordResetRepo *database.PasswordResetRepository
-	emailTemplates    *services.EmailTemplates
-	baseURL           string
-	encryptionKeyRepo *database.EncryptionKeyRepository
-	rateLimiter       services.RateLimiter
+	db                  *database.DB
+	userRepo            *database.UserRepository
+	jwtAuth             *middleware.JWTAuth
+	emailService        services.EmailServiceInterface
+	jwtSecret           string
+	secureCookies       bool
+	mfaRequired         bool
+	auditRepo           *database.AuditRepository
+	passwordResetRepo   *database.PasswordResetRepository
+	emailTemplates      *services.EmailTemplates
+	baseURL             string
+	encryptionKeyRepo   *database.EncryptionKeyRepository
+	rateLimiter         services.RateLimiter
+	emailFingerprintKey []byte
+}
+
+// SetBlockedEmailKeySource derives the key used to fingerprint soft-deleted users'
+// emails from the MFA encryption key (or the JWT secret when that is empty).
+// If not called, the key is derived from the handler's JWT secret.
+func (h *AuthHandler) SetBlockedEmailKeySource(mfaEncryptionKey, jwtSecret string) {
+	h.emailFingerprintKey = services.DeriveBlockedEmailKey(mfaEncryptionKey, jwtSecret)
+}
+
+func (h *AuthHandler) blockedEmailFingerprint(normalizedEmail string) string {
+	key := h.emailFingerprintKey
+	if key == nil {
+		key = services.DeriveBlockedEmailKey("", h.jwtSecret)
+	}
+	return services.BlockedEmailFingerprint(key, normalizedEmail)
 }
 
 // SetRateLimiter sets the rate limiter for auth-specific rate limiting.
@@ -220,6 +237,16 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 
 	// Determine if email should be verified based on email service availability
 	emailVerificationEnabled := h.emailService != nil && h.emailService.IsEnabled()
+
+	// Anti-enumeration: an email fingerprint left by a soft-deleted (blocked) account
+	// gets the same response as any other duplicate. The password was already hashed above.
+	if fingerprinted, err := h.userRepo.ExistsByNormalizedEmail(r.Context(), h.blockedEmailFingerprint(normalizedEmail)); err != nil {
+		writeServerError(w, r, err, "Failed to create user", "auth", "register")
+		return
+	} else if fingerprinted {
+		writeJSON(w, http.StatusCreated, h.buildRegisterResponse(emailVerificationEnabled))
+		return
+	}
 
 	// Create user
 	user := &models.User{
@@ -1083,7 +1110,16 @@ func (h *AuthHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 
 	if isBlocked {
 		scrubUUID := uuid.New().String()
-		if err := h.userRepo.SoftDelete(r.Context(), user.ID, scrubUUID); err != nil {
+		var normalizedEmail string
+		if user.EmailNormalized != nil && *user.EmailNormalized != "" {
+			normalizedEmail = *user.EmailNormalized
+		} else if n, nerr := services.NormalizeEmail(user.Email); nerr == nil {
+			normalizedEmail = n
+		} else {
+			normalizedEmail = strings.ToLower(strings.TrimSpace(user.Email))
+		}
+		fingerprint := h.blockedEmailFingerprint(normalizedEmail)
+		if err := h.userRepo.SoftDelete(r.Context(), user.ID, scrubUUID, fingerprint); err != nil {
 			writeServerError(w, r, err, "Failed to delete account", "auth", "delete_account")
 			return
 		}
