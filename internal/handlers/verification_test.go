@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -3349,18 +3350,25 @@ func cleanupCityBoundaryFixtures(t *testing.T, suite *verificationTestSuite, use
 // lookup error nor the verification coordinates.
 func assertSanitizedCityFailureResponse(t *testing.T, body []byte, lat, lng float64) {
 	t.Helper()
-	var errResp ErrorResponse
-	if err := json.Unmarshal(body, &errResp); err != nil {
+	var fields map[string]interface{}
+	if err := json.Unmarshal(body, &fields); err != nil {
 		t.Fatalf("Failed to decode error response: %v", err)
 	}
-	if errResp.Error != "internal_error" {
-		t.Errorf("Expected error code internal_error, got %q", errResp.Error)
+	// Exact sanitized shape: only error and message, nothing else (e.g. no
+	// validated_coordinates).
+	for key := range fields {
+		if key != "error" && key != "message" {
+			t.Errorf("Unexpected field %q in sanitized error response: %s", key, body)
+		}
 	}
-	if errResp.Message != "Failed to create region" {
-		t.Errorf("Expected sanitized message %q, got %q", "Failed to create region", errResp.Message)
+	if fields["error"] != "internal_error" {
+		t.Errorf("Expected error code internal_error, got %v", fields["error"])
+	}
+	if fields["message"] != "Failed to create region" {
+		t.Errorf("Expected sanitized message %q, got %v", "Failed to create region", fields["message"])
 	}
 	raw := string(body)
-	for _, leak := range []string{"no city boundary found", "geometry", fmt.Sprintf("%.1f", lat), fmt.Sprintf("%.1f", lng)} {
+	for _, leak := range []string{"no city boundary found", "geometry", fmt.Sprintf("%.1f", lat), fmt.Sprintf("%.1f", lng), strconv.FormatFloat(lat, 'f', -1, 64), strconv.FormatFloat(lng, 'f', -1, 64)} {
 		if strings.Contains(raw, leak) {
 			t.Errorf("Error response must not contain %q (policy: zero-address/coordinate-storage): %s", leak, raw)
 		}
