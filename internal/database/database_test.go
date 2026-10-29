@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/opencrr/communityrapidresponse.net/internal/config"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
@@ -1245,8 +1246,9 @@ func TestUserRepository_IsUserBlockedAnywhere(t *testing.T) {
 			t.Fatalf("Failed to create region: %v", err)
 		}
 
-		// Add user to blocked_users table
-		_, err := db.ExecContext(ctx, "INSERT INTO blocked_users (user_id, region_id) VALUES (?, ?)", user.ID, region.ID)
+		// Add user to blocked_users table (id is required, no default)
+		blockID := uuid.New().String()
+		_, err := db.ExecContext(ctx, "INSERT INTO blocked_users (id, user_id, region_id) VALUES (?, ?, ?)", blockID, user.ID, region.ID)
 		if err != nil {
 			t.Fatalf("Failed to insert blocked_users row: %v", err)
 		}
@@ -1275,15 +1277,17 @@ func TestUserRepository_IsUserBlockedAnywhere(t *testing.T) {
 			t.Fatalf("Failed to create user: %v", err)
 		}
 
-		// Create a school for the block
-		schoolID := "test-school-" + user.ID
-		_, err := db.ExecContext(ctx, "INSERT INTO schools (id, nces_code, name, state_id) VALUES (?, ?, ?, ?)", schoolID, "123456", "Test School", "CA")
+		// Create a school for the block (use plain UUID, state code like "CA")
+		schoolID := uuid.New().String()
+		ncessID := "123456789" // unique nces_id for this test
+		_, err := db.ExecContext(ctx, "INSERT INTO schools (id, nces_id, name, state) VALUES (?, ?, ?, ?)", schoolID, ncessID, "Test School", "CA")
 		if err != nil {
 			t.Fatalf("Failed to insert school: %v", err)
 		}
 
-		// Add user to school_blocked_users table
-		_, err = db.ExecContext(ctx, "INSERT INTO school_blocked_users (user_id, school_id) VALUES (?, ?)", user.ID, schoolID)
+		// Add user to school_blocked_users table (id and blocked_by are required)
+		blockID := uuid.New().String()
+		_, err = db.ExecContext(ctx, "INSERT INTO school_blocked_users (id, user_id, school_id, blocked_by) VALUES (?, ?, ?, ?)", blockID, user.ID, schoolID, user.ID)
 		if err != nil {
 			t.Fatalf("Failed to insert school_blocked_users row: %v", err)
 		}
