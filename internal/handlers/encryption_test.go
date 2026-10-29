@@ -195,7 +195,7 @@ var userGetByIDColumns = []string{
 	"mfa_secret", "mfa_enabled", "mfa_backup_codes", "mfa_setup_required",
 	"email_verified", "email_normalized",
 	"is_blocked", "blocked_at", "blocked_by", "block_reason",
-	"address_hash", "created_at", "last_login", "deleted_at",
+	"created_at", "last_login", "deleted_at",
 	"failed_login_attempts", "locked_until", "failed_mfa_attempts",
 }
 
@@ -210,7 +210,7 @@ func expectUserGetByID(mock sqlmock.Sqlmock, userID string, isSuperuser bool) {
 			nil, false, nil, false,
 			true, nil,
 			false, nil, nil, nil,
-			nil, time.Now(), nil, nil,
+			time.Now(), nil, nil,
 			0, nil, 0,
 		))
 }
