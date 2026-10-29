@@ -773,10 +773,11 @@ func (h *VerificationHandler) getOrCreateStateRegion(ctx context.Context, stateN
 		return resultID, nil
 	}
 
-	if err := h.regionRepo.Create(ctx, newState, stateBoundary.GeoJSON); err != nil {
+	if err := h.regionRepo.CreateWithOptionalGeometry(ctx, newState, stateBoundary.GeoJSON); err != nil {
 		return "", err
 	}
-	slog.Info("created state region", "name", newState.Name, "region_id", newState.ID)
+	hasGeometry := stateBoundary.GeoJSON != ""
+	slog.Info("created state region", "name", newState.Name, "region_id", newState.ID, "has_geometry", hasGeometry)
 	return newState.ID, nil
 }
 
@@ -826,10 +827,11 @@ func (h *VerificationHandler) getOrCreateCountyRegion(ctx context.Context, state
 		return resultID, nil
 	}
 
-	if err := h.regionRepo.Create(ctx, newCounty, countyBoundary.GeoJSON); err != nil {
+	if err := h.regionRepo.CreateWithOptionalGeometry(ctx, newCounty, countyBoundary.GeoJSON); err != nil {
 		return "", err
 	}
-	slog.Info("created county region", "name", newCounty.Name, "region_id", newCounty.ID)
+	hasGeometry := countyBoundary.GeoJSON != ""
+	slog.Info("created county region", "name", newCounty.Name, "region_id", newCounty.ID, "has_geometry", hasGeometry)
 	return newCounty.ID, nil
 }
 
@@ -901,10 +903,11 @@ func (h *VerificationHandler) getOrCreateCityRegion(ctx context.Context, geocode
 		return resultID, nil
 	}
 
-	if err := h.regionRepo.Create(ctx, newCity, cityBoundary.GeoJSON); err != nil {
+	if err := h.regionRepo.CreateWithOptionalGeometry(ctx, newCity, cityBoundary.GeoJSON); err != nil {
 		return "", err
 	}
-	slog.Info("created city region", "name", newCity.Name, "region_id", newCity.ID)
+	hasGeometry := cityBoundary.GeoJSON != ""
+	slog.Info("created city region", "name", newCity.Name, "region_id", newCity.ID, "has_geometry", hasGeometry)
 	return newCity.ID, nil
 }
 

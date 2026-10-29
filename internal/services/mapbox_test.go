@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -707,5 +708,101 @@ func TestGeocodeAddressWithURL_ClosedListenerHideSensitiveData(t *testing.T) {
 
 	if result != nil {
 		t.Errorf("Expected nil result, got %+v", result)
+	}
+}
+
+func TestFetchCityBoundaryByName_NoResultsReturnsError(t *testing.T) {
+	// Test that when OSM returns no city results, we get an error
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Return empty results
+		response := []map[string]interface{}{}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(response)
+	}))
+	defer server.Close()
+
+	service := &MapboxService{
+		client: server.Client(),
+	}
+
+	ctx := context.Background()
+	result, err := service.fetchCityBoundaryByNameWithURL(ctx, server.URL, "Nonexistent", "XX", 37.7749, -122.4194)
+
+	if err == nil {
+		t.Error("Expected error when no city results found")
+	}
+	if result != nil {
+		t.Errorf("Expected nil result, got: %+v", result)
+	}
+}
+
+type failingRoundTripper struct{}
+
+func (f *failingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Return empty results for all requests
+	response := map[string]interface{}{
+		"features": []interface{}{},
+	}
+	body, _ := json.Marshal(response)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(string(body))),
+	}, nil
+}
+
+func TestGetCityBoundary_BothLookupsFailReturnsEmptyGeometry(t *testing.T) {
+	// Test that when both name-based and reverse OSM lookups fail,
+	// GetCityBoundary returns a boundary with empty GeoJSON and no error
+	service := &MapboxService{
+		client: &http.Client{
+			Transport: &failingRoundTripper{},
+		},
+	}
+
+	ctx := context.Background()
+	geocodeResult := &GeocodeResult{
+		Latitude:      37.7749,
+		Longitude:     -122.4194,
+		BoundaryType:  "city",
+		BoundaryName:  "San Francisco",
+		BoundaryState: "California",
+		PlaceID:       "test_place_id",
+	}
+
+	address := &models.Address{
+		City:  "San Francisco",
+		State: "California",
+	}
+
+	boundary, err := service.GetCityBoundary(ctx, 37.7749, -122.4194, geocodeResult, address)
+
+	// Should succeed and return empty GeoJSON
+	if err != nil {
+		t.Fatalf("Expected no error, got: %v", err)
+	}
+
+	if boundary == nil {
+		t.Fatal("Expected non-nil boundary")
+	}
+
+	if boundary.GeoJSON != "" {
+		t.Errorf("Expected empty GeoJSON, got: %s", boundary.GeoJSON)
+	}
+
+	if boundary.Name != geocodeResult.BoundaryName {
+		t.Errorf("Expected name %q, got %q", geocodeResult.BoundaryName, boundary.Name)
+	}
+
+	if boundary.State != geocodeResult.BoundaryState {
+		t.Errorf("Expected state %q, got %q", geocodeResult.BoundaryState, boundary.State)
+	}
+
+	if boundary.Type != geocodeResult.BoundaryType {
+		t.Errorf("Expected type %q, got %q", geocodeResult.BoundaryType, boundary.Type)
+	}
+
+	if boundary.PlaceID != geocodeResult.PlaceID {
+		t.Errorf("Expected place ID %q, got %q", geocodeResult.PlaceID, boundary.PlaceID)
 	}
 }

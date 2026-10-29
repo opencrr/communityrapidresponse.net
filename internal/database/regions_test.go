@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
@@ -161,5 +162,96 @@ func cleanupRegion(t *testing.T, db *DB, regionID string) {
 	_, err := db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", regionID)
 	if err != nil {
 		t.Logf("warning: failed to cleanup region: %v", err)
+	}
+}
+
+func TestCreateWithOptionalGeometry_EmptyGeoJSON_ProducesNULLGeometry(t *testing.T) {
+	db := testDB(t)
+	repo := &RegionRepository{db: db}
+	ctx := context.Background()
+
+	region := &models.GeographicRegion{
+		Name:       "Test City No Geo",
+		RegionType: models.RegionTypeCity,
+	}
+
+	// Create region with empty GeoJSON (should produce NULL geometry)
+	err := repo.CreateWithOptionalGeometry(ctx, region, "")
+	if err != nil {
+		t.Fatalf("failed to create region: %v", err)
+	}
+	defer cleanupRegion(t, db, region.ID)
+
+	// Verify geometry is NULL in the database
+	var geometryValue interface{}
+	query := `SELECT geometry FROM geographic_regions WHERE id = ?`
+	err = db.QueryRowContext(ctx, query, region.ID).Scan(&geometryValue)
+	if err != nil {
+		t.Fatalf("failed to query region: %v", err)
+	}
+
+	if geometryValue != nil {
+		t.Errorf("Expected NULL geometry, got: %v", geometryValue)
+	}
+}
+
+func TestCreateTx_WithEmptyGeoJSON_ProducesNULLGeometry(t *testing.T) {
+	db := testDB(t)
+	repo := &RegionRepository{db: db}
+	ctx := context.Background()
+
+	// Create a test parent region first
+	parentRegion := &models.GeographicRegion{
+		Name:       "Test Parent",
+		RegionType: models.RegionTypeState,
+	}
+	parentGeo := `{"type":"Polygon","coordinates":[[[-123.0,37.0],[-121.0,37.0],[-121.0,39.0],[-123.0,39.0],[-123.0,37.0]]]}`
+	err := repo.Create(ctx, parentRegion, parentGeo)
+	if err != nil {
+		t.Fatalf("failed to create parent region: %v", err)
+	}
+	defer cleanupRegion(t, db, parentRegion.ID)
+
+	childRegion := &models.GeographicRegion{
+		Name:           "Test City No Geo",
+		RegionType:     models.RegionTypeCity,
+		ParentRegionID: &parentRegion.ID,
+	}
+
+	// Start a transaction to test CreateTx with empty GeoJSON
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx failed: %v", err)
+	}
+	defer func() {
+		if err := tx.Rollback(); err != nil && err != sql.ErrTxDone {
+			t.Logf("Rollback error (expected): %v", err)
+		}
+	}()
+
+	// CreateTx with empty GeoJSON should produce NULL geometry
+	err = repo.CreateTx(ctx, tx, childRegion, "")
+	if err != nil {
+		t.Fatalf("failed to create child region via CreateTx: %v", err)
+	}
+
+	// Commit the transaction
+	err = tx.Commit()
+	if err != nil {
+		t.Fatalf("failed to commit transaction: %v", err)
+	}
+
+	defer cleanupRegion(t, db, childRegion.ID)
+
+	// Verify geometry is NULL
+	var geometryValue interface{}
+	query := `SELECT geometry FROM geographic_regions WHERE id = ?`
+	err = db.QueryRowContext(ctx, query, childRegion.ID).Scan(&geometryValue)
+	if err != nil {
+		t.Fatalf("failed to query child region: %v", err)
+	}
+
+	if geometryValue != nil {
+		t.Errorf("Expected NULL geometry for child region, got: %v", geometryValue)
 	}
 }

@@ -75,7 +75,7 @@ type MapboxServiceInterface interface {
 	ReverseGeocode(ctx context.Context, lat, lng float64) (*GeocodeResult, error)
 
 	// GetCityBoundary returns a boundary polygon for the city/place containing the given coordinates
-	// If actual boundaries aren't available, returns a circular buffer around the point
+	// If actual boundaries aren't available, returns a region with empty GeoJSON (no geometry)
 	// The address parameter is used as a fallback to look up city by name if geocoding returns county
 	GetCityBoundary(ctx context.Context, lat, lng float64, geocodeResult *GeocodeResult, address *models.Address) (*CityBoundary, error)
 
