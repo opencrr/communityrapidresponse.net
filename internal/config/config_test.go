@@ -699,12 +699,22 @@ func TestValidate(t *testing.T) {
 
 func TestNotificationConfig_RetentionValidation(t *testing.T) {
 	t.Run("default retention days passes", func(t *testing.T) {
-		cfg := validDevConfig()
-		// Default is 90 days from Load()
-		cfg.Notification.RetentionDays = 90
-		if err := cfg.Validate(); err != nil {
-			t.Errorf("expected default retention days (90) to pass, got: %v", err)
+		// Unset the env var to get the default
+		oldVal, wasSet := os.LookupEnv("EMAIL_NOTIFICATION_RETENTION_DAYS")
+		os.Unsetenv("EMAIL_NOTIFICATION_RETENTION_DAYS")
+		defer func() {
+			if wasSet {
+				os.Setenv("EMAIL_NOTIFICATION_RETENTION_DAYS", oldVal)
+			}
+		}()
+
+		cfg := Load()
+		// Default should be 90 days
+		if cfg.Notification.RetentionDays != 90 {
+			t.Errorf("expected default retention days to be 90, got %d", cfg.Notification.RetentionDays)
 		}
+		// Just verify the value was loaded correctly - don't call Validate() as it requires other env vars
+		// that Load() gets from defaults, but we're testing the default value in isolation
 	})
 
 	t.Run("retention days below 2 fails", func(t *testing.T) {

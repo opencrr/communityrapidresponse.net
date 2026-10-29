@@ -10,17 +10,25 @@ DROP TABLE IF EXISTS user_reports;
 DROP TABLE IF EXISTS blocklist_votes;
 
 -- Drop FK from blocked_users.proposal_id before dropping blocklist_proposals
--- Use stored procedure for idempotency (MariaDB constraint naming variation)
+-- Use stored procedure to dynamically find the actual constraint name (MariaDB auto-naming varies)
 DROP PROCEDURE IF EXISTS drop_blocked_users_fk;
 DELIMITER //
 CREATE PROCEDURE drop_blocked_users_fk()
 BEGIN
-    IF EXISTS (
-        SELECT 1 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
-        WHERE TABLE_NAME = 'blocked_users' AND COLUMN_NAME = 'proposal_id'
-        AND REFERENCED_TABLE_NAME = 'blocklist_proposals'
-    ) THEN
-        ALTER TABLE blocked_users DROP FOREIGN KEY blocked_users_ibfk_3;
+    DECLARE fk_name VARCHAR(255);
+    SELECT CONSTRAINT_NAME INTO fk_name
+    FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+    WHERE TABLE_NAME = 'blocked_users'
+    AND COLUMN_NAME = 'proposal_id'
+    AND TABLE_SCHEMA = DATABASE()
+    AND REFERENCED_TABLE_NAME = 'blocklist_proposals'
+    LIMIT 1;
+
+    IF fk_name IS NOT NULL THEN
+        SET @alter_stmt = CONCAT('ALTER TABLE blocked_users DROP FOREIGN KEY ', fk_name);
+        PREPARE stmt FROM @alter_stmt;
+        EXECUTE stmt;
+        DEALLOCATE PREPARE stmt;
     END IF;
 END //
 DELIMITER ;
