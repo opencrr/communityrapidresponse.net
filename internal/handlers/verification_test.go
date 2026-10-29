@@ -2866,30 +2866,11 @@ func TestVerificationHandler_SuccessfulCityBoundaryPersistence_WithGeometry_NonT
 		}
 	}
 
-	var verifyResp models.PostcardVerificationResponse
-	json.NewDecoder(rec.Body).Decode(&verifyResp)
-
 	queryCtx := context.Background()
 
 	// Clean up created regions after test completes
 	t.Cleanup(func() {
-		// Delete in child-to-parent order to avoid FK constraint violations
-		if _, err := suite.db.ExecContext(context.Background(),
-			"DELETE FROM verification_requests WHERE user_id = ?", user.ID); err != nil {
-			t.Errorf("Failed to cleanup verification_requests: %v", err)
-		}
-		if _, err := suite.db.ExecContext(context.Background(),
-			"DELETE FROM user_regions WHERE user_id = ?", user.ID); err != nil {
-			t.Errorf("Failed to cleanup user_regions: %v", err)
-		}
-		if _, err := suite.db.ExecContext(context.Background(),
-			"DELETE FROM geographic_regions WHERE created_by = ? ORDER BY parent_region_id DESC", user.ID); err != nil {
-			t.Errorf("Failed to cleanup geographic_regions: %v", err)
-		}
-		if _, err := suite.db.ExecContext(context.Background(),
-			"DELETE FROM users WHERE id = ?", user.ID); err != nil {
-			t.Errorf("Failed to cleanup user: %v", err)
-		}
+		cleanupCityBoundaryFixtures(t, suite, user.ID)
 	})
 
 	// Look up the state first to get its ID
@@ -3045,23 +3026,7 @@ func TestVerificationHandler_SuccessfulCityBoundaryPersistence_WithGeometry_Tran
 
 	// Clean up created regions after test completes
 	t.Cleanup(func() {
-		// Delete in child-to-parent order to avoid FK constraint violations
-		if _, err := suite.db.ExecContext(context.Background(),
-			"DELETE FROM verification_requests WHERE user_id = ?", user.ID); err != nil {
-			t.Errorf("Failed to cleanup verification_requests: %v", err)
-		}
-		if _, err := suite.db.ExecContext(context.Background(),
-			"DELETE FROM user_regions WHERE user_id = ?", user.ID); err != nil {
-			t.Errorf("Failed to cleanup user_regions: %v", err)
-		}
-		if _, err := suite.db.ExecContext(context.Background(),
-			"DELETE FROM geographic_regions WHERE created_by = ? ORDER BY parent_region_id DESC", user.ID); err != nil {
-			t.Errorf("Failed to cleanup geographic_regions: %v", err)
-		}
-		if _, err := suite.db.ExecContext(context.Background(),
-			"DELETE FROM users WHERE id = ?", user.ID); err != nil {
-			t.Errorf("Failed to cleanup user: %v", err)
-		}
+		cleanupCityBoundaryFixtures(t, suite, user.ID)
 	})
 
 	// Look up the state first to get its ID
@@ -3203,18 +3168,13 @@ func TestVerificationHandler_CityBoundaryLookupFailure_NonTransactional(t *testi
 	}
 
 	// Verify no synthesized geometry in error response (policy requirement)
-	if strings.Contains(rec.Body.String(), "geometry") {
-		t.Error("Error response should not contain geometry/coordinate data (policy: zero-address/coordinate-storage)")
-	}
+	assertSanitizedCityFailureResponse(t, rec.Body.Bytes(), lat, lng)
 
 	queryCtx := context.Background()
 
 	// Clean up any created regions
 	t.Cleanup(func() {
-		suite.db.ExecContext(context.Background(),
-			"DELETE FROM user_regions WHERE user_id = ?", user.ID)
-		suite.db.ExecContext(context.Background(),
-			"DELETE FROM geographic_regions WHERE created_by = ?", user.ID)
+		cleanupCityBoundaryFixtures(t, suite, user.ID)
 	})
 
 	// Verify no city region was created by this user
@@ -3325,18 +3285,13 @@ func TestVerificationHandler_CityBoundaryLookupFailure_Transactional(t *testing.
 	}
 
 	// Verify no synthesized geometry in error response
-	if strings.Contains(rec.Body.String(), "geometry") {
-		t.Error("Error response should not contain geometry/coordinate data (policy: zero-address/coordinate-storage)")
-	}
+	assertSanitizedCityFailureResponse(t, rec.Body.Bytes(), lat, lng)
 
 	queryCtx := context.Background()
 
 	// Clean up any created regions
 	t.Cleanup(func() {
-		suite.db.ExecContext(context.Background(),
-			"DELETE FROM user_regions WHERE user_id = ?", user.ID)
-		suite.db.ExecContext(context.Background(),
-			"DELETE FROM geographic_regions WHERE created_by = ?", user.ID)
+		cleanupCityBoundaryFixtures(t, suite, user.ID)
 	})
 
 	// Verify no city region was created by this user
@@ -3361,5 +3316,53 @@ func TestVerificationHandler_CityBoundaryLookupFailure_Transactional(t *testing.
 	}
 	if membershipCount > 0 {
 		t.Error("Expected no user_regions entry to be created when city lookup fails")
+	}
+}
+
+// cleanupCityBoundaryFixtures removes everything a city boundary test created for
+// userID. Regions are deleted by type, child first (city, county, state), because
+// parent_region_id is a non-cascading self-FK. Every error fails the test.
+func cleanupCityBoundaryFixtures(t *testing.T, suite *verificationTestSuite, userID string) {
+	t.Helper()
+	ctx := context.Background()
+	steps := []struct {
+		name  string
+		query string
+		args  []interface{}
+	}{
+		{"verification_requests", "DELETE FROM verification_requests WHERE user_id = ?", []interface{}{userID}},
+		{"user_regions", "DELETE FROM user_regions WHERE user_id = ?", []interface{}{userID}},
+		{"city regions", "DELETE FROM geographic_regions WHERE created_by = ? AND region_type = ?", []interface{}{userID, models.RegionTypeCity}},
+		{"county regions", "DELETE FROM geographic_regions WHERE created_by = ? AND region_type = ?", []interface{}{userID, models.RegionTypeCounty}},
+		{"state regions", "DELETE FROM geographic_regions WHERE created_by = ? AND region_type = ?", []interface{}{userID, models.RegionTypeState}},
+		{"user", "DELETE FROM users WHERE id = ?", []interface{}{userID}},
+	}
+	for _, step := range steps {
+		if _, err := suite.db.ExecContext(ctx, step.query, step.args...); err != nil {
+			t.Errorf("Failed to cleanup %s: %v", step.name, err)
+		}
+	}
+}
+
+// assertSanitizedCityFailureResponse checks that a failed city boundary lookup
+// reaches the handler's existing sanitized 500 body and leaks neither the raw
+// lookup error nor the verification coordinates.
+func assertSanitizedCityFailureResponse(t *testing.T, body []byte, lat, lng float64) {
+	t.Helper()
+	var errResp ErrorResponse
+	if err := json.Unmarshal(body, &errResp); err != nil {
+		t.Fatalf("Failed to decode error response: %v", err)
+	}
+	if errResp.Error != "internal_error" {
+		t.Errorf("Expected error code internal_error, got %q", errResp.Error)
+	}
+	if errResp.Message != "Failed to create region" {
+		t.Errorf("Expected sanitized message %q, got %q", "Failed to create region", errResp.Message)
+	}
+	raw := string(body)
+	for _, leak := range []string{"no city boundary found", "geometry", fmt.Sprintf("%.1f", lat), fmt.Sprintf("%.1f", lng)} {
+		if strings.Contains(raw, leak) {
+			t.Errorf("Error response must not contain %q (policy: zero-address/coordinate-storage): %s", leak, raw)
+		}
 	}
 }
