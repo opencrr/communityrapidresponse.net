@@ -288,7 +288,7 @@ func (s *MapboxService) getReverseGeocodeWithURL(ctx context.Context, apiURL str
 // Uses OpenStreetMap Nominatim API to get actual administrative boundary polygons via name search only
 // Attempts two authoritative lookups: first by address city name, then by geocoded boundary name
 // Returns a boundary with GeoJSON polygon if either lookup succeeds
-// If both lookups fail, returns a null-geometry boundary (no polygon); never synthesizes geometry from coordinates
+// If both lookups fail, returns an error; never synthesizes geometry from coordinates
 func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, geocodeResult *GeocodeResult, address *models.Address) (*CityBoundary, error) {
 	if span := appSentry.StartSpan(ctx, "http.client", "GET nominatim /city-boundary"); span != nil {
 		defer span.Finish()
@@ -324,23 +324,9 @@ func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, g
 		}
 	}
 
-	// Both authoritative lookups failed - return a region with empty GeoJSON (no geometry)
-	// This preserves the region hierarchy for small towns/cities without OSM polygons
-	slog.Warn("could not determine city boundary: both lookups failed, returning null-geometry region")
-	boundaryName := geocodeResult.BoundaryName
-	if boundaryName == "" && address != nil {
-		boundaryName = address.City
-	}
-	if boundaryName == "" {
-		boundaryName = "Unknown"
-	}
-	return &CityBoundary{
-		PlaceID: "",
-		Name:    boundaryName,
-		State:   geocodeResult.BoundaryState,
-		Type:    "city",
-		GeoJSON: "",
-	}, nil
+	// Both authoritative lookups failed - return an error
+	slog.Warn("could not determine city boundary: both lookups failed")
+	return nil, fmt.Errorf("no city boundary found for the given address")
 }
 
 // fetchCityBoundaryByName looks up a city boundary by name using OSM Nominatim search API

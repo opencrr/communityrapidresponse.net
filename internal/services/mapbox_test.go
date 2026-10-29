@@ -757,9 +757,9 @@ func (f *failingRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	}, nil
 }
 
-func TestGetCityBoundary_BothLookupsFailReturnsNullGeometry(t *testing.T) {
+func TestGetCityBoundary_BothLookupsFailReturnsError(t *testing.T) {
 	// Test that when both name-based OSM lookups fail,
-	// GetCityBoundary returns a null-geometry boundary (privacy: no coordinate-derived geometry)
+	// GetCityBoundary returns an error instead of inventing a shared identity
 	service := &MapboxService{
 		client: &http.Client{
 			Transport: &failingRoundTripper{},
@@ -783,28 +783,13 @@ func TestGetCityBoundary_BothLookupsFailReturnsNullGeometry(t *testing.T) {
 
 	boundary, err := service.GetCityBoundary(ctx, 37.7749, -122.4194, geocodeResult, address)
 
-	// Should return null-geometry boundary when both lookups fail
-	if err != nil {
-		t.Fatalf("Unexpected error: %v", err)
+	// Should return error when both lookups fail
+	if err == nil {
+		t.Fatal("Expected error when both lookups fail, got nil")
 	}
 
-	if boundary == nil {
-		t.Fatal("Expected boundary, got nil")
-	}
-
-	// Verify null-geometry boundary (privacy: no coordinate geometry)
-	if boundary.GeoJSON != "" {
-		t.Errorf("Expected empty GeoJSON for null-geometry fallback, got: %s", boundary.GeoJSON)
-	}
-	if boundary.Name != "San Francisco" {
-		t.Errorf("Expected name 'San Francisco', got: %s", boundary.Name)
-	}
-	if boundary.State != "California" {
-		t.Errorf("Expected state 'California', got: %s", boundary.State)
-	}
-	// Verify no Center field with verification coordinates
-	if boundary.Center != [2]float64{} {
-		t.Errorf("Expected no Center coordinates in null-geometry boundary, got: %v", boundary.Center)
+	if boundary != nil {
+		t.Fatalf("Expected nil boundary on error, got: %+v", boundary)
 	}
 }
 

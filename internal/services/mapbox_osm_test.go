@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -421,20 +422,30 @@ func TestGetCityBoundary_SecondLookupFallthrough(t *testing.T) {
 	}
 }
 
+type successfulLookupTransport struct {
+	fixture []byte
+}
+
+func (t *successfulLookupTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Return Seattle with polygon for any request
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(bytes.NewReader(t.fixture)),
+	}, nil
+}
+
 // TestGetCityBoundary_SuccessfulLookupNoRequestCoordinates verifies that successful polygon lookup
 // returns a boundary without request-derived coordinates
 func TestGetCityBoundary_SuccessfulLookupNoRequestCoordinates(t *testing.T) {
 	seattleFixture := loadFixture(t, "city_seattle_simplified.json")
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(seattleFixture)
-	}))
-	defer server.Close()
+	transport := &successfulLookupTransport{
+		fixture: seattleFixture,
+	}
 
 	svc := &MapboxService{
-		client: server.Client(),
+		client: &http.Client{Transport: transport},
 	}
 
 	geocodeResult := &GeocodeResult{
