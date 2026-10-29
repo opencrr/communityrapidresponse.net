@@ -83,5 +83,5 @@ func TestAuthHandler_AuditEntriesContainNoIdentity(t *testing.T) {
 	}
 	check("registration", auditDetails(t, db, "user_id = ? AND action = ?", userID, models.AuditActionUserRegistered), 1)
 	check("failed login (known)", auditDetails(t, db, "user_id = ? AND action = ?", userID, models.AuditActionUserLoginFailed), 1)
-	check("failed login (unknown)", auditDetails(t, db, "user_id IS NULL AND action = ? AND details LIKE '%user_not_found%' ORDER BY created_at DESC LIMIT 1", models.AuditActionUserLoginFailed), 1)
+	check("failed login (unknown)", auditDetails(t, db, "user_id IS NULL AND action = ? AND details LIKE '%user_not_found%'", models.AuditActionUserLoginFailed), 1)
 }

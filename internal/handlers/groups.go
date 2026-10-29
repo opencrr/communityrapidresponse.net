@@ -407,8 +407,28 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// Audit log
 	if h.auditRepo != nil {
 		resourceType := "group"
+		// Record only which fields changed, never their (free-text) values.
+		var fields []string
+		if req.Name != nil {
+			fields = append(fields, "name")
+		}
+		if req.Description != nil {
+			fields = append(fields, "description")
+		}
+		if req.Visibility != nil {
+			fields = append(fields, "visibility")
+		}
+		if req.TopicTags != nil {
+			fields = append(fields, "topic_tags")
+		}
+		if req.DiscoverableByUnverified != nil {
+			fields = append(fields, "discoverable_by_unverified")
+		}
+		if req.ShowAddressVerification != nil {
+			fields = append(fields, "show_address_verification")
+		}
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionGroupUpdated, &resourceType, &groupID, map[string]interface{}{
-			"updates": req,
+			"updated_fields": fields,
 		}), "group_updated")
 	}
 

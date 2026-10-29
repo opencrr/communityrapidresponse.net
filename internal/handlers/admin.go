@@ -86,7 +86,6 @@ func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	// Audit log: superuser user search (only if searching, not just listing)
 	if h.auditRepo != nil && query != "" {
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionSuperuserUserSearch, nil, nil, map[string]interface{}{
-			"query":         query,
 			"results_count": len(users),
 		}), "superuser_user_search")
 	}

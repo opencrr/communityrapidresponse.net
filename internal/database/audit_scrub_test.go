@@ -38,15 +38,47 @@ func TestAuditScrubOnAccountDeletion(t *testing.T) {
 			other := mk("scrub_other_" + name)
 
 			rctx := ctxWithRequest(t, "203.0.113.7", "TestAgent/1.0")
-			details := map[string]string{"email": target.Email, "username": target.Username, "deletion_type": name}
+			legacy := func(u *models.User) map[string]any {
+				return map[string]any{
+					"email":         u.Email,
+					"username":      u.Username,
+					"query":         u.Email,
+					"updates":       map[string]any{"name": "Secret " + u.Username, "description": "d"},
+					"deletion_type": name,
+				}
+			}
 			for _, u := range []*models.User{target, other} {
 				uid := u.ID
-				if err := audit.Log(rctx, &uid, models.AuditActionAccountDeleted, nil, nil, details); err != nil {
-					t.Fatalf("log: %v", err)
+				for _, action := range []string{models.AuditActionAccountDeleted, models.AuditActionGroupUpdated} {
+					if err := audit.Log(rctx, &uid, action, nil, nil, legacy(u)); err != nil {
+						t.Fatalf("log: %v", err)
+					}
 				}
 			}
 
-			var err error
+			// Record the target's row ids; hard delete detaches rows (user_id SET NULL).
+			var targetIDs []string
+			rows, err := db.QueryContext(ctx, "SELECT id FROM audit_log WHERE user_id = ?", target.ID)
+			if err != nil {
+				t.Fatalf("select ids: %v", err)
+			}
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				targetIDs = append(targetIDs, id)
+			}
+			rows.Close()
+			if len(targetIDs) != 2 {
+				t.Fatalf("want 2 target rows, got %d", len(targetIDs))
+			}
+			t.Cleanup(func() {
+				for _, id := range targetIDs {
+					_, _ = db.ExecContext(ctx, "DELETE FROM audit_log WHERE id = ?", id)
+				}
+			})
+
 			if soft {
 				err = users.SoftDelete(ctx, target.ID, "scrub-uuid-"+target.ID[:8], "hmac:"+target.ID)
 			} else {
@@ -56,35 +88,38 @@ func TestAuditScrubOnAccountDeletion(t *testing.T) {
 				t.Fatalf("delete: %v", err)
 			}
 
-			var ip, ua, d sql.NullString
-			if soft {
-				if err := db.QueryRowContext(ctx, "SELECT ip_address, user_agent, details FROM audit_log WHERE user_id = ?", target.ID).Scan(&ip, &ua, &d); err != nil {
-					t.Fatalf("query target: %v", err)
+			for _, id := range targetIDs {
+				var ip, ua, d sql.NullString
+				if err := db.QueryRowContext(ctx, "SELECT ip_address, user_agent, details FROM audit_log WHERE id = ?", id).Scan(&ip, &ua, &d); err != nil {
+					t.Fatalf("query target row: %v", err)
 				}
 				if ip.Valid || ua.Valid {
 					t.Errorf("target ip/ua not scrubbed: %v %v", ip, ua)
 				}
-				if d.Valid && (strings.Contains(d.String, target.Email) || strings.Contains(d.String, "email") || strings.Contains(d.String, "username")) {
-					t.Errorf("target details not scrubbed: %s", d.String)
-				}
-			} else {
-				// Hard delete detaches rows (user_id SET NULL); find them by absence of other's data.
-				var n int
-				_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM audit_log WHERE details LIKE ?", "%"+target.Email+"%").Scan(&n)
-				if n != 0 {
-					t.Errorf("%d rows still contain target email", n)
-				}
-				_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM audit_log WHERE user_id IS NULL AND ip_address = '203.0.113.7' AND user_agent = 'TestAgent/1.0' AND action = ?", models.AuditActionAccountDeleted).Scan(&n)
-				if n != 0 {
-					t.Errorf("%d detached rows still have ip/user agent", n)
+				for _, bad := range []string{target.Email, target.Username, "email", "username", "query", "updates"} {
+					if strings.Contains(d.String, bad) {
+						t.Errorf("target details still contain %q: %s", bad, d.String)
+					}
 				}
 			}
 
-			if err := db.QueryRowContext(ctx, "SELECT ip_address, user_agent, details FROM audit_log WHERE user_id = ?", other.ID).Scan(&ip, &ua, &d); err != nil {
-				t.Fatalf("query other: %v", err)
+			var ip, ua, d sql.NullString
+			var n int
+			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM audit_log WHERE user_id = ?", other.ID).Scan(&n); err != nil || n != 2 {
+				t.Fatalf("other rows: %d %v", n, err)
 			}
-			if ip.String != "203.0.113.7" || ua.String != "TestAgent/1.0" || !strings.Contains(d.String, target.Email) {
-				t.Errorf("other user's audit row changed: %v %v %v", ip, ua, d)
+			rows2, err := db.QueryContext(ctx, "SELECT ip_address, user_agent, details FROM audit_log WHERE user_id = ?", other.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows2.Close()
+			for rows2.Next() {
+				if err := rows2.Scan(&ip, &ua, &d); err != nil {
+					t.Fatal(err)
+				}
+				if ip.String != "203.0.113.7" || ua.String != "TestAgent/1.0" || !strings.Contains(d.String, other.Email) || !strings.Contains(d.String, "updates") {
+					t.Errorf("other user's audit row changed: %v %v %v", ip, ua, d)
+				}
 			}
 		})
 	}

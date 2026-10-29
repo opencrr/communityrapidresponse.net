@@ -298,6 +298,7 @@ var auditIdentifyingDetailKeys = []string{
 	"$.email", "$.username", "$.target_email", "$.target_username",
 	"$.name", "$.new_name", "$.reason", "$.group_name", "$.signal_group_name",
 	"$.resource_title", "$.meshtastic_channel_name", "$.tags",
+	"$.query", "$.updates",
 }
 
 type auditExecer interface {
