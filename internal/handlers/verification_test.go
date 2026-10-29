@@ -3,10 +3,12 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -2721,5 +2723,366 @@ func TestVerificationHandler_CountyBoundaryFailure_CreatesWithNULLGeometry(t *te
 		if geometryValue != nil {
 			t.Errorf("Expected NULL geometry for county with failed boundary lookup, got: %v", geometryValue)
 		}
+	}
+}
+
+// Regression tests for privacy-policy v2: verify city boundary lookup failure handling
+// Covers: no coordinate persistence when boundary lookup fails, sanitized error responses,
+// successful authoritative geometry persistence
+
+func TestVerificationHandler_CityBoundaryLookupFailure_NoFabricatedPolygon(t *testing.T) {
+	suite := setupVerificationTestSuite(t)
+	user := suite.createTestUser("city_boundary_fail_test", models.TierVouched)
+
+	geocodeResult := &services.GeocodeResult{
+		Latitude:      40.7128,
+		Longitude:     -74.0060,
+		BoundaryType:  "city",
+		BoundaryName:  "UnknownCity",
+		BoundaryState: "New York",
+		CountyName:    "New York County",
+		PlaceID:       "test_unknown_city",
+	}
+
+	// Mock GetCityBoundary to return an error (both name lookups failed)
+	suite.mapboxService.GetCityBoundaryFunc = func(
+		ctx context.Context, lat, lng float64,
+		gr *services.GeocodeResult, addr *models.Address,
+	) (*services.CityBoundary, error) {
+		return nil, fmt.Errorf("no city boundary found: both name lookups failed")
+	}
+
+	// Mock other successful lookups so we can test city-level failure in isolation
+	suite.mapboxService.GetStateBoundaryFunc = func(ctx context.Context, stateName string, lat, lng float64) (*services.StateBoundary, error) {
+		return &services.StateBoundary{
+			PlaceID: "osm_ny_state",
+			Name:    "New York",
+			GeoJSON: `{"type":"Polygon","coordinates":[[[-79.8,40.5],[-71.8,40.5],[-71.8,45.0],[-79.8,45.0],[-79.8,40.5]]]}`,
+		}, nil
+	}
+
+	suite.mapboxService.GetCountyBoundaryFunc = func(ctx context.Context, countyName, stateName string, lat, lng float64) (*services.CountyBoundary, error) {
+		return &services.CountyBoundary{
+			PlaceID: "osm_ny_county",
+			Name:    "New York County",
+			State:   "New York",
+			GeoJSON: `{"type":"Polygon","coordinates":[[[-74.05,40.7],[-73.92,40.7],[-73.92,40.8],[-74.05,40.8],[-74.05,40.7]]]}`,
+		}, nil
+	}
+
+	suite.mapboxService.GeocodeAddressFunc = func(ctx context.Context, addr *models.Address) (*services.GeocodeResult, error) {
+		return geocodeResult, nil
+	}
+
+	suite.postgridService.ValidateAddressFunc = func(ctx context.Context, addr *models.Address) (*services.AddressValidationResult, error) {
+		return &services.AddressValidationResult{IsDeliverable: true}, nil
+	}
+
+	suite.postgridService.SendPostcardFunc = func(ctx context.Context, addr *models.Address, code, ref string) (string, error) {
+		return "postgrid_ref_123", nil
+	}
+
+	// Create request
+	body := bytes.NewBufferString(`{
+		"address": {
+			"line1": "123 Unknown St",
+			"city": "UnknownCity",
+			"state": "NY",
+			"postal_code": "10001",
+			"country": "US"
+		}
+	}`)
+
+	req := httptest.NewRequest("POST", "/api/v1/verification/postcard/request", body)
+	claims := &middleware.Claims{
+		UserID:           user.ID,
+		Email:            user.Email,
+		VerificationTier: models.TierVouched,
+		VouchVerified:    true,
+	}
+	ctx := middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+
+	// Handler should return a sanitized error (500 with generic message)
+	suite.handler.RequestPostcardVerification(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("Expected status 500 for city boundary lookup failure, got %d", rec.Code)
+	}
+
+	var errResp map[string]interface{}
+	json.NewDecoder(rec.Body).Decode(&errResp)
+
+	// Verify error message is sanitized (doesn't leak technical details)
+	errMsg, ok := errResp["message"].(string)
+	if !ok || errMsg == "" {
+		t.Error("Expected sanitized error message")
+	}
+	if errMsg != "Failed to create region" {
+		t.Errorf("Expected 'Failed to create region' error, got: %s", errMsg)
+	}
+
+	// Verify no city region was created with fabricated data
+	queryCtx := context.Background()
+	var cityCount int
+	err := suite.db.QueryRowContext(queryCtx,
+		"SELECT COUNT(*) FROM geographic_regions WHERE name = ? AND region_type = 'city'",
+		"UnknownCity, New York").Scan(&cityCount)
+	if err != nil && err != sql.ErrNoRows {
+		t.Fatalf("Failed to query city regions: %v", err)
+	}
+	if cityCount > 0 {
+		t.Error("Expected no city region to be created when boundary lookup fails")
+	}
+
+	// Verify no user_regions entry was created for a non-existent city
+	var userRegionCount int
+	err = suite.db.QueryRowContext(queryCtx,
+		"SELECT COUNT(*) FROM user_regions WHERE user_id = ? AND region_id IN (SELECT id FROM geographic_regions WHERE name LIKE 'UnknownCity%')",
+		user.ID).Scan(&userRegionCount)
+	if err != nil && err != sql.ErrNoRows {
+		t.Fatalf("Failed to query user_regions: %v", err)
+	}
+	if userRegionCount > 0 {
+		t.Error("Expected no user_regions entry when city creation fails")
+	}
+
+	// Verify no coordinates were leaked through any synthesized geometry
+	// (the error response should be a generic 500, not a geometry object)
+	if strings.Contains(rec.Body.String(), "geometry") {
+		t.Error("Error response should not contain geometry/coordinate data")
+	}
+}
+
+func TestVerificationHandler_SuccessfulCityBoundaryPersistence_WithGeometry(t *testing.T) {
+	suite := setupVerificationTestSuite(t)
+	user := suite.createTestUser("city_boundary_success_test", models.TierVouched)
+
+	geocodeResult := &services.GeocodeResult{
+		Latitude:      37.7749,
+		Longitude:     -122.4194,
+		BoundaryType:  "city",
+		BoundaryName:  "San Francisco",
+		BoundaryState: "California",
+		CountyName:    "San Francisco County",
+		PlaceID:       "test_sf",
+	}
+
+	// Authoritative city boundary geometry from OSM
+	validCityGeoJSON := `{"type":"Polygon","coordinates":[[[-122.5,37.7],[-122.3,37.7],[-122.3,37.85],[-122.5,37.85],[-122.5,37.7]]]}`
+
+	// Mock GetCityBoundary to return valid authoritative geometry
+	suite.mapboxService.GetCityBoundaryFunc = func(
+		ctx context.Context, lat, lng float64,
+		gr *services.GeocodeResult, addr *models.Address,
+	) (*services.CityBoundary, error) {
+		return &services.CityBoundary{
+			PlaceID: "osm_sf",
+			Name:    "San Francisco",
+			State:   "California",
+			Type:    "city",
+			GeoJSON: validCityGeoJSON,
+			// Note: Center field should NOT be populated (no coordinate synthesis)
+		}, nil
+	}
+
+	suite.mapboxService.GetStateBoundaryFunc = func(ctx context.Context, stateName string, lat, lng float64) (*services.StateBoundary, error) {
+		return &services.StateBoundary{
+			PlaceID: "osm_ca_state",
+			Name:    "California",
+			GeoJSON: `{"type":"Polygon","coordinates":[[[-124.5,32.5],[-114.1,32.5],[-114.1,42.0],[-124.5,42.0],[-124.5,32.5]]]}`,
+		}, nil
+	}
+
+	suite.mapboxService.GetCountyBoundaryFunc = func(ctx context.Context, countyName, stateName string, lat, lng float64) (*services.CountyBoundary, error) {
+		return &services.CountyBoundary{
+			PlaceID: "osm_sf_county",
+			Name:    "San Francisco County",
+			State:   "California",
+			GeoJSON: `{"type":"Polygon","coordinates":[[[-122.5,37.7],[-122.3,37.7],[-122.3,37.85],[-122.5,37.85],[-122.5,37.7]]]}`,
+		}, nil
+	}
+
+	suite.mapboxService.GeocodeAddressFunc = func(ctx context.Context, addr *models.Address) (*services.GeocodeResult, error) {
+		return geocodeResult, nil
+	}
+
+	suite.postgridService.ValidateAddressFunc = func(ctx context.Context, addr *models.Address) (*services.AddressValidationResult, error) {
+		return &services.AddressValidationResult{IsDeliverable: true}, nil
+	}
+
+	suite.postgridService.SendPostcardFunc = func(ctx context.Context, addr *models.Address, code, ref string) (string, error) {
+		return "postgrid_ref_456", nil
+	}
+
+	// Create request
+	body := bytes.NewBufferString(`{
+		"address": {
+			"line1": "456 Market St",
+			"city": "San Francisco",
+			"state": "CA",
+			"postal_code": "94105",
+			"country": "US"
+		}
+	}`)
+
+	req := httptest.NewRequest("POST", "/api/v1/verification/postcard/request", body)
+	claims := &middleware.Claims{
+		UserID:           user.ID,
+		Email:            user.Email,
+		VerificationTier: models.TierVouched,
+		VouchVerified:    true,
+	}
+	ctx := middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+
+	// Handler should succeed and create region with authoritative geometry
+	suite.handler.RequestPostcardVerification(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		var errResp map[string]interface{}
+		json.NewDecoder(rec.Body).Decode(&errResp)
+		t.Fatalf("Expected status 201, got %d: %v", rec.Code, errResp)
+	}
+
+	var verifyResp models.PostcardVerificationResponse
+	json.NewDecoder(rec.Body).Decode(&verifyResp)
+
+	// Verify city region was created with correct geometry
+	queryCtx := context.Background()
+	city, err := suite.regionRepo.GetByNameTypeAndParent(queryCtx, "San Francisco, California", models.RegionTypeCity, "")
+	if err != nil {
+		t.Fatalf("Failed to query city region: %v", err)
+	}
+	if city == nil {
+		t.Fatal("Expected city region to be created")
+	}
+
+	// Verify geometry was persisted (not NULL)
+	var geometryWKT string
+	err = suite.db.QueryRowContext(queryCtx,
+		"SELECT ST_AsText(geometry) FROM geographic_regions WHERE id = ?",
+		city.ID).Scan(&geometryWKT)
+	if err != nil {
+		t.Fatalf("Failed to check city geometry: %v", err)
+	}
+	if geometryWKT == "" || strings.Contains(geometryWKT, "NULL") {
+		t.Error("Expected city region to have authoritative geometry persisted")
+	}
+
+	// Verify user was added to the city region
+	var userRegionID string
+	err = suite.db.QueryRowContext(queryCtx,
+		"SELECT region_id FROM user_regions WHERE user_id = ? AND region_id = ?",
+		user.ID, city.ID).Scan(&userRegionID)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			t.Error("Expected user to be added to city region")
+		} else {
+			t.Fatalf("Failed to query user_regions: %v", err)
+		}
+	}
+
+	// Verify response does not include response coordinates (privacy check)
+	respStr := rec.Body.String()
+	if strings.Contains(respStr, "37.7749") || strings.Contains(respStr, "-122.4194") {
+		t.Error("Response should not contain verification coordinates")
+	}
+}
+
+func TestVerificationHandler_CityBoundaryLookupFailure_StateThenCountySucceed(t *testing.T) {
+	suite := setupVerificationTestSuite(t)
+	user := suite.createTestUser("city_county_isolation_test", models.TierVouched)
+
+	geocodeResult := &services.GeocodeResult{
+		Latitude:      40.7128,
+		Longitude:     -74.0060,
+		BoundaryType:  "city",
+		BoundaryName:  "NewYorkUnknown",
+		BoundaryState: "New York",
+		CountyName:    "New York County",
+		PlaceID:       "test_isolation",
+	}
+
+	// Mock GetCityBoundary to fail (both name lookups failed)
+	suite.mapboxService.GetCityBoundaryFunc = func(
+		ctx context.Context, lat, lng float64,
+		gr *services.GeocodeResult, addr *models.Address,
+	) (*services.CityBoundary, error) {
+		return nil, fmt.Errorf("no city boundary found")
+	}
+
+	// State and county lookups succeed to verify isolation
+	suite.mapboxService.GetStateBoundaryFunc = func(ctx context.Context, stateName string, lat, lng float64) (*services.StateBoundary, error) {
+		return &services.StateBoundary{
+			PlaceID: "osm_ny_state",
+			Name:    "New York",
+			GeoJSON: `{"type":"Polygon","coordinates":[[[-79.8,40.5],[-71.8,40.5],[-71.8,45.0],[-79.8,45.0],[-79.8,40.5]]]}`,
+		}, nil
+	}
+
+	suite.mapboxService.GetCountyBoundaryFunc = func(ctx context.Context, countyName, stateName string, lat, lng float64) (*services.CountyBoundary, error) {
+		return &services.CountyBoundary{
+			PlaceID: "osm_ny_county",
+			Name:    "New York County",
+			State:   "New York",
+			GeoJSON: `{"type":"Polygon","coordinates":[[[-74.05,40.7],[-73.92,40.7],[-73.92,40.8],[-74.05,40.8],[-74.05,40.7]]]}`,
+		}, nil
+	}
+
+	suite.mapboxService.GeocodeAddressFunc = func(ctx context.Context, addr *models.Address) (*services.GeocodeResult, error) {
+		return geocodeResult, nil
+	}
+
+	suite.postgridService.ValidateAddressFunc = func(ctx context.Context, addr *models.Address) (*services.AddressValidationResult, error) {
+		return &services.AddressValidationResult{IsDeliverable: true}, nil
+	}
+
+	suite.postgridService.SendPostcardFunc = func(ctx context.Context, addr *models.Address, code, ref string) (string, error) {
+		return "postgrid_ref_789", nil
+	}
+
+	// Create request
+	body := bytes.NewBufferString(`{
+		"address": {
+			"line1": "789 Broadway",
+			"city": "NewYorkUnknown",
+			"state": "NY",
+			"postal_code": "10003",
+			"country": "US"
+		}
+	}`)
+
+	req := httptest.NewRequest("POST", "/api/v1/verification/postcard/request", body)
+	claims := &middleware.Claims{
+		UserID:           user.ID,
+		Email:            user.Email,
+		VerificationTier: models.TierVouched,
+		VouchVerified:    true,
+	}
+	ctx := middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+
+	// Handler should fail with sanitized error
+	suite.handler.RequestPostcardVerification(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("Expected status 500 when city lookup fails, got %d", rec.Code)
+	}
+
+	// Verify that state and county were NOT created either (entire hierarchy creation fails)
+	queryCtx := context.Background()
+	var createdRegionCount int
+	err := suite.db.QueryRowContext(queryCtx,
+		"SELECT COUNT(*) FROM geographic_regions WHERE created_by = ?",
+		user.ID).Scan(&createdRegionCount)
+	if err != nil && err != sql.ErrNoRows {
+		t.Fatalf("Failed to query regions: %v", err)
+	}
+	if createdRegionCount > 0 {
+		t.Error("Expected no regions to be created when city lookup fails")
 	}
 }
