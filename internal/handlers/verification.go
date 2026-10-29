@@ -682,7 +682,7 @@ func (h *VerificationHandler) createRegionHierarchy(ctx context.Context, geocode
 	}
 
 	// Step 2: Get or create County region (with state as parent)
-	countyRegionID, err := h.getOrCreateCountyRegion(ctx, stateName, lat, lng, stateRegionID, userID)
+	countyRegionID, err := h.getOrCreateCountyRegion(ctx, geocodeResult, stateName, stateRegionID, userID)
 	if err != nil {
 		return "", err
 	}
@@ -782,14 +782,23 @@ func (h *VerificationHandler) getOrCreateStateRegion(ctx context.Context, stateN
 }
 
 // getOrCreateCountyRegion finds an existing county region or creates a new one
-func (h *VerificationHandler) getOrCreateCountyRegion(ctx context.Context, stateName string, lat, lng float64, stateRegionID string, userID string) (string, error) {
-	// External API call before transaction
-	countyBoundary, err := h.mapboxService.GetCountyForCoordinates(ctx, lat, lng, stateName)
-	if err != nil {
-		return "", err
+// Uses county name from geocodeResult, or calls Mapbox ReverseGeocode if needed
+func (h *VerificationHandler) getOrCreateCountyRegion(ctx context.Context, geocodeResult *services.GeocodeResult, stateName string, stateRegionID string, userID string) (string, error) {
+	// Get county name from geocodeResult
+	countyName := geocodeResult.CountyName
+
+	// If no county name from geocode, use Mapbox ReverseGeocode to get district name
+	if countyName == "" {
+		reverseResult, err := h.mapboxService.ReverseGeocode(ctx, geocodeResult.Latitude, geocodeResult.Longitude)
+		if err != nil {
+			return "", fmt.Errorf("failed to reverse geocode for county name: %w", err)
+		}
+		countyName = reverseResult.BoundaryName
 	}
 
-	countyName := countyBoundary.Name
+	if countyName == "" {
+		return "", fmt.Errorf("could not determine county name from geocode result")
+	}
 
 	// Quick check outside transaction
 	existingCounty, err := h.regionRepo.GetByNameTypeAndParent(ctx, countyName, models.RegionTypeCounty, stateRegionID)
@@ -799,6 +808,20 @@ func (h *VerificationHandler) getOrCreateCountyRegion(ctx context.Context, state
 	}
 
 	slog.Info("creating new county region", "name", countyName)
+
+	// Fetch county boundary by name
+	lat := geocodeResult.Latitude
+	lng := geocodeResult.Longitude
+	countyBoundary, err := h.mapboxService.GetCountyBoundary(ctx, countyName, stateName, lat, lng)
+	// If boundary search fails, create with NULL geometry rather than failing verification
+	var boundaryGeoJSON string
+	if err != nil {
+		slog.Warn("failed to fetch county boundary, creating region without geometry", "error", err)
+		boundaryGeoJSON = ""
+	} else {
+		boundaryGeoJSON = countyBoundary.GeoJSON
+	}
+
 	newCounty := &models.GeographicRegion{
 		Name:           countyName,
 		RegionType:     models.RegionTypeCounty,
@@ -814,7 +837,7 @@ func (h *VerificationHandler) getOrCreateCountyRegion(ctx context.Context, state
 				resultID = existing.ID
 				return nil
 			}
-			if err := h.regionRepo.CreateTx(ctx, tx, newCounty, countyBoundary.GeoJSON); err != nil {
+			if err := h.regionRepo.CreateTx(ctx, tx, newCounty, boundaryGeoJSON); err != nil {
 				return err
 			}
 			resultID = newCounty.ID
@@ -827,10 +850,10 @@ func (h *VerificationHandler) getOrCreateCountyRegion(ctx context.Context, state
 		return resultID, nil
 	}
 
-	if err := h.regionRepo.CreateWithOptionalGeometry(ctx, newCounty, countyBoundary.GeoJSON); err != nil {
+	if err := h.regionRepo.CreateWithOptionalGeometry(ctx, newCounty, boundaryGeoJSON); err != nil {
 		return "", err
 	}
-	hasGeometry := countyBoundary.GeoJSON != ""
+	hasGeometry := boundaryGeoJSON != ""
 	slog.Info("created county region", "name", newCounty.Name, "region_id", newCounty.ID, "has_geometry", hasGeometry)
 	return newCounty.ID, nil
 }
