@@ -751,9 +751,9 @@ func (f *failingRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	}, nil
 }
 
-func TestGetCityBoundary_BothLookupsFailReturnsEmptyGeometry(t *testing.T) {
-	// Test that when both name-based and reverse OSM lookups fail,
-	// GetCityBoundary returns a boundary with empty GeoJSON and no error
+func TestGetCityBoundary_BothLookupsFailReturnsError(t *testing.T) {
+	// Test that when both name-based OSM lookups fail,
+	// GetCityBoundary returns an error (no synthesized coordinate-based boundary)
 	service := &MapboxService{
 		client: &http.Client{
 			Transport: &failingRoundTripper{},
@@ -777,33 +777,18 @@ func TestGetCityBoundary_BothLookupsFailReturnsEmptyGeometry(t *testing.T) {
 
 	boundary, err := service.GetCityBoundary(ctx, 37.7749, -122.4194, geocodeResult, address)
 
-	// Should succeed and return empty GeoJSON
-	if err != nil {
-		t.Fatalf("Expected no error, got: %v", err)
+	// Should fail when both lookups fail
+	if err == nil {
+		t.Fatalf("Expected error, got nil")
 	}
 
-	if boundary == nil {
-		t.Fatal("Expected non-nil boundary")
+	if boundary != nil {
+		t.Errorf("Expected nil boundary, got: %+v", boundary)
 	}
 
-	if boundary.GeoJSON != "" {
-		t.Errorf("Expected empty GeoJSON, got: %s", boundary.GeoJSON)
-	}
-
-	if boundary.Name != geocodeResult.BoundaryName {
-		t.Errorf("Expected name %q, got %q", geocodeResult.BoundaryName, boundary.Name)
-	}
-
-	if boundary.State != geocodeResult.BoundaryState {
-		t.Errorf("Expected state %q, got %q", geocodeResult.BoundaryState, boundary.State)
-	}
-
-	if boundary.Type != geocodeResult.BoundaryType {
-		t.Errorf("Expected type %q, got %q", geocodeResult.BoundaryType, boundary.Type)
-	}
-
-	if boundary.PlaceID != geocodeResult.PlaceID {
-		t.Errorf("Expected place ID %q, got %q", geocodeResult.PlaceID, boundary.PlaceID)
+	// Verify error doesn't expose coordinates
+	if strings.Contains(err.Error(), "37.7749") || strings.Contains(err.Error(), "-122.4194") {
+		t.Errorf("Error message leaked coordinates: %v", err)
 	}
 }
 
@@ -940,5 +925,44 @@ func TestGetCityBoundary_NeverSendsCoordinatesToNominatim(t *testing.T) {
 	}
 	if boundary.GeoJSON == "" {
 		t.Error("Expected boundary to have geometry through name-based search")
+	}
+}
+
+func TestGetCityBoundary_SuccessfulNameLookupWithoutPolygon(t *testing.T) {
+	// Test that when name-based lookup succeeds but returns no polygon,
+	// fetchCityBoundaryByName returns an error (doesn't synthesize coordinates)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Return a result with no geometry but valid name
+		response := []map[string]interface{}{
+			{
+				"place_id":     33333,
+				"display_name": "TestCity, TestState, United States",
+				"name":         "TestCity",
+				"type":         "city",
+				"category":     "place",
+				"addresstype":  "city",
+				"geojson":      nil, // No geometry
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(response)
+	}))
+	defer server.Close()
+
+	service := &MapboxService{
+		client: server.Client(),
+	}
+
+	ctx := context.Background()
+
+	boundary, err := service.fetchCityBoundaryByName(ctx, "TestCity", "TestState", 37.7749, -122.4194)
+
+	// fetchCityBoundaryByName should error when no geometry is found
+	if err == nil {
+		t.Fatalf("Expected error when no geometry found, got nil")
+	}
+
+	if boundary != nil {
+		t.Errorf("Expected nil boundary, got: %+v", boundary)
 	}
 }

@@ -286,7 +286,8 @@ func (s *MapboxService) getReverseGeocodeWithURL(ctx context.Context, apiURL str
 
 // GetCityBoundary returns a boundary for the city/place containing the given coordinates
 // Uses OpenStreetMap Nominatim API to get actual administrative boundary polygons via name search only
-// Returns empty GeoJSON if actual boundary cannot be retrieved (no geometry; region still valid)
+// Returns boundary with empty GeoJSON if name-based lookup succeeds but no polygon is available
+// Returns error if both authoritative name lookups fail (no synthesized coordinate-based fallback)
 // If geocoding returns county but address has a city, tries to look up city boundary by name
 func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, geocodeResult *GeocodeResult, address *models.Address) (*CityBoundary, error) {
 	if span := appSentry.StartSpan(ctx, "http.client", "GET nominatim /city-boundary"); span != nil {
@@ -305,7 +306,7 @@ func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, g
 			return cityBoundary, nil
 		}
 		if err != nil {
-			slog.Warn("city name lookup failed, continuing without boundary", "error", err)
+			slog.Warn("city name lookup failed", "error", err)
 		}
 	}
 
@@ -319,20 +320,13 @@ func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, g
 			return cityBoundary, nil
 		}
 		if err != nil {
-			slog.Warn("geocode result name lookup failed, continuing without boundary", "error", err)
+			slog.Warn("geocode result name lookup failed", "error", err)
 		}
 	}
 
-	// Return boundary with empty GeoJSON (region without geometry)
-	// This is the standard approach for regions without real boundaries
-	return &CityBoundary{
-		PlaceID: geocodeResult.PlaceID,
-		Name:    geocodeResult.BoundaryName,
-		State:   geocodeResult.BoundaryState,
-		Type:    geocodeResult.BoundaryType,
-		GeoJSON: "",
-		Center:  [2]float64{lng, lat},
-	}, nil
+	// Both authoritative lookups failed - return error instead of synthesizing a boundary
+	// from verification coordinates (privacy requirement)
+	return nil, fmt.Errorf("could not determine city boundary: both address name and geocode result lookups failed")
 }
 
 // fetchCityBoundaryByName looks up a city boundary by name using OSM Nominatim search API
