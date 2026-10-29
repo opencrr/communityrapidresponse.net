@@ -875,25 +875,26 @@ func (c *coordinateCheckingRoundTripper) RoundTrip(req *http.Request) (*http.Res
 	if strings.Contains(req.URL.Path, "reverse") {
 		c.t.Errorf("Reverse geocode endpoint called: %s", req.URL.String())
 	}
-	// Return a valid boundary polygon for name searches
-	response := map[string]interface{}{
-		"type": "FeatureCollection",
-		"features": []map[string]interface{}{
-			{
-				"type": "Feature",
-				"properties": map[string]interface{}{
-					"name": "San Francisco",
-				},
-				"geometry": map[string]interface{}{
-					"type": "Polygon",
-					"coordinates": [][][]float64{
-						{
-							{-122.5, 37.7},
-							{-122.3, 37.7},
-							{-122.3, 37.9},
-							{-122.5, 37.9},
-							{-122.5, 37.7},
-						},
+	// Return a valid boundary polygon for name searches (Nominatim jsonv2 format)
+	response := []map[string]interface{}{
+		{
+			"place_id":     12345,
+			"display_name": "San Francisco, California, United States",
+			"name":         "San Francisco",
+			"type":         "city",
+			"category":     "place",
+			"addresstype":  "city",
+			"lat":          "37.7749",
+			"lon":          "-122.4194",
+			"geojson": map[string]interface{}{
+				"type": "Polygon",
+				"coordinates": [][][]float64{
+					{
+						{-122.5, 37.7},
+						{-122.3, 37.7},
+						{-122.3, 37.9},
+						{-122.5, 37.9},
+						{-122.5, 37.7},
 					},
 				},
 			},
