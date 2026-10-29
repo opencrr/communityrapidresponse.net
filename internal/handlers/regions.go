@@ -383,7 +383,6 @@ func (h *RegionHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if h.auditRepo != nil {
 		resourceType := "region"
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionRegionCreated, &resourceType, &region.ID, map[string]interface{}{
-			"name":        region.Name,
 			"region_type": string(region.RegionType),
 			"parent_id":   parentRegionID,
 		}), "region_created")
@@ -465,9 +464,7 @@ func (h *RegionHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// Audit log: region updated
 	if h.auditRepo != nil {
 		resourceType := "region"
-		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionRegionUpdated, &resourceType, &id, map[string]interface{}{
-			"new_name": req.Name,
-		}), "region_updated")
+		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionRegionUpdated, &resourceType, &id, nil), "region_updated")
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -524,7 +521,6 @@ func (h *RegionHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if h.auditRepo != nil {
 		resourceType := "region"
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionRegionDeleted, &resourceType, &id, map[string]interface{}{
-			"name":        region.Name,
 			"region_type": string(region.RegionType),
 		}), "region_deleted")
 	}

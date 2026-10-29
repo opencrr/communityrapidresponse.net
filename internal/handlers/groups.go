@@ -237,7 +237,6 @@ func (h *GroupHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if h.auditRepo != nil {
 		resourceType := "group"
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionGroupCreated, &resourceType, &group.ID, map[string]interface{}{
-			"name":       group.Name,
 			"region_ids": req.RegionIDs,
 		}), "group_created")
 	}
@@ -408,8 +407,28 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// Audit log
 	if h.auditRepo != nil {
 		resourceType := "group"
+		// Record only which fields changed, never their (free-text) values.
+		var fields []string
+		if req.Name != nil {
+			fields = append(fields, "name")
+		}
+		if req.Description != nil {
+			fields = append(fields, "description")
+		}
+		if req.Visibility != nil {
+			fields = append(fields, "visibility")
+		}
+		if req.TopicTags != nil {
+			fields = append(fields, "topic_tags")
+		}
+		if req.DiscoverableByUnverified != nil {
+			fields = append(fields, "discoverable_by_unverified")
+		}
+		if req.ShowAddressVerification != nil {
+			fields = append(fields, "show_address_verification")
+		}
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionGroupUpdated, &resourceType, &groupID, map[string]interface{}{
-			"updates": req,
+			"updated_fields": fields,
 		}), "group_updated")
 	}
 
@@ -445,7 +464,7 @@ func (h *GroupHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check group exists before deleting
-	group, err := h.groupRepo.GetByID(r.Context(), groupID)
+	_, err = h.groupRepo.GetByID(r.Context(), groupID)
 	if errors.Is(err, database.ErrGroupNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "Group not found")
 		return
@@ -463,9 +482,7 @@ func (h *GroupHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	// Audit log
 	if h.auditRepo != nil {
 		resourceType := "group"
-		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionGroupDeleted, &resourceType, &groupID, map[string]interface{}{
-			"name": group.Name,
-		}), "group_deleted")
+		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionGroupDeleted, &resourceType, &groupID, nil), "group_deleted")
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -1403,7 +1420,6 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 		resourceType := "group"
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionGroupSignalGroupCreated, &resourceType, &groupID, map[string]interface{}{
 			"signal_group_id":   signalGroup.ID,
-			"signal_group_name": signalGroup.GroupName,
 			"access_tier":       string(signalGroup.AccessTier),
 		}), "group_signal_group_created")
 	}
@@ -1696,7 +1712,6 @@ func (h *GroupHandler) CreateResource(w http.ResponseWriter, r *http.Request) {
 		resourceType := "group"
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionGroupResourceCreated, &resourceType, &groupID, map[string]interface{}{
 			"resource_id":   resource.ID,
-			"resource_title": resource.Title,
 			"access_tier":   string(resource.AccessTier),
 		}), "group_resource_created")
 	}
@@ -2155,7 +2170,6 @@ func (h *GroupHandler) CreateOrUpdatePosting(w http.ResponseWriter, r *http.Requ
 		resourceType := "group"
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionTopicBoardPosted, &resourceType, &groupID, map[string]interface{}{
 			"posting_id": posting.ID,
-			"tags":       req.Tags,
 		}), "topic_board_posted")
 	}
 
@@ -2404,7 +2418,6 @@ func (h *GroupHandler) CreateMeshtasticChannel(w http.ResponseWriter, r *http.Re
 		resourceType := "group"
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionMeshtasticChannelCreated, &resourceType, &groupID, map[string]interface{}{
 			"meshtastic_channel_id":   meshtasticChannel.ID,
-			"meshtastic_channel_name": meshtasticChannel.ChannelName,
 			"access_tier":             string(meshtasticChannel.AccessTier),
 		}), "group_meshtastic_channel_created")
 	}
