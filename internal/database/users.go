@@ -419,9 +419,20 @@ func (r *UserRepository) Unblock(ctx context.Context, userID string) error {
 
 // Delete permanently deletes a user and all associated data
 func (r *UserRepository) Delete(ctx context.Context, userID string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Audit rows survive the delete (user_id SET NULL); remove their IP/UA/identifying details first
+	if err := scrubAuditEntriesForUser(ctx, tx, userID); err != nil {
+		return err
+	}
+
 	// The foreign key constraints with ON DELETE CASCADE will handle related records
 	query := `DELETE FROM users WHERE id = ?`
-	result, err := r.db.ExecContext(ctx, query, userID)
+	result, err := tx.ExecContext(ctx, query, userID)
 	if err != nil {
 		return err
 	}
@@ -432,7 +443,7 @@ func (r *UserRepository) Delete(ctx context.Context, userID string) error {
 	if rowsAffected == 0 {
 		return ErrUserNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // GetUserWithRegions retrieves a user with their associated regions
@@ -821,6 +832,10 @@ func (r *UserRepository) SoftDelete(ctx context.Context, userID, scrubUUID, emai
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if err := scrubAuditEntriesForUser(ctx, tx, userID); err != nil {
+		return err
+	}
 
 	query := `
 		UPDATE users
