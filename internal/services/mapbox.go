@@ -286,9 +286,9 @@ func (s *MapboxService) getReverseGeocodeWithURL(ctx context.Context, apiURL str
 
 // GetCityBoundary returns a boundary for the city/place containing the given coordinates
 // Uses OpenStreetMap Nominatim API to get actual administrative boundary polygons via name search only
-// Returns boundary with empty GeoJSON if name-based lookup succeeds but no polygon is available
-// Returns error if both authoritative name lookups fail (no synthesized coordinate-based fallback)
-// If geocoding returns county but address has a city, tries to look up city boundary by name
+// Attempts two authoritative lookups: first by address city name, then by geocoded boundary name
+// Returns a boundary with GeoJSON polygon if either lookup succeeds
+// If both lookups fail, returns a null-geometry boundary (no polygon); never synthesizes geometry from coordinates
 func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, geocodeResult *GeocodeResult, address *models.Address) (*CityBoundary, error) {
 	if span := appSentry.StartSpan(ctx, "http.client", "GET nominatim /city-boundary"); span != nil {
 		defer span.Finish()
@@ -325,7 +325,7 @@ func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, g
 	}
 
 	// Both authoritative lookups failed - return a region with empty GeoJSON (no geometry)
-	// This preserves the region hierarchy without including request coordinates
+	// This preserves the region hierarchy for small towns/cities without OSM polygons
 	slog.Warn("could not determine city boundary: both lookups failed, returning null-geometry region")
 	boundaryName := geocodeResult.BoundaryName
 	if boundaryName == "" && address != nil {
@@ -412,16 +412,9 @@ func (s *MapboxService) fetchCityBoundaryByNameWithURL(ctx context.Context, apiU
 	slog.Debug("osm search returned results", "count", len(osmResults))
 
 	if len(osmResults) == 0 {
-		// No results found - return null-geometry boundary
-		// This preserves the region hierarchy without including verification coordinates
-		slog.Debug("no results found for city, returning null-geometry boundary", "city_name", cityName)
-		return &CityBoundary{
-			PlaceID: "",
-			Name:    cityName,
-			State:   stateName,
-			Type:    "city",
-			GeoJSON: "",
-		}, nil
+		// No results found - return error so that GetCityBoundary can try the next lookup
+		slog.Debug("no results found for city", "city_name", cityName)
+		return nil, fmt.Errorf("no results found for: %s", cityName)
 	}
 
 	// Find the first result that is a city/town/village with a valid polygon
@@ -478,16 +471,9 @@ func (s *MapboxService) fetchCityBoundaryByNameWithURL(ctx context.Context, apiU
 	}
 
 	if result == nil {
-		// No polygon found - return a region with null geometry
-		// This preserves region hierarchy without including verification coordinates
-		slog.Debug("no polygon found for city lookup, returning null-geometry boundary", "city_name", cityName)
-		return &CityBoundary{
-			PlaceID: "",
-			Name:    cityName,
-			State:   stateName,
-			Type:    "city",
-			GeoJSON: "",
-		}, nil
+		// No polygon found - return error so that GetCityBoundary can try the next lookup
+		slog.Debug("no polygon found for city lookup", "city_name", cityName)
+		return nil, fmt.Errorf("no valid polygon boundary found for: %s", cityName)
 	}
 
 	slog.Debug("using city boundary", "name", result.Name, "type", result.Type, "category", result.Category)
