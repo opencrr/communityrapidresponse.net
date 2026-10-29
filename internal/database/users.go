@@ -768,11 +768,6 @@ var softDeleteClearStmts = []string{
 	"DELETE FROM vouches WHERE voucher_user_id = ?",
 	"DELETE FROM vouches WHERE vouched_user_id = ?",
 	"DELETE FROM deletion_votes WHERE voter_id = ?",
-	// blocked_users.proposal_id has no ON DELETE action (RESTRICT); detach the kept
-	// block rows from their legacy proposals before the proposals are deleted.
-	"UPDATE blocked_users SET proposal_id = NULL WHERE proposal_id IN (SELECT id FROM blocklist_proposals WHERE target_user_id = ?)",
-	"DELETE FROM blocklist_proposals WHERE target_user_id = ?",
-	"DELETE FROM blocklist_votes WHERE voter_id = ?",
 	"DELETE FROM email_notifications WHERE user_id = ?",
 	"DELETE FROM sub_region_membership_requests WHERE user_id = ?",
 	"DELETE FROM sub_region_membership_requests WHERE initiated_by = ?",
@@ -799,7 +794,6 @@ var softDeleteNullStmts = []string{
 	"UPDATE geographic_regions SET created_by = NULL WHERE created_by = ?",
 	"UPDATE signal_groups SET created_by = NULL WHERE created_by = ?",
 	"UPDATE deletion_proposals SET proposed_by = NULL WHERE proposed_by = ?",
-	"UPDATE blocklist_proposals SET proposed_by = NULL WHERE proposed_by = ?",
 	"UPDATE audit_log SET user_id = NULL WHERE user_id = ?",
 	"UPDATE user_reports SET resolved_by = NULL WHERE resolved_by = ?",
 	"UPDATE `groups` SET created_by = NULL WHERE created_by = ?",

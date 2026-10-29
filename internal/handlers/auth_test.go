@@ -1674,13 +1674,17 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 
 		// Create a group and group_blocked_users entry
 		groupID := "test-group-ban-" + userID[:8]
-		_, _ = db.ExecContext(context.Background(),
+		if _, err := db.ExecContext(context.Background(),
 			"INSERT INTO `groups` (id, name) VALUES (?, ?) ON DUPLICATE KEY UPDATE name=name",
-			groupID, "Test Group Ban")
+			groupID, "Test Group Ban"); err != nil {
+			t.Fatalf("Failed to create group: %v", err)
+		}
 		blockID := "gb-" + userID[:8]
-		_, _ = db.ExecContext(context.Background(),
+		if _, err := db.ExecContext(context.Background(),
 			"INSERT INTO group_blocked_users (id, group_id, user_id) VALUES (?, ?, ?)",
-			blockID, groupID, userID)
+			blockID, groupID, userID); err != nil {
+			t.Fatalf("Failed to create group_blocked_users entry: %v", err)
+		}
 		t.Cleanup(func() {
 			_, _ = db.ExecContext(context.Background(), "DELETE FROM group_blocked_users WHERE user_id = ?", userID)
 			_, _ = db.ExecContext(context.Background(), "DELETE FROM `groups` WHERE id = ?", groupID)
@@ -1752,6 +1756,17 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 
 		if reregisterRec.Code != http.StatusCreated {
 			t.Errorf("Expected status 201 for re-registration (anti-enumeration), got %d: %s", reregisterRec.Code, reregisterRec.Body.String())
+		}
+
+		// Verify no new user was created with the attempted username
+		var newUserCount int
+		err = db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM users WHERE username = ?", "newusername").Scan(&newUserCount)
+		if err != nil {
+			t.Fatalf("Failed to check for new user: %v", err)
+		}
+		if newUserCount != 0 {
+			t.Errorf("Expected 0 users with username 'newusername', got %d (anti-enumeration should block new user creation)", newUserCount)
 		}
 	})
 
