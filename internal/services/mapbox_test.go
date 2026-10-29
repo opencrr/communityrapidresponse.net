@@ -810,11 +810,6 @@ func TestGetCityBoundary_BothLookupsFailReturnsEmptyGeometry(t *testing.T) {
 func TestMapboxService_ReverseGeocode_CapturesDistrictName(t *testing.T) {
 	// Test that getReverseGeocodeWithURL captures both place (city) and district (county) names
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Check that we don't receive coordinates in a reverse lookup
-		if strings.Contains(r.URL.String(), "lat=") || strings.Contains(r.URL.String(), "lon=") {
-			// This would be the old nominatim reverse geocode - we shouldn't reach this for verification
-		}
-
 		response := map[string]interface{}{
 			"features": []map[string]interface{}{
 				{

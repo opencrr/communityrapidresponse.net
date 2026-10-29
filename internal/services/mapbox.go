@@ -310,7 +310,9 @@ func (s *MapboxService) GetCityBoundary(ctx context.Context, lat, lng float64, g
 	}
 
 	// If geocodeResult names a city or county, try name search for it
-	if geocodeResult.BoundaryName != "" && geocodeResult.BoundaryType != "" {
+	// Skip if it's the same as the address city we already tried
+	if geocodeResult.BoundaryName != "" && geocodeResult.BoundaryType != "" &&
+		(address == nil || address.City == "" || !strings.EqualFold(geocodeResult.BoundaryName, address.City)) {
 		cityBoundary, err := s.fetchCityBoundaryByName(ctx, geocodeResult.BoundaryName, geocodeResult.BoundaryState, lat, lng)
 		if err == nil && cityBoundary != nil {
 			slog.Debug("found city boundary via geocode result name lookup")
@@ -733,7 +735,7 @@ func (s *MapboxService) getCountyBoundaryWithURL(ctx context.Context, apiURL, co
 // WARNING: This function MUST NOT be used with verification (resident address) coordinates,
 // as it sends coordinates to the public Nominatim service, violating the zero-address-disclosure policy.
 // For verification flows, use GetCountyBoundary with county name from Mapbox geocoding instead.
-// This function is used only by admin region-creation paths with admin-drawn boundaries.
+// This function is used by admin region-creation paths with admin-drawn boundaries and audit/repair utilities.
 func (s *MapboxService) GetCountyForCoordinates(ctx context.Context, lat, lng float64, stateName string) (*CountyBoundary, error) {
 	if span := appSentry.StartSpan(ctx, "http.client", "GET nominatim /county-reverse"); span != nil {
 		defer span.Finish()
