@@ -13,6 +13,11 @@ import {
     importPublicKey,
     restorePrivateKey,
 } from './keyManager.js';
+import {
+    recoverEncryptionAfterPasswordReset,
+    regenerateEncryptionKeysAfterReset,
+} from './index.js';
+import { ApiError } from '../api/client.js';
 
 // Mock IndexedDB storage
 let mockIndexedDBStore = null;
@@ -30,12 +35,7 @@ async function mockClearLocalKeys() {
 }
 
 // Mock API client
-class MockApiError extends Error {
-    constructor(message, status) {
-        super(message);
-        this.status = status;
-    }
-}
+const MockApiError = ApiError;
 
 let mockApiClient = {
     getKeysResponse: null,
@@ -63,264 +63,6 @@ async function mockRotateKeys(data) {
     }
 }
 
-// Create recovery functions with injectable dependencies
-async function recoverEncryptionAfterPasswordReset(password, deps = {}) {
-    const getKeys = deps.getKeys || mockGetKeys;
-    const updateKeys = deps.updateKeys || mockUpdateKeys;
-    const loadFromIndexedDB = deps.loadFromIndexedDB || mockLoadFromIndexedDB;
-    const storeInIndexedDB = deps.storeInIndexedDB || mockStoreInIndexedDB;
-
-    let localKeypair = null;
-
-    try {
-        // Fetch server backup
-        const serverBackup = await getKeys();
-        if (!serverBackup || !serverBackup.wrapped_private_key) {
-            return {
-                status: 'failure',
-                message: 'No server backup available',
-                localStored: false,
-                partial: false
-            };
-        }
-
-        // Load any existing local key (non-destructively)
-        localKeypair = await loadFromIndexedDB();
-
-        // Attempt to restore server backup first (primary path)
-        try {
-            const privateKey = await restorePrivateKey(
-                serverBackup.wrapped_private_key,
-                serverBackup.key_salt,
-                serverBackup.key_iv,
-                password
-            );
-            const publicKey = await importPublicKey(serverBackup.public_key);
-
-            // Verify the restored pair matches before storing
-            const pairMatches = await verifyAccountKeyIdentity(publicKey, privateKey, serverBackup.public_key);
-            if (!pairMatches) {
-                return {
-                    status: 'failure',
-                    message: 'Restored keypair does not match server public key',
-                    localStored: false,
-                    partial: false
-                };
-            }
-
-            // Store the restored keys (replace any local key)
-            try {
-                await storeInIndexedDB({ publicKey, privateKey });
-                return {
-                    status: 'restored',
-                    message: 'Server backup restored to local',
-                    localStored: true,
-                    partial: false
-                };
-            } catch (storageErr) {
-                return {
-                    status: 'restored',
-                    message: 'Server backup decrypted but local storage failed. Server backup is authoritative.',
-                    localStored: false,
-                    partial: true
-                };
-            }
-        } catch (restoreErr) {
-            // Check if error is transient (auth/network)
-            if (restoreErr instanceof MockApiError && (restoreErr.status === 401 || restoreErr.status === 403)) {
-                return {
-                    status: 'failure',
-                    message: 'Authentication failed; local keys unchanged',
-                    localStored: false,
-                    partial: false
-                };
-            }
-            if (restoreErr instanceof MockApiError && restoreErr.status === 0) {
-                return {
-                    status: 'failure',
-                    message: 'Network error; local keys unchanged',
-                    localStored: false,
-                    partial: false
-                };
-            }
-
-            // Server backup restoration failed with supplied password.
-            // Fall back to local key preservation if one exists and matches.
-            if (!localKeypair) {
-                // No local key to fall back on; server key is unrecoverable
-                return {
-                    status: 'regeneration-required',
-                    message: 'Server backup cannot be decrypted with supplied password. Explicit regeneration required.',
-                    localStored: false,
-                    partial: false
-                };
-            }
-
-            // Verify local key matches server public key (cryptographically)
-            const identityMatches = await verifyAccountKeyIdentity(
-                localKeypair.publicKey,
-                localKeypair.privateKey,
-                serverBackup.public_key
-            );
-
-            if (!identityMatches) {
-                // Local key doesn't match server public key; can't use it
-                return {
-                    status: 'regeneration-required',
-                    message: 'Local key does not match server backup. Explicit regeneration required.',
-                    localStored: false,
-                    partial: false
-                };
-            }
-
-            // Identity matches, check if local private key is extractable
-            const localKeyIsExtractable = await isKeyExtractable(localKeypair.privateKey);
-
-            if (!localKeyIsExtractable) {
-                // Non-extractable local key cannot be rewrapped
-                return {
-                    status: 'regeneration-required',
-                    message: 'Local key is non-extractable and cannot be rewrapped. Explicit regeneration required.',
-                    localStored: false,
-                    partial: false
-                };
-            }
-
-            // Local key is extractable and matches server identity, preserve it
-            try {
-                const backup = await backupPrivateKey(localKeypair.privateKey, password);
-
-                // Update server backup with locally-stored keypair
-                await updateKeys({
-                    wrapped_private_key: backup.wrappedKey,
-                    key_salt: backup.salt,
-                    key_iv: backup.iv,
-                });
-
-                // Local storage update is not needed; key already exists
-                return {
-                    status: 'preserved',
-                    message: 'Local extractable key matches server identity and has been rewrapped.',
-                    localStored: true,
-                    partial: false
-                };
-            } catch (rewrapErr) {
-                // Check if error is transient (auth/network)
-                if (rewrapErr instanceof MockApiError && (rewrapErr.status === 401 || rewrapErr.status === 403)) {
-                    return {
-                        status: 'failure',
-                        message: 'Authentication failed; local keys unchanged',
-                        localStored: true,
-                        partial: false
-                    };
-                }
-                if (rewrapErr instanceof MockApiError && rewrapErr.status === 0) {
-                    return {
-                        status: 'failure',
-                        message: 'Network error; local keys unchanged',
-                        localStored: true,
-                        partial: false
-                    };
-                }
-
-                return {
-                    status: 'failure',
-                    message: 'Failed to update server backup; local keys unchanged',
-                    localStored: true,
-                    partial: false
-                };
-            }
-        }
-    } catch (err) {
-        return {
-            status: 'failure',
-            message: 'Recovery failed; local keys unchanged',
-            localStored: false,
-            partial: false
-        };
-    }
-}
-
-async function regenerateEncryptionKeysAfterReset(newPassword, deps = {}) {
-    const rotateKeys = deps.rotateKeys || mockRotateKeys;
-    const generateBackupableKeypairFunc = deps.generateBackupableKeypair || generateBackupableKeypair;
-    const exportPublicKeyFunc = deps.exportPublicKey || exportPublicKey;
-    const backupPrivateKeyFunc = deps.backupPrivateKey || backupPrivateKey;
-    const loadFromIndexedDB = deps.loadFromIndexedDB || mockLoadFromIndexedDB;
-    const storeInIndexedDB = deps.storeInIndexedDB || mockStoreInIndexedDB;
-
-    let oldKeypair = null;
-
-    try {
-        // Save the old keypair in case we need to recover
-        oldKeypair = await loadFromIndexedDB();
-
-        const keypair = await generateBackupableKeypairFunc();
-        const publicKeyBase64 = await exportPublicKeyFunc(keypair.publicKey);
-        const backup = await backupPrivateKeyFunc(keypair.privateKey, newPassword);
-
-        // Upload new keypair to server first
-        try {
-            await rotateKeys({
-                public_key: publicKeyBase64,
-                wrapped_private_key: backup.wrappedKey,
-                key_salt: backup.salt,
-                key_iv: backup.iv,
-            });
-        } catch (err) {
-            // Check if error is transient
-            if (err instanceof MockApiError && (err.status === 401 || err.status === 403)) {
-                return {
-                    status: 'failure',
-                    message: 'Authentication failed; local keys unchanged',
-                    localStored: !!oldKeypair,
-                    partial: false
-                };
-            }
-            if (err instanceof MockApiError && err.status === 0) {
-                return {
-                    status: 'failure',
-                    message: 'Network error; local keys unchanged',
-                    localStored: !!oldKeypair,
-                    partial: false
-                };
-            }
-
-            return {
-                status: 'failure',
-                message: 'Failed to rotate keys on server; local keys unchanged',
-                localStored: !!oldKeypair,
-                partial: false
-            };
-        }
-
-        // Server accepted rotation; store new keys locally (overwrites old keys in single slot)
-        try {
-            await storeInIndexedDB(keypair);
-            return {
-                status: 'rekey-pending',
-                message: 'New keypair generated, stored locally, and uploaded to server. Re-keying of shared secrets pending.',
-                localStored: true,
-                partial: false
-            };
-        } catch (storageErr) {
-            return {
-                status: 'rekey-pending',
-                message: 'New keypair uploaded to server but local update failed. Server will be authoritative until local recovery.',
-                localStored: false,
-                partial: true
-            };
-        }
-    } catch (err) {
-        return {
-            status: 'failure',
-            message: 'Key generation failed',
-            localStored: !!oldKeypair,
-            partial: false
-        };
-    }
-}
-
 // Test helper to verify RSA-OAEP keypair identity
 async function verifyKeypairIdentity(publicKey, privateKey) {
     try {
@@ -329,36 +71,6 @@ async function verifyKeypairIdentity(publicKey, privateKey) {
         const decrypted = await crypto.subtle.decrypt('RSA-OAEP', privateKey, encrypted);
         const decryptedText = new TextDecoder().decode(decrypted);
         return decryptedText === 'identity-verification-test';
-    } catch {
-        return false;
-    }
-}
-
-// Verify account key identity - same as in index.js
-async function verifyAccountKeyIdentity(localPublicKey, localPrivateKey, serverPublicKeyBase64) {
-    try {
-        // First verify the public keys match
-        const localPublicKeyBase64 = await exportPublicKey(localPublicKey);
-        if (localPublicKeyBase64 !== serverPublicKeyBase64) {
-            return false;
-        }
-
-        // Cryptographically verify that the private key is the matching half
-        const testMessage = new TextEncoder().encode('identity-verification-test');
-        const encrypted = await crypto.subtle.encrypt('RSA-OAEP', localPublicKey, testMessage);
-        const decrypted = await crypto.subtle.decrypt('RSA-OAEP', localPrivateKey, encrypted);
-        const decryptedText = new TextDecoder().decode(decrypted);
-        return decryptedText === 'identity-verification-test';
-    } catch {
-        return false;
-    }
-}
-
-// Check if a CryptoKey is extractable
-async function isKeyExtractable(key) {
-    try {
-        await crypto.subtle.exportKey('jwk', key);
-        return true;
     } catch {
         return false;
     }
@@ -845,4 +557,53 @@ test('recovery: distinguish other-account local key from matching key', async (t
     });
 
     assert.strictEqual(result.status, 'regeneration-required', 'should require regeneration for other-account key');
+});
+
+test('recovery: other-account local key is replaced when server backup decrypts', async (t) => {
+    const password = 'testpass123';
+    const otherLocal = await generateBackupableKeypair();
+    mockIndexedDBStore = otherLocal;
+
+    const serverKeypair = await generateBackupableKeypair();
+    const serverBackup = await backupPrivateKey(serverKeypair.privateKey, password);
+    const serverPub = await exportPublicKey(serverKeypair.publicKey);
+
+    const result = await recoverEncryptionAfterPasswordReset(password, {
+        getKeys: async () => ({
+            public_key: serverPub,
+            wrapped_private_key: serverBackup.wrappedKey,
+            key_salt: serverBackup.salt,
+            key_iv: serverBackup.iv,
+        }),
+        loadFromIndexedDB: mockLoadFromIndexedDB,
+        storeInIndexedDB: mockStoreInIndexedDB,
+    });
+
+    assert.strictEqual(result.status, 'restored');
+    assert.notStrictEqual(mockIndexedDBStore, otherLocal);
+    assert.strictEqual(await exportPublicKey(mockIndexedDBStore.publicKey), serverPub);
+});
+
+test('recovery: preserved rewrap sends a backup that decrypts with the new password', async (t) => {
+    const newPassword = 'newpass456';
+    const local = await generateBackupableKeypair();
+    mockIndexedDBStore = local;
+    const oldBackup = await backupPrivateKey(local.privateKey, 'oldpass123');
+    let sent = null;
+
+    const result = await recoverEncryptionAfterPasswordReset(newPassword, {
+        getKeys: async () => ({
+            public_key: await exportPublicKey(local.publicKey),
+            wrapped_private_key: oldBackup.wrappedKey,
+            key_salt: oldBackup.salt,
+            key_iv: oldBackup.iv,
+        }),
+        updateKeys: async (d) => { sent = d; },
+        loadFromIndexedDB: mockLoadFromIndexedDB,
+        storeInIndexedDB: mockStoreInIndexedDB,
+    });
+
+    assert.strictEqual(result.status, 'preserved');
+    assert.strictEqual(mockIndexedDBStore, local);
+    await restorePrivateKey(sent.wrapped_private_key, sent.key_salt, sent.key_iv, newPassword);
 });

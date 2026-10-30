@@ -202,12 +202,16 @@ async function verifyAccountKeyIdentity(localPublicKey, localPrivateKey, serverP
  * @param {string} password - current password (after reset)
  * @returns {Promise<{status: string, message: string, localStored: boolean, partial: boolean}>}
  */
-export async function recoverEncryptionAfterPasswordReset(password) {
+export async function recoverEncryptionAfterPasswordReset(password, deps = {}) {
+    const getKeys = deps.getKeys || encryptionAPI.getKeys;
+    const updateKeys = deps.updateKeys || encryptionAPI.updateKeys;
+    const loadLocal = deps.loadFromIndexedDB || loadFromIndexedDB;
+    const storeLocal = deps.storeInIndexedDB || storeInIndexedDB;
     let localKeypair = null;
 
     try {
         // Fetch server backup
-        const serverBackup = await encryptionAPI.getKeys();
+        const serverBackup = await getKeys();
         if (!serverBackup || !serverBackup.wrapped_private_key) {
             return {
                 status: 'failure',
@@ -218,7 +222,7 @@ export async function recoverEncryptionAfterPasswordReset(password) {
         }
 
         // Load any existing local key (non-destructively)
-        localKeypair = await loadFromIndexedDB();
+        localKeypair = await loadLocal();
 
         // Attempt to restore server backup first (primary path)
         try {
@@ -243,7 +247,7 @@ export async function recoverEncryptionAfterPasswordReset(password) {
 
             // Store the restored keys (replace any local key)
             try {
-                await storeInIndexedDB({ publicKey, privateKey });
+                await storeLocal({ publicKey, privateKey });
                 return {
                     status: 'restored',
                     message: 'Server backup restored to local',
@@ -327,7 +331,7 @@ export async function recoverEncryptionAfterPasswordReset(password) {
                 const backup = await backupPrivateKey(localKeypair.privateKey, password);
 
                 // Update server backup with locally-stored keypair
-                await encryptionAPI.updateKeys({
+                await updateKeys({
                     wrapped_private_key: backup.wrappedKey,
                     key_salt: backup.salt,
                     key_iv: backup.iv,
@@ -387,14 +391,18 @@ export async function recoverEncryptionAfterPasswordReset(password) {
  * server accepts the rotation. Stores new keys first to avoid losing access if storage fails.
  *
  * @param {string} newPassword
+ * @param {object} [deps] - optional injected rotateKeys/loadFromIndexedDB/storeInIndexedDB (for tests)
  * @returns {Promise<{status: string, message: string, localStored: boolean, partial: boolean}>}
  */
-export async function regenerateEncryptionKeysAfterReset(newPassword) {
+export async function regenerateEncryptionKeysAfterReset(newPassword, deps = {}) {
+    const rotateKeys = deps.rotateKeys || encryptionAPI.rotateKeys;
+    const loadLocal = deps.loadFromIndexedDB || loadFromIndexedDB;
+    const storeLocal = deps.storeInIndexedDB || storeInIndexedDB;
     let oldKeypair = null;
 
     try {
         // Save the old keypair in case we need to recover
-        oldKeypair = await loadFromIndexedDB();
+        oldKeypair = await loadLocal();
 
         const keypair = await generateBackupableKeypair();
         const publicKeyBase64 = await exportPublicKey(keypair.publicKey);
@@ -402,7 +410,7 @@ export async function regenerateEncryptionKeysAfterReset(newPassword) {
 
         // Upload new keypair to server first
         try {
-            await encryptionAPI.rotateKeys({
+            await rotateKeys({
                 public_key: publicKeyBase64,
                 wrapped_private_key: backup.wrappedKey,
                 key_salt: backup.salt,
@@ -439,7 +447,7 @@ export async function regenerateEncryptionKeysAfterReset(newPassword) {
 
         // Server accepted rotation; store new keys locally (overwrites old keys in single slot)
         try {
-            await storeInIndexedDB(keypair);
+            await storeLocal(keypair);
             return {
                 status: 'rekey-pending',
                 message: 'New keypair generated, stored locally, and uploaded to server. Re-keying of shared secrets pending.',
