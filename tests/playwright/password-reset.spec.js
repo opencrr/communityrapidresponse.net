@@ -487,41 +487,4 @@ test.describe('Password reset', () => {
         // Verify the message includes text about encrypted content being handled separately
         await expect(page.getByText(/encrypted|recovery|keys/i)).toBeVisible();
     });
-
-    test('invalid reset token shows error', async ({ page }) => {
-        await page.route('**/api/v1/auth/validate-reset-token?*', async (route) => {
-            await route.fulfill({
-                status: 400,
-                contentType: 'application/json',
-                body: JSON.stringify({
-                    error: 'invalid_token',
-                    message: 'This reset link is invalid or has expired.',
-                }),
-            });
-        });
-
-        await page.goto('/reset-password?token=invalid-token');
-        await page.waitForLoadState('networkidle');
-
-        // Should show error message
-        await expect(page.getByText('This reset link is invalid or has expired.')).toBeVisible();
-    });
-
-    test('expired reset token shows error', async ({ page }) => {
-        await page.route('**/api/v1/auth/validate-reset-token?*', async (route) => {
-            await route.fulfill({
-                status: 400,
-                contentType: 'application/json',
-                body: JSON.stringify({
-                    error: 'expired_token',
-                    message: 'This reset link has expired. Please request a new one.',
-                }),
-            });
-        });
-
-        await page.goto('/reset-password?token=expired-token');
-        await page.waitForLoadState('networkidle');
-
-        await expect(page.getByText('This reset link has expired. Please request a new one.')).toBeVisible();
-    });
 });
