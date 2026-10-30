@@ -259,6 +259,7 @@ func (r *EncryptedSecretRepository) FlagRekeyForCaller(ctx context.Context, secr
 // GetPendingRekeys returns secrets where another user needs re-keying and the calling user has a valid key.
 // Also returns the calling user's wrapped DEK so they can unwrap and re-wrap for the target.
 // Covers both signal-group and meshtastic-channel scoped secrets.
+// Excludes superusers from the target set.
 func (r *EncryptedSecretRepository) GetPendingRekeys(ctx context.Context, memberUserID string) ([]PendingRekey, error) {
 	query := `
 		SELECT DISTINCT esk_need.secret_id, esk_need.user_id AS target_user_id,
@@ -270,11 +271,13 @@ func (r *EncryptedSecretRepository) GetPendingRekeys(ctx context.Context, member
 		FROM encrypted_secret_keys esk_need
 		INNER JOIN encrypted_secret_keys esk_have ON esk_need.secret_id = esk_have.secret_id
 		INNER JOIN user_encryption_keys uek ON esk_need.user_id = uek.user_id
+		INNER JOIN users u ON esk_need.user_id = u.id
 		INNER JOIN encrypted_secrets es ON esk_need.secret_id = es.id
 		LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
 		WHERE esk_need.rekey_needed = TRUE
 		AND esk_have.user_id = ?
 		AND esk_have.rekey_needed = FALSE
+		AND u.is_superuser = FALSE
 	`
 
 	rows, err := r.db.QueryContext(ctx, query, memberUserID)
@@ -297,13 +300,15 @@ func (r *EncryptedSecretRepository) GetPendingRekeys(ctx context.Context, member
 
 // SubmitRekey updates a single wrapped key for a target user.
 // Only updates rows where rekey_needed is TRUE to prevent replay/overwrite attacks.
+// Excludes superusers to prevent wrapped secrets delivery to superusers.
 func (r *EncryptedSecretRepository) SubmitRekey(ctx context.Context, secretID, targetUserID, wrappedDEK string) error {
 	query := `
 		UPDATE encrypted_secret_keys
 		SET wrapped_dek = ?, rekey_needed = FALSE, created_at = ?
 		WHERE secret_id = ? AND user_id = ? AND rekey_needed = TRUE
+		AND NOT EXISTS (SELECT 1 FROM users WHERE id = ? AND is_superuser = TRUE)
 	`
-	result, err := r.db.ExecContext(ctx, query, wrappedDEK, time.Now().UTC(), secretID, targetUserID)
+	result, err := r.db.ExecContext(ctx, query, wrappedDEK, time.Now().UTC(), secretID, targetUserID, targetUserID)
 	if err != nil {
 		return err
 	}
@@ -321,6 +326,7 @@ func (r *EncryptedSecretRepository) SubmitRekey(ctx context.Context, secretID, t
 // granted access to a membership tier in a group. It covers all encrypted secrets of
 // signal groups owned by the group that have the specified access_tier.
 // Only inserts if the user has a user_encryption_keys row; otherwise rotation would wedge.
+// Skips superusers to prevent membership placeholders creation for them.
 // Uses INSERT IGNORE semantics to handle duplicates idempotently.
 func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Context, tx *sql.Tx, userID, groupID string) error {
 	// Check if user has encryption keys
@@ -355,6 +361,9 @@ func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Con
 	whereClause := strings.Join(conditions, " OR ")
 
 	// Predicates are constant SQL fragments; tier values are bound as arguments.
+	// The is_superuser check is placed in the SELECT to prevent race conditions:
+	// a user promoted to superuser between discovery and the INSERT SELECT
+	// will be excluded by the check within the same statement.
 	// #nosec G202 -- predicates are constant SQL fragments from GroupTierMembershipPredicate; all values are bound with ?
 	query := `
 		INSERT IGNORE INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at)
@@ -362,6 +371,7 @@ func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Con
 		FROM encrypted_secrets es
 		INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
 		INNER JOIN group_members gm ON gm.group_id = sg.owner_group_id AND gm.user_id = ?
+		INNER JOIN users u ON u.id = gm.user_id AND u.is_superuser = FALSE
 		WHERE sg.owner_group_id = ? AND (` + whereClause + `)
 	`
 

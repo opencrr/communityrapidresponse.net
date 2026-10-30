@@ -225,6 +225,64 @@ func parseResponseBody(t *testing.T, recorder *httptest.ResponseRecorder) map[st
 	return result
 }
 
+// strPtr returns a pointer to a string
+func strPtr(s string) *string {
+	return &s
+}
+
+// encCreateUser creates a test user and returns it
+func encCreateUser(t *testing.T, db *database.DB, suffix string) *models.User {
+	t.Helper()
+	repo := database.NewUserRepository(db)
+	ctx := context.Background()
+
+	user := &models.User{
+		Username:         "enctest_" + suffix,
+		Email:            "enctest_" + suffix + "@example.com",
+		PasswordHash:     "hash",
+		VerificationTier: models.TierPostcard,
+	}
+	if err := repo.Create(ctx, user); err != nil {
+		t.Fatalf("Failed to create test user: %v", err)
+	}
+	return user
+}
+
+// encCreateRegion creates a test region and returns it
+func encCreateRegion(t *testing.T, db *database.DB, createdBy string, name string) *models.GeographicRegion {
+	t.Helper()
+	repo := database.NewRegionRepository(db)
+	ctx := context.Background()
+
+	region := &models.GeographicRegion{
+		Name:       name,
+		RegionType: models.RegionTypeCity,
+		CreatedBy:  strPtr(createdBy),
+	}
+	geoJSON := `{"type":"Polygon","coordinates":[[[-122.5,37.7],[-122.4,37.7],[-122.4,37.8],[-122.5,37.8],[-122.5,37.7]]]}`
+	if err := repo.Create(ctx, region, geoJSON); err != nil {
+		t.Fatalf("Failed to create test region: %v", err)
+	}
+	return region
+}
+
+// encCreateSignalGroup creates a signal group scoped to a region
+func encCreateSignalGroup(t *testing.T, db *database.DB, regionID, createdBy string) *models.SignalGroup {
+	t.Helper()
+	repo := database.NewSignalGroupRepository(db)
+	ctx := context.Background()
+
+	group := &models.SignalGroup{
+		RegionID:  strPtr(regionID),
+		GroupName: "Test Signal Group",
+		CreatedBy: strPtr(createdBy),
+	}
+	if err := repo.Create(ctx, group); err != nil {
+		t.Fatalf("Failed to create test signal group: %v", err)
+	}
+	return group
+}
+
 // =============================================================================
 // UploadKeys Tests
 // =============================================================================
@@ -1189,11 +1247,11 @@ func TestEncryptionHandler_SubmitRekeys_Success(t *testing.T) {
 			AddRow("secret-2", "target-user-2", "pub-2", "caller-dek-2", "group-2", "Group 2", nil))
 
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-user-1").
+		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-user-1", "target-user-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek2, sqlmock.AnyArg(), "secret-2", "target-user-2").
+		WithArgs(dek2, sqlmock.AnyArg(), "secret-2", "target-user-2", "target-user-2").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Audit log expectations for the two rekey submissions
@@ -1318,14 +1376,14 @@ func TestEncryptionHandler_SubmitRekeys_PartialFailures(t *testing.T) {
 
 	// First entry: in pending set, succeeds
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-1").
+		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-1", "target-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Second entry: skipped (empty SecretID) — no UPDATE
 
 	// Third entry: in pending set, but DB returns error on update
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek3, sqlmock.AnyArg(), "secret-3", "target-3").
+		WithArgs(dek3, sqlmock.AnyArg(), "secret-3", "target-3", "target-3").
 		WillReturnError(context.DeadlineExceeded)
 
 	// Audit log expectation only for the first (successful) entry
@@ -3126,6 +3184,252 @@ func TestEncryptionHandler_SubmitRekeys_WrongLengthWrappedKey(t *testing.T) {
 	body := parseResponseBody(t, recorder)
 	if body["error"] != "invalid_wrapped_key" {
 		t.Errorf("expected invalid_wrapped_key error, got %v", body["error"])
+	}
+}
+
+func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	ordinaryDEK := generateTestWrappedDEK()
+	superuserDEK := generateTestWrappedDEK()
+
+	// Pending set: (secret-1, ordinary) and (secret-2, superuser)
+	// The mock returns both pairs; the superuser's UPDATE affects 0 rows and must not be counted
+	suite.secretMock.ExpectQuery("SELECT DISTINCT esk_need.secret_id").
+		WithArgs("user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"secret_id", "target_user_id", "target_public_key", "caller_wrapped_dek", "group_id", "group_name", "connection_id"}).
+			AddRow("secret-1", "ordinary-user", "pub-ord", "caller-dek-1", "group-1", "Group 1", nil).
+			AddRow("secret-2", "superuser-user", "pub-su", "caller-dek-2", "group-2", "Group 2", nil))
+
+	// Ordinary member rekey succeeds
+	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
+		WithArgs(ordinaryDEK, sqlmock.AnyArg(), "secret-1", "ordinary-user", "ordinary-user").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	// Mocked 0-row UPDATE for the superuser pair
+	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
+		WithArgs(superuserDEK, sqlmock.AnyArg(), "secret-2", "superuser-user", "superuser-user").
+		WillReturnResult(sqlmock.NewResult(0, 0)) // 0 rows affected = rejection
+
+	// Audit log only for ordinary member (0-row update is not audited)
+	suite.keyMock.ExpectExec("INSERT INTO audit_log").
+		WithArgs(sqlmock.AnyArg(), "user-123", models.AuditActionRekeySubmit, nil, "secret-1", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
+		Rekeys: []models.RekeyEntry{
+			{SecretID: "secret-1", TargetUserID: "ordinary-user", WrappedDEK: ordinaryDEK},
+			{SecretID: "secret-2", TargetUserID: "superuser-user", WrappedDEK: superuserDEK},
+		},
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/rekey", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.SubmitRekeys(recorder, req)
+
+	if recorder.Code != http.StatusOK {
+		t.Errorf("expected status %d, got %d", http.StatusOK, recorder.Code)
+	}
+
+	body := parseResponseBody(t, recorder)
+	rekeyedCount, ok := body["rekeyed"].(float64)
+	if !ok {
+		t.Fatalf("expected rekeyed to be a number, got %T", body["rekeyed"])
+	}
+	// Only ordinary member succeeds; a 0-row UPDATE is not counted
+	if int(rekeyedCount) != 1 {
+		t.Errorf("expected rekeyed=1 (0-row update not counted), got %v", rekeyedCount)
+	}
+
+	if err := suite.secretMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet secret mock expectations: %v", err)
+	}
+	if err := suite.keyMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet key mock expectations: %v", err)
+	}
+}
+
+// TestEncryptionHandler_SubmitRekeys_SuperuserExclusion_IntegrationDB tests the handler with real DB predicates
+// It verifies that a target promoted to superuser after the caller fetched its pending list is skipped:
+// the handler's fresh pending-set check drops the pair before SubmitRekey runs (the SQL write-boundary
+// guard itself is covered by TestSubmitRekey_PromotionRace).
+func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion_IntegrationDB(t *testing.T) {
+	db := testDB(t)
+	if db == nil {
+		return // testDB skipped due to missing TEST_DB_HOST
+	}
+
+	ctx := context.Background()
+	caller := encCreateUser(t, db, "handler_caller")
+	ordinary := encCreateUser(t, db, "handler_ordinary")
+	superuser := encCreateUser(t, db, "handler_superuser")
+
+	// Initially all ordinary
+	region := encCreateRegion(t, db, caller.ID, "Handler Test Region")
+	group := encCreateSignalGroup(t, db, region.ID, caller.ID)
+
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?, ?)", caller.ID, ordinary.ID, superuser.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM audit_log WHERE user_id IN (?, ?, ?)", caller.ID, ordinary.ID, superuser.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id IN (SELECT id FROM encrypted_secrets WHERE signal_group_id = ?)", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE signal_group_id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?, ?)", caller.ID, ordinary.ID, superuser.ID)
+	}()
+
+	// Create encryption keys for all users
+	ekRepo := database.NewEncryptionKeyRepository(db)
+	for _, user := range []*models.User{caller, ordinary, superuser} {
+		if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
+			UserID: user.ID, PublicKey: generateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv",
+			KeySalt: "salt_handler_" + user.ID[:6], KeyIV: "iv_h_" + user.ID[:6],
+		}); err != nil {
+			t.Fatalf("Failed to create encryption key: %v", err)
+		}
+	}
+
+	// Create secret with wrapped keys for all users
+	secretRepo := database.NewEncryptedSecretRepository(db)
+	secret := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(group.ID),
+		EncryptedPayload: "payload",
+		EncryptionIV:     "iv_test",
+		UpdatedBy:        caller.ID,
+	}
+	if err := secretRepo.Create(ctx, secret, []models.WrappedKeyEntry{
+		{UserID: caller.ID, WrappedDEK: "dek_caller"},
+		{UserID: ordinary.ID, WrappedDEK: "dek_ordinary_old"},
+		{UserID: superuser.ID, WrappedDEK: "dek_superuser_old"},
+	}); err != nil {
+		t.Fatalf("Failed to create secret: %v", err)
+	}
+
+	// Flag all for rekey while all are still ordinary
+	for _, user := range []*models.User{ordinary, superuser} {
+		if err := secretRepo.FlagRekeyForUser(ctx, user.ID); err != nil {
+			t.Fatalf("Failed to flag rekey: %v", err)
+		}
+	}
+
+	// Caller (ordinary member) discovers pending rekeys
+	rekeys, err := secretRepo.GetPendingRekeys(ctx, caller.ID)
+	if err != nil {
+		t.Fatalf("Failed to get pending rekeys: %v", err)
+	}
+	if len(rekeys) != 2 {
+		t.Errorf("expected 2 pending rekeys at discovery time, got %d", len(rekeys))
+	}
+
+	// Promote superuser to superuser status AFTER discovery, simulating race
+	if _, err := db.ExecContext(ctx, "UPDATE users SET is_superuser = TRUE WHERE id = ?", superuser.ID); err != nil {
+		t.Fatalf("Failed to mark superuser: %v", err)
+	}
+
+	// Handler submits rekeys for both targets
+	regionRepo := database.NewRegionRepository(db)
+	userRepo := database.NewUserRepository(db)
+	groupRepo := database.NewGroupRepository(db)
+	signalGroupRepo := database.NewSignalGroupRepository(db)
+	connectionRepo := database.NewConnectionRepository(db)
+	auditRepo := database.NewAuditRepository(db)
+	schoolRepo := database.NewSchoolRepository(db)
+
+	handler := NewEncryptionHandler(
+		db, ekRepo, secretRepo, regionRepo, schoolRepo, userRepo, groupRepo,
+		signalGroupRepo, connectionRepo, auditRepo,
+	)
+
+	ordinaryNewDEK := generateTestWrappedDEK()
+	superuserForgedDEK := generateTestWrappedDEK()
+
+	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
+		Rekeys: []models.RekeyEntry{
+			{SecretID: secret.ID, TargetUserID: ordinary.ID, WrappedDEK: ordinaryNewDEK},
+			{SecretID: secret.ID, TargetUserID: superuser.ID, WrappedDEK: superuserForgedDEK},
+		},
+	})
+
+	claims := &middleware.Claims{
+		UserID:           caller.ID,
+		Username:         "caller",
+		Email:            "caller@test.com",
+		VerificationTier: models.TierPostcard,
+		IsSuperuser:      false,
+		TokenType:        middleware.TokenTypeFull,
+	}
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/rekey", requestBody, claims)
+	recorder := httptest.NewRecorder()
+
+	handler.SubmitRekeys(recorder, req)
+
+	if recorder.Code != http.StatusOK {
+		t.Errorf("expected status %d, got %d", http.StatusOK, recorder.Code)
+	}
+
+	body := parseResponseBody(t, recorder)
+	rekeyedCount, ok := body["rekeyed"].(float64)
+	if !ok {
+		t.Fatalf("expected rekeyed to be a number, got %T", body["rekeyed"])
+	}
+	// Only ordinary member succeeds; superuser is skipped during discovery
+	if int(rekeyedCount) != 1 {
+		t.Errorf("expected rekeyed=1 (superuser skipped during discovery), got %v", rekeyedCount)
+	}
+
+	// Verify ordinary member's key was updated
+	ordinaryDEK, err := secretRepo.GetWrappedDEK(ctx, secret.ID, ordinary.ID)
+	if err != nil {
+		t.Fatalf("Failed to get ordinary user's DEK: %v", err)
+	}
+	if ordinaryDEK != ordinaryNewDEK {
+		t.Errorf("expected ordinary user's DEK to be updated to '%s', got '%s'", ordinaryNewDEK, ordinaryDEK)
+	}
+
+	// Verify superuser's key was NOT updated
+	superuserDEK, err := secretRepo.GetWrappedDEK(ctx, secret.ID, superuser.ID)
+	if err != nil {
+		t.Fatalf("Failed to get superuser's DEK: %v", err)
+	}
+	if superuserDEK != "dek_superuser_old" {
+		t.Errorf("expected superuser's DEK to remain 'dek_superuser_old', got '%s'", superuserDEK)
+	}
+
+	// Verify superuser's rekey_needed flag is still TRUE via direct DB query
+	var superuserStillNeeded bool
+	if err := db.QueryRowContext(ctx,
+		"SELECT rekey_needed FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+		secret.ID, superuser.ID).Scan(&superuserStillNeeded); err != nil {
+		t.Fatalf("Failed to check superuser's rekey_needed: %v", err)
+	}
+	if !superuserStillNeeded {
+		t.Errorf("expected superuser's rekey_needed to remain TRUE after submission")
+	}
+
+	// Verify audit logs: ordinary member should have a rekey_submit entry
+	var ordinaryAuditCount int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM audit_log WHERE user_id = ? AND action = ? AND resource_id = ? "+
+			"AND JSON_UNQUOTE(JSON_EXTRACT(details, '$.target_user_id')) = ?",
+		caller.ID, models.AuditActionRekeySubmit, secret.ID, ordinary.ID).Scan(&ordinaryAuditCount); err != nil {
+		t.Fatalf("Failed to count audit logs: %v", err)
+	}
+	if ordinaryAuditCount != 1 {
+		t.Errorf("expected 1 rekey_submit audit log for ordinary target, got %d", ordinaryAuditCount)
+	}
+
+	// Verify no audit log for superuser target
+	var superuserAuditCount int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM audit_log WHERE action = ? AND resource_id = ? "+
+			"AND JSON_UNQUOTE(JSON_EXTRACT(details, '$.target_user_id')) = ?",
+		models.AuditActionRekeySubmit, secret.ID, superuser.ID).Scan(&superuserAuditCount); err != nil {
+		t.Fatalf("Failed to count superuser audit logs: %v", err)
+	}
+	if superuserAuditCount != 0 {
+		t.Errorf("expected 0 rekey_submit audit logs for superuser target, got %d", superuserAuditCount)
 	}
 }
 
