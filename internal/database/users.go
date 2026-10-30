@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
+	appSentry "github.com/opencrr/communityrapidresponse.net/internal/sentry"
 )
 
 var (
@@ -32,6 +34,80 @@ func NewUserRepository(db *DB) *UserRepository {
 
 // Create creates a new user
 func (r *UserRepository) Create(ctx context.Context, user *models.User) error {
+	return r.insertUser(ctx, r.db, user)
+}
+
+// CreateWithGroupBanReattach creates the user and, in the same transaction,
+// re-attaches group bans orphaned by a deleted account with the same email
+// fingerprint. If re-attachment fails the user is not created.
+func (r *UserRepository) CreateWithGroupBanReattach(ctx context.Context, user *models.User, emailFingerprint string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := r.insertUser(ctx, tx, user); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE group_blocked_users SET user_id = ?, email_fingerprint = NULL, orphaned_at = NULL
+		 WHERE user_id IS NULL AND email_fingerprint = ?`,
+		user.ID, emailFingerprint); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DeleteOrphanedGroupBansOlderThan removes orphaned group bans whose account was
+// deleted more than retention ago.
+func (r *UserRepository) DeleteOrphanedGroupBansOlderThan(ctx context.Context, retention time.Duration) (int64, error) {
+	cutoff := time.Now().UTC().Add(-retention)
+	result, err := r.db.ExecContext(ctx,
+		`DELETE FROM group_blocked_users WHERE user_id IS NULL AND orphaned_at IS NOT NULL AND orphaned_at < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+// StartOrphanedGroupBanCleanupWorker periodically deletes expired orphaned group bans.
+func (r *UserRepository) StartOrphanedGroupBanCleanupWorker(ctx context.Context, interval, retention time.Duration) {
+	runCleanup := func() {
+		deleted, err := r.DeleteOrphanedGroupBansOlderThan(ctx, retention)
+		if err != nil {
+			slog.Error("orphaned group ban cleanup failed", "error", err)
+			_ = appSentry.CaptureError(err, "component", "group_ban_worker", "operation", "cleanup")
+			return
+		}
+		if deleted > 0 {
+			slog.Info("orphaned group ban cleanup deleted expired bans", "count", deleted)
+		}
+	}
+
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		runCleanup()
+		for {
+			select {
+			case <-ctx.Done():
+				slog.Info("orphaned group ban cleanup worker stopped")
+				return
+			case <-ticker.C:
+				runCleanup()
+			}
+		}
+	}()
+
+	slog.Info("orphaned group ban cleanup worker started", "interval", interval, "retention", retention)
+}
+
+type execContexter interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func (r *UserRepository) insertUser(ctx context.Context, db execContexter, user *models.User) error {
 	user.ID = uuid.New().String()
 	user.CreatedAt = time.Now().UTC()
 	user.MFASetupRequired = true // All new users must set up MFA
@@ -45,7 +121,7 @@ func (r *UserRepository) Create(ctx context.Context, user *models.User) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
-	_, err := r.db.ExecContext(ctx, query,
+	_, err := db.ExecContext(ctx, query,
 		user.ID,
 		user.Username,
 		user.Email,
@@ -418,7 +494,7 @@ func (r *UserRepository) Unblock(ctx context.Context, userID string) error {
 }
 
 // Delete permanently deletes a user and all associated data
-func (r *UserRepository) Delete(ctx context.Context, userID string) error {
+func (r *UserRepository) Delete(ctx context.Context, userID, emailFingerprint string) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -427,6 +503,14 @@ func (r *UserRepository) Delete(ctx context.Context, userID string) error {
 
 	// Audit rows survive the delete (user_id SET NULL); remove their IP/UA/identifying details first
 	if err := scrubAuditEntriesForUser(ctx, tx, userID); err != nil {
+		return err
+	}
+
+	// Orphan the user's group bans so they survive deletion: key them by the email
+	// fingerprint and drop the admin-written reason. The FK then sets user_id to NULL.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE group_blocked_users SET email_fingerprint = ?, reason = NULL, orphaned_at = ? WHERE user_id = ?`,
+		emailFingerprint, time.Now().UTC(), userID); err != nil {
 		return err
 	}
 

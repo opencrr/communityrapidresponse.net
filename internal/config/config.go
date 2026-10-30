@@ -57,6 +57,7 @@ type Config struct {
 	Consensus    ConsensusConfig
 	Bootstrap    BootstrapConfig
 	Notification NotificationConfig
+	GroupBan     GroupBanConfig
 	Blocklist    BlocklistConfig
 	CORS         CORSConfig
 	Sentry       SentryConfig
@@ -96,6 +97,11 @@ type NotificationConfig struct {
 	RateLimitDuration time.Duration // Rate limit window for duplicate notifications (default: 24 hours)
 	RetryFailedAfter  time.Duration // Retry failed notifications after this duration (default: 1 hour)
 	RetentionDays     int           // How many days to retain terminal notifications (default: 90)
+}
+
+// GroupBanConfig holds settings for group bans orphaned by account deletion
+type GroupBanConfig struct {
+	OrphanRetentionDays int // Days to keep an orphaned group ban after its account is deleted (default: 365)
 }
 
 // ConsensusConfig holds settings for admin consensus voting
@@ -333,6 +339,9 @@ func Load() *Config {
 			RetryFailedAfter:  getEnvDuration("NOTIFICATION_RETRY_FAILED_AFTER", time.Hour),
 			RetentionDays:     getEnvInt("EMAIL_NOTIFICATION_RETENTION_DAYS", 90),
 		},
+		GroupBan: GroupBanConfig{
+			OrphanRetentionDays: getEnvInt("GROUP_BAN_ORPHAN_RETENTION_DAYS", 365),
+		},
 		Blocklist: BlocklistConfig{
 			AddressBlocklistDuration:  getEnvDuration("BLOCKLIST_ADDRESS_DURATION", 2*365*24*time.Hour), // Default: 2 years
 			ProposalRateLimitPerMonth: getEnvInt("BLOCKLIST_PROPOSAL_RATE_LIMIT", 5),                    // Default: 5 per month
@@ -444,6 +453,10 @@ func (c *Config) Validate() error {
 	// Notification retention must be at least 2 days (rate limit window uses 24 hours)
 	if c.Notification.RetentionDays < 2 {
 		errs = append(errs, fmt.Sprintf("EMAIL_NOTIFICATION_RETENTION_DAYS must be at least 2 (got %d)", c.Notification.RetentionDays))
+	}
+
+	if c.GroupBan.OrphanRetentionDays < 1 {
+		errs = append(errs, fmt.Sprintf("GROUP_BAN_ORPHAN_RETENTION_DAYS must be at least 1 (got %d)", c.GroupBan.OrphanRetentionDays))
 	}
 
 	// Production/staging-only checks

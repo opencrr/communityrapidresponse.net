@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -75,7 +74,7 @@ type AuthHandler struct {
 
 // SetBlockedEmailKeySource derives the key used to fingerprint soft-deleted users'
 // emails from the MFA encryption key (or the JWT secret when that is empty).
-// If not called, the key is derived from the handler's JWT secret.
+// If not called, a key derived from empty secrets is used (same as AdminHandler).
 func (h *AuthHandler) SetBlockedEmailKeySource(mfaEncryptionKey, jwtSecret string) {
 	h.emailFingerprintKey = services.DeriveBlockedEmailKey(mfaEncryptionKey, jwtSecret)
 }
@@ -83,7 +82,7 @@ func (h *AuthHandler) SetBlockedEmailKeySource(mfaEncryptionKey, jwtSecret strin
 func (h *AuthHandler) blockedEmailFingerprint(normalizedEmail string) string {
 	key := h.emailFingerprintKey
 	if key == nil {
-		key = services.DeriveBlockedEmailKey("", h.jwtSecret)
+		key = services.DeriveBlockedEmailKey("", "")
 	}
 	return services.BlockedEmailFingerprint(key, normalizedEmail)
 }
@@ -258,7 +257,8 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		EmailNormalized:  &normalizedEmail,
 	}
 
-	if err := h.userRepo.Create(r.Context(), user); err != nil {
+	// Re-attach group bans left by a deleted account with the same email; failure fails registration.
+	if err := h.userRepo.CreateWithGroupBanReattach(r.Context(), user, h.blockedEmailFingerprint(normalizedEmail)); err != nil {
 		if errors.Is(err, database.ErrUserAlreadyExists) ||
 			errors.Is(err, database.ErrEmailAlreadyExists) ||
 			errors.Is(err, database.ErrNormalizedEmailAlreadyExists) {
@@ -1104,23 +1104,17 @@ func (h *AuthHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 		}), "account_deleted")
 	}
 
+	normalizedEmail := services.NormalizedEmailOrFallback(user.Email, user.EmailNormalized)
+	fingerprint := h.blockedEmailFingerprint(normalizedEmail)
+
 	if isBlocked {
 		scrubUUID := uuid.New().String()
-		var normalizedEmail string
-		if user.EmailNormalized != nil && *user.EmailNormalized != "" {
-			normalizedEmail = *user.EmailNormalized
-		} else if n, nerr := services.NormalizeEmail(user.Email); nerr == nil {
-			normalizedEmail = n
-		} else {
-			normalizedEmail = strings.ToLower(strings.TrimSpace(user.Email))
-		}
-		fingerprint := h.blockedEmailFingerprint(normalizedEmail)
 		if err := h.userRepo.SoftDelete(r.Context(), user.ID, scrubUUID, fingerprint); err != nil {
 			writeServerError(w, r, err, "Failed to delete account", "auth", "delete_account")
 			return
 		}
 	} else {
-		if err := h.userRepo.Delete(r.Context(), user.ID); err != nil {
+		if err := h.userRepo.Delete(r.Context(), user.ID, fingerprint); err != nil {
 			writeServerError(w, r, err, "Failed to delete account", "auth", "delete_account")
 			return
 		}

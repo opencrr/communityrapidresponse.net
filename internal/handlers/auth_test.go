@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -1677,12 +1678,12 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		}
 		blockID := "gb-" + userID[:8]
 		if _, err := db.ExecContext(context.Background(),
-			"INSERT INTO group_blocked_users (id, group_id, user_id) VALUES (?, ?, ?)",
+			"INSERT INTO group_blocked_users (id, group_id, user_id, reason) VALUES (?, ?, ?, 'harassment')",
 			blockID, groupID, userID); err != nil {
 			t.Fatalf("Failed to create group_blocked_users entry: %v", err)
 		}
 		t.Cleanup(func() {
-			_, _ = db.ExecContext(context.Background(), "DELETE FROM group_blocked_users WHERE user_id = ?", userID)
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM group_blocked_users WHERE id = ?", blockID)
 			_, _ = db.ExecContext(context.Background(), "DELETE FROM `groups` WHERE id = ?", groupID)
 			_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 		})
@@ -1717,15 +1718,18 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 			t.Error("Expected user row to be hard-deleted")
 		}
 
-		// group_blocked_users row is removed by ON DELETE CASCADE
-		var blockCount int
+		// The ban survives as an orphan keyed by the email fingerprint, reason cleared
+		var orphanCount int
+		var fp sql.NullString
+		var reason sql.NullString
+		var orphanedAt sql.NullTime
 		err := db.QueryRowContext(context.Background(),
-			"SELECT COUNT(*) FROM group_blocked_users WHERE user_id = ?", userID).Scan(&blockCount)
+			"SELECT COUNT(*), MAX(email_fingerprint), MAX(reason), MAX(orphaned_at) FROM group_blocked_users WHERE id = ? AND user_id IS NULL", blockID).Scan(&orphanCount, &fp, &reason, &orphanedAt)
 		if err != nil {
 			t.Fatalf("Failed to check group_blocked_users row: %v", err)
 		}
-		if blockCount != 0 {
-			t.Errorf("Expected group_blocked_users row to cascade away, got %d", blockCount)
+		if orphanCount != 1 || !fp.Valid || !strings.HasPrefix(fp.String, "hmac:") || reason.Valid || !orphanedAt.Valid {
+			t.Errorf("Expected orphaned ban with fingerprint, NULL reason, orphaned_at; got count=%d fp=%v reason=%v orphaned_at=%v", orphanCount, fp, reason, orphanedAt)
 		}
 
 		// Re-registering with the same email creates a new account
@@ -1751,6 +1755,13 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		}
 		if newUserCount != 1 {
 			t.Errorf("Expected 1 user with username 'newusername', got %d", newUserCount)
+		}
+		// The orphaned ban re-attached to the new account
+		var reattached int
+		err = db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM group_blocked_users gb JOIN users u ON u.id = gb.user_id WHERE gb.id = ? AND u.username = 'newusername' AND gb.email_fingerprint IS NULL AND gb.orphaned_at IS NULL", blockID).Scan(&reattached)
+		if err != nil || reattached != 1 {
+			t.Errorf("Expected orphaned ban to re-attach to new account, got %d (err %v)", reattached, err)
 		}
 		t.Cleanup(func() {
 			_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE username = 'newusername'")
