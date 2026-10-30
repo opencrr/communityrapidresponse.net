@@ -237,12 +237,9 @@ export async function recoverEncryptionAfterPasswordReset(password, deps = {}) {
             // Verify the restored pair matches before storing
             const pairMatches = await verifyAccountKeyIdentity(publicKey, privateKey, serverBackup.public_key);
             if (!pairMatches) {
-                return {
-                    status: 'failure',
-                    message: 'Restored keypair does not match server public key',
-                    localStored: false,
-                    partial: false
-                };
+                // Decrypts but is inconsistent with the server public key: treat as an
+                // unrecoverable server restore and fall through to the local fallback.
+                throw new Error('Restored keypair does not match server public key');
             }
 
             // Store the restored keys (replace any local key)

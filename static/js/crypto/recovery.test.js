@@ -607,3 +607,61 @@ test('recovery: preserved rewrap sends a backup that decrypts with the new passw
     assert.strictEqual(mockIndexedDBStore, local);
     await restorePrivateKey(sent.wrapped_private_key, sent.key_salt, sent.key_iv, newPassword);
 });
+
+test('recovery: decryptable but identity-mismatched server backup falls back to matching local key', async (t) => {
+    const password = 'resetpass123';
+    const localKeypair = await generateBackupableKeypair();
+    const localPublicBase64 = await exportPublicKey(localKeypair.publicKey);
+    mockIndexedDBStore = localKeypair;
+
+    // Server record: public key A, but the wrapped private key is an unrelated key B
+    const otherKeypair = await generateBackupableKeypair();
+    const otherBackup = await backupPrivateKey(otherKeypair.privateKey, password);
+    mockApiClient.getKeysError = null;
+    mockApiClient.getKeysResponse = {
+        public_key: localPublicBase64,
+        wrapped_private_key: otherBackup.wrappedKey,
+        key_salt: otherBackup.salt,
+        key_iv: otherBackup.iv,
+    };
+
+    let updated = null;
+    const result = await recoverEncryptionAfterPasswordReset(password, {
+        getKeys: mockGetKeys,
+        loadFromIndexedDB: mockLoadFromIndexedDB,
+        storeInIndexedDB: mockStoreInIndexedDB,
+        updateKeys: async (data) => { updated = data; },
+    });
+
+    assert.strictEqual(result.status, 'preserved');
+    assert.strictEqual(result.localStored, true);
+    assert.ok(updated, 'updateKeys should rewrap the verified local key');
+    assert.strictEqual(mockIndexedDBStore, localKeypair, 'local pair must be untouched');
+});
+
+test('recovery: decryptable but identity-mismatched server backup with no local key requires regeneration', async (t) => {
+    const password = 'resetpass123';
+    mockIndexedDBStore = null;
+
+    const serverKeypair = await generateBackupableKeypair();
+    const otherKeypair = await generateBackupableKeypair();
+    const otherBackup = await backupPrivateKey(otherKeypair.privateKey, password);
+    mockApiClient.getKeysError = null;
+    mockApiClient.getKeysResponse = {
+        public_key: await exportPublicKey(serverKeypair.publicKey),
+        wrapped_private_key: otherBackup.wrappedKey,
+        key_salt: otherBackup.salt,
+        key_iv: otherBackup.iv,
+    };
+
+    const result = await recoverEncryptionAfterPasswordReset(password, {
+        getKeys: mockGetKeys,
+        loadFromIndexedDB: mockLoadFromIndexedDB,
+        storeInIndexedDB: mockStoreInIndexedDB,
+        updateKeys: async () => { throw new Error('must not be called'); },
+    });
+
+    assert.strictEqual(result.status, 'regeneration-required');
+    assert.strictEqual(result.localStored, false);
+    assert.strictEqual(mockIndexedDBStore, null);
+});
