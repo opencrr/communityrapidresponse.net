@@ -234,7 +234,11 @@ test.describe('Password reset', () => {
         });
 
         // Log in first to establish a session with a fixture user
-        await apiLogin(page, 'alice@test.com');
+        const loginResponse = await apiLogin(page, 'alice@test.com');
+        expect(loginResponse.token).toBeTruthy();
+
+        // Navigate to reset password FIRST (to establish correct origin for IndexedDB)
+        await page.goto('/reset-password?token=test-reset-token');
 
         // Keypair to seed as if logged in
         const testKeypair = {
@@ -243,6 +247,7 @@ test.describe('Password reset', () => {
         };
 
         // Seed the IndexedDB with proper schema as if user was logged in
+        // (now that page is at localhost, not about:blank)
         const seedResult = await page.evaluate((keypair) => {
             return new Promise((resolve, reject) => {
                 const request = indexedDB.open('crr-crypto', 1);
@@ -274,9 +279,6 @@ test.describe('Password reset', () => {
 
         // Ensure seeding was successful
         expect(seedResult).toBe(true);
-
-        // Navigate to reset password
-        await page.goto('/reset-password?token=test-reset-token');
 
         // Wait for validation to complete
         await page.waitForLoadState('networkidle');
