@@ -5,7 +5,6 @@
 
 import { validateResetToken, resetPassword } from '../api/auth.js';
 import { ApiError } from '../api/client.js';
-import { rotateKeys } from '../crypto/index.js';
 import { escapeHtml } from '../utils/html.js';
 
 /**
@@ -100,9 +99,12 @@ function renderResetForm(container, token) {
                                 Password reset successful
                             </p>
                             <p style="color: var(--color-text-secondary); margin-bottom: 1rem;">
-                                Your password has been updated. You can now log in with your new password.
+                                Your password has been updated. Please sign in with your new password.
                             </p>
-                            <a href="/login" class="btn btn--primary" data-link>Go to Login</a>
+                            <p style="color: var(--color-text-secondary); font-size: 0.9rem; margin-bottom: 1rem;">
+                                Your encrypted content and keys are handled separately. After signing in, you may need to recover your encryption keys if you don't have them locally.
+                            </p>
+                            <a href="/login" class="btn btn--primary" data-link>Sign In</a>
                         </div>
                     </div>
                 </div>
@@ -183,8 +185,9 @@ async function handleSubmit(event, token) {
     try {
         await resetPassword({ token, password: newPassword });
 
-        // Rotate encryption keys (generate new keypair with new password)
-        await rotateKeys(newPassword);
+        // Clear sensitive form fields
+        form.new_password.value = '';
+        form.confirm_password.value = '';
 
         // Hide form, show success
         form.classList.add('hidden');
