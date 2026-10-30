@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { apiLogin } from './helpers.js';
 
 test.describe('Password reset', () => {
-    test('password reset with seeded local key preserves key material', async ({ page, context }) => {
+    test('password reset with seeded local key preserves key material', async ({ page }) => {
         // Track API calls
         let rotateCallCount = 0;
         await page.route('**/api/v1/encryption/keys/rotate', async (route) => {
@@ -37,32 +37,42 @@ test.describe('Password reset', () => {
             publicKey: 'test-public-key-data',
             privateKey: 'test-private-key-data',
         };
-        await context.evaluateOnNewDocument((keypair) => {
-            window.testKeypair = keypair;
-        }, testKeypair);
 
         // Navigate to reset password with a valid token
         await page.goto('/reset-password?token=test-reset-token');
 
-        // Seed the IndexedDB before password reset
-        await page.evaluate((keypair) => {
-            return new Promise((resolve) => {
+        // Seed the IndexedDB with proper schema before password reset
+        const seedResult = await page.evaluate((keypair) => {
+            return new Promise((resolve, reject) => {
                 const request = indexedDB.open('crr-crypto', 1);
+                request.onupgradeneeded = (event) => {
+                    const db = event.target.result;
+                    if (!db.objectStoreNames.contains('keys')) {
+                        db.createObjectStore('keys', { keyPath: 'id' });
+                    }
+                };
                 request.onsuccess = (event) => {
                     const db = event.target.result;
-                    // Create object store if needed
                     try {
                         const tx = db.transaction(['keys'], 'readwrite');
                         const store = tx.objectStore('keys');
-                        store.put(keypair, 'user-keypair');
-                        tx.oncomplete = resolve;
-                    } catch {
-                        resolve();
+                        store.put({
+                            id: 'user-keypair',
+                            publicKey: keypair.publicKey,
+                            privateKey: keypair.privateKey,
+                        });
+                        tx.oncomplete = () => resolve(true);
+                        tx.onerror = () => reject(tx.error);
+                    } catch (error) {
+                        reject(error);
                     }
                 };
-                request.onerror = resolve;
+                request.onerror = () => reject(request.error);
             });
         }, testKeypair);
+
+        // Ensure seeding was successful
+        expect(seedResult).toBe(true);
 
         // Wait for validation to complete
         await page.waitForLoadState('networkidle');
@@ -98,7 +108,7 @@ test.describe('Password reset', () => {
 
         // Verify that the seeded keypair was NOT cleared from IndexedDB
         const keyAfterReset = await page.evaluate(() => {
-            return new Promise((resolve) => {
+            return new Promise((resolve, reject) => {
                 const request = indexedDB.open('crr-crypto', 1);
                 request.onsuccess = (event) => {
                     const db = event.target.result;
@@ -110,14 +120,14 @@ test.describe('Password reset', () => {
                             resolve(getRequest.result);
                         };
                         getRequest.onerror = () => {
-                            resolve(null);
+                            reject(getRequest.error);
                         };
-                    } catch {
-                        resolve(null);
+                    } catch (error) {
+                        reject(error);
                     }
                 };
                 request.onerror = () => {
-                    resolve(null);
+                    reject(request.error);
                 };
             });
         });
@@ -195,7 +205,7 @@ test.describe('Password reset', () => {
         expect(rotateCallCount).toBe(0);
     });
 
-    test('password reset with seeded key after login preserves key material', async ({ page, context }) => {
+    test('password reset with seeded key after login preserves key material', async ({ page }) => {
         // Track API calls
         let rotateCallCount = 0;
         await page.route('**/api/v1/encryption/keys/rotate', async (route) => {
@@ -223,41 +233,50 @@ test.describe('Password reset', () => {
             });
         });
 
-        // Log in first to establish a session and seed the key
+        // Log in first to establish a session with a fixture user
+        await apiLogin(page, 'alice@test.com');
+
+        // Keypair to seed as if logged in
         const testKeypair = {
             publicKey: 'test-public-key-logged-in',
             privateKey: 'test-private-key-logged-in',
         };
 
-        // Navigate and seed IndexedDB with a logged-in keypair
-        await page.goto('/reset-password?token=test-reset-token');
-
-        // Seed the IndexedDB as if user was logged in
-        await page.evaluate((keypair) => {
-            return new Promise((resolve) => {
+        // Seed the IndexedDB with proper schema as if user was logged in
+        const seedResult = await page.evaluate((keypair) => {
+            return new Promise((resolve, reject) => {
                 const request = indexedDB.open('crr-crypto', 1);
+                request.onupgradeneeded = (event) => {
+                    const db = event.target.result;
+                    if (!db.objectStoreNames.contains('keys')) {
+                        db.createObjectStore('keys', { keyPath: 'id' });
+                    }
+                };
                 request.onsuccess = (event) => {
                     const db = event.target.result;
                     try {
                         const tx = db.transaction(['keys'], 'readwrite');
                         const store = tx.objectStore('keys');
-                        store.put(keypair, 'user-keypair');
-                        tx.oncomplete = resolve;
-                    } catch {
-                        resolve();
+                        store.put({
+                            id: 'user-keypair',
+                            publicKey: keypair.publicKey,
+                            privateKey: keypair.privateKey,
+                        });
+                        tx.oncomplete = () => resolve(true);
+                        tx.onerror = () => reject(tx.error);
+                    } catch (error) {
+                        reject(error);
                     }
                 };
-                request.onerror = resolve;
+                request.onerror = () => reject(request.error);
             });
         }, testKeypair);
 
-        // Also seed auth cookie as if logged in
-        await context.addCookies([{
-            name: 'auth',
-            value: 'test-auth-token',
-            domain: 'localhost',
-            path: '/',
-        }]);
+        // Ensure seeding was successful
+        expect(seedResult).toBe(true);
+
+        // Navigate to reset password
+        await page.goto('/reset-password?token=test-reset-token');
 
         // Wait for validation to complete
         await page.waitForLoadState('networkidle');
@@ -275,7 +294,7 @@ test.describe('Password reset', () => {
 
         // Verify that the seeded keypair was NOT cleared from IndexedDB
         const keyAfterReset = await page.evaluate(() => {
-            return new Promise((resolve) => {
+            return new Promise((resolve, reject) => {
                 const request = indexedDB.open('crr-crypto', 1);
                 request.onsuccess = (event) => {
                     const db = event.target.result;
@@ -287,14 +306,14 @@ test.describe('Password reset', () => {
                             resolve(getRequest.result);
                         };
                         getRequest.onerror = () => {
-                            resolve(null);
+                            reject(getRequest.error);
                         };
-                    } catch {
-                        resolve(null);
+                    } catch (error) {
+                        reject(error);
                     }
                 };
                 request.onerror = () => {
-                    resolve(null);
+                    reject(request.error);
                 };
             });
         });
