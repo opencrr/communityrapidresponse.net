@@ -437,7 +437,7 @@ func (r *EncryptedSecretRepository) GetUsersWithSharedSecrets(ctx context.Contex
 // GetPendingGroupRotations returns secrets where the caller is a surviving recipient of a group/connection
 // member-removal rotation. Each entry includes the caller's wrapped DEK (to decrypt the old payload)
 // and the full list of current recipients to re-wrap the fresh DEK for.
-// Excludes superusers from the recipient set.
+// Excludes superusers from the caller and the recipient set.
 func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context, callerUserID string) ([]PendingGroupRotation, error) {
 	query := `
 		SELECT es.id, es.encrypted_payload, es.encryption_iv,
@@ -446,6 +446,7 @@ func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context
 			esk_all.user_id AS recipient_user_id,
 			uek.public_key AS recipient_public_key
 		FROM encrypted_secret_keys esk_self
+		INNER JOIN users u_self ON esk_self.user_id = u_self.id
 		INNER JOIN encrypted_secrets es ON esk_self.secret_id = es.id
 		INNER JOIN encrypted_secret_keys esk_all ON esk_all.secret_id = es.id
 		INNER JOIN user_encryption_keys uek ON esk_all.user_id = uek.user_id
@@ -454,6 +455,7 @@ func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context
 		WHERE esk_self.user_id = ?
 		AND esk_self.group_rotation_pending = TRUE
 		AND esk_self.wrapped_dek != ''
+		AND u_self.is_superuser = FALSE
 		AND u.is_superuser = FALSE
 		ORDER BY es.id, esk_all.user_id
 	`
@@ -521,11 +523,13 @@ func (r *EncryptedSecretRepository) SubmitGroupRotation(ctx context.Context, sec
 	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
 		// 1. The caller must be a flagged survivor of a pending group rotation for this secret.
 		// Exclude superusers from performing group rotation submissions.
+		// Use locking read to ensure we see current user state during transaction.
 		var count int
 		if err := tx.QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM encrypted_secret_keys esk
 			INNER JOIN users u ON esk.user_id = u.id
 			WHERE esk.secret_id = ? AND esk.user_id = ? AND esk.group_rotation_pending = TRUE AND u.is_superuser = FALSE
+			LOCK IN SHARE MODE
 		`, secretID, callerUserID).Scan(&count); err != nil {
 			return fmt.Errorf("check pending group rotation: %w", err)
 		}
@@ -535,10 +539,12 @@ func (r *EncryptedSecretRepository) SubmitGroupRotation(ctx context.Context, sec
 
 		// 2. Load the authoritative current-recipient set (rows survive after removed members were deleted).
 		// Excludes superusers to prevent wrapped secrets delivery to superusers.
+		// Use locking read to ensure we see current user state during transaction.
 		rows, err := tx.QueryContext(ctx, `
 			SELECT esk.user_id FROM encrypted_secret_keys esk
 			INNER JOIN users u ON esk.user_id = u.id
 			WHERE esk.secret_id = ? AND u.is_superuser = FALSE
+			LOCK IN SHARE MODE
 		`, secretID)
 		if err != nil {
 			return fmt.Errorf("load current recipients: %w", err)

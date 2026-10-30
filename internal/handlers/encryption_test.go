@@ -2941,10 +2941,10 @@ func TestEncryptionHandler_SubmitGroupRotation_Success(t *testing.T) {
 	// SubmitGroupRotation runs everything in one transaction: COUNT (caller pending),
 	// SELECT current recipients (authoritative set), then UPDATE + DELETE + INSERT keys.
 	suite.secretMock.ExpectBegin()
-	suite.secretMock.ExpectQuery("SELECT COUNT").
+	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
 		WithArgs("secret-1", "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	suite.secretMock.ExpectQuery("SELECT user_id FROM encrypted_secret_keys").
+	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
 		WithArgs("secret-1").
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-123").AddRow("other-user"))
 	suite.secretMock.ExpectExec("UPDATE encrypted_secrets").
@@ -2954,10 +2954,10 @@ func TestEncryptionHandler_SubmitGroupRotation_Success(t *testing.T) {
 		WithArgs("secret-1").
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	suite.secretMock.ExpectExec("INSERT INTO encrypted_secret_keys").
-		WithArgs("secret-1", "user-123", callerWrapped, sqlmock.AnyArg()).
+		WithArgs("secret-1", "user-123", callerWrapped, sqlmock.AnyArg(), "user-123").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	suite.secretMock.ExpectExec("INSERT INTO encrypted_secret_keys").
-		WithArgs("secret-1", "other-user", otherWrapped, sqlmock.AnyArg()).
+		WithArgs("secret-1", "other-user", otherWrapped, sqlmock.AnyArg(), "other-user").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	suite.secretMock.ExpectCommit()
 
@@ -3059,10 +3059,10 @@ func TestEncryptionHandler_SubmitGroupRotation_DropsSurvivor(t *testing.T) {
 	// Caller is pending, but the authoritative recipient set includes a survivor (other-user)
 	// the caller omitted from wrapped_keys. The rotation must be rejected so survivors keep access.
 	suite.secretMock.ExpectBegin()
-	suite.secretMock.ExpectQuery("SELECT COUNT").
+	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
 		WithArgs("secret-1", "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	suite.secretMock.ExpectQuery("SELECT user_id FROM encrypted_secret_keys").
+	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
 		WithArgs("secret-1").
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-123").AddRow("other-user"))
 	suite.secretMock.ExpectRollback()
@@ -3101,10 +3101,10 @@ func TestEncryptionHandler_SubmitGroupRotation_ForgedRecipient(t *testing.T) {
 	// Caller is pending, but wrapped_keys includes a user (removed-user) who is no longer a
 	// current recipient. The rotation must be rejected so removed members cannot be re-granted access.
 	suite.secretMock.ExpectBegin()
-	suite.secretMock.ExpectQuery("SELECT COUNT").
+	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
 		WithArgs("secret-1", "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	suite.secretMock.ExpectQuery("SELECT user_id FROM encrypted_secret_keys").
+	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
 		WithArgs("secret-1").
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-123"))
 	suite.secretMock.ExpectRollback()
