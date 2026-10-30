@@ -142,6 +142,220 @@ export async function rotateKeys(newPassword) {
 }
 
 /**
+ * Check if a CryptoKey is extractable by attempting a harmless operation
+ * @param {CryptoKey} key
+ * @returns {Promise<boolean>}
+ */
+async function isKeyExtractable(key) {
+    try {
+        await crypto.subtle.exportKey('jwk', key);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Verify that a local keypair matches the account's server-stored public key
+ * by comparing the exported public key bytes
+ * @param {CryptoKey} localPublicKey
+ * @param {string} serverPublicKeyBase64
+ * @returns {Promise<boolean>}
+ */
+async function verifyAccountKeyIdentity(localPublicKey, serverPublicKeyBase64) {
+    try {
+        const localPublicKeyBase64 = await exportPublicKey(localPublicKey);
+        return localPublicKeyBase64 === serverPublicKeyBase64;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Recover encryption keys after password reset.
+ * Attempts to preserve existing local keys if they match the server identity and are extractable.
+ * If local keys cannot be preserved, reports regeneration-required status.
+ *
+ * Outcomes:
+ * - restored: server backup restored to local (no prior local key)
+ * - preserved: local extractable key matches server identity, rewrapped with new password
+ * - regeneration-required: local key non-extractable or account mismatch; user must consent to regen
+ * - failure: error during recovery process
+ *
+ * @param {string} password - current password (after reset)
+ * @returns {Promise<{status: string, message: string}>}
+ */
+export async function recoverEncryptionAfterPasswordReset(password) {
+    let localKeypair = null;
+
+    try {
+        // Fetch server backup
+        const serverBackup = await encryptionAPI.getKeys();
+        if (!serverBackup || !serverBackup.wrapped_private_key) {
+            return {
+                status: 'failure',
+                message: 'No server backup available'
+            };
+        }
+
+        // Check if local key exists
+        localKeypair = await loadFromIndexedDB();
+
+        if (!localKeypair) {
+            // No local key, restore from server
+            try {
+                const privateKey = await restorePrivateKey(
+                    serverBackup.wrapped_private_key,
+                    serverBackup.key_salt,
+                    serverBackup.key_iv,
+                    password
+                );
+                const publicKey = await importPublicKey(serverBackup.public_key);
+
+                await storeInIndexedDB({ publicKey, privateKey });
+                return {
+                    status: 'restored',
+                    message: 'Server backup restored to local'
+                };
+            } catch (err) {
+                console.error('Failed to restore from server backup:', err);
+                return {
+                    status: 'failure',
+                    message: 'Failed to restore from server backup'
+                };
+            }
+        }
+
+        // Local key exists, verify it matches the server identity
+        const identityMatches = await verifyAccountKeyIdentity(
+            localKeypair.publicKey,
+            serverBackup.public_key
+        );
+
+        if (!identityMatches) {
+            // Local key doesn't match server public key
+            return {
+                status: 'regeneration-required',
+                message: 'Local key account identity does not match server. Explicit regeneration required.'
+            };
+        }
+
+        // Identity matches, check if local private key is extractable
+        const localKeyIsExtractable = await isKeyExtractable(localKeypair.privateKey);
+
+        if (!localKeyIsExtractable) {
+            // Non-extractable local key cannot be rewrapped
+            return {
+                status: 'regeneration-required',
+                message: 'Local key is non-extractable and cannot be rewrapped. Explicit regeneration required.'
+            };
+        }
+
+        // Local key is extractable and matches server identity, preserve it
+        try {
+            const backup = await backupPrivateKey(localKeypair.privateKey, password);
+
+            // Update server backup with locally-stored keypair
+            await encryptionAPI.updateKeys({
+                wrapped_private_key: backup.wrappedKey,
+                key_salt: backup.salt,
+                key_iv: backup.iv,
+            });
+
+            // Try to update local storage (may fail post-server-success)
+            try {
+                await storeInIndexedDB(localKeypair);
+            } catch (storageErr) {
+                console.error('Failed to update local storage after successful server backup:', storageErr);
+                return {
+                    status: 'preserved',
+                    message: 'Local key rewrapped on server but local storage update failed. Server backup is available for recovery.'
+                };
+            }
+
+            return {
+                status: 'preserved',
+                message: 'Local extractable key preserved and rewrapped with new password'
+            };
+        } catch (rewrapErr) {
+            console.error('Failed to rewrap local key on server:', rewrapErr);
+            // Check if error is auth/network related
+            if (rewrapErr.status === 401 || rewrapErr.status === 403) {
+                return {
+                    status: 'failure',
+                    message: 'Authentication failed; local keys unchanged'
+                };
+            }
+            return {
+                status: 'failure',
+                message: 'Failed to rewrap local key'
+            };
+        }
+    } catch (err) {
+        console.error('Recovery failed:', err);
+        // Ensure local keys are unchanged on unexpected errors
+        return {
+            status: 'failure',
+            message: 'Recovery failed; local keys unchanged'
+        };
+    }
+}
+
+/**
+ * Explicitly regenerate encryption keys after password reset (requires user consent).
+ * Generates a new keypair, rotates on server, and replaces local keys only after
+ * server accepts the rotation.
+ *
+ * @param {string} newPassword
+ * @returns {Promise<{status: string, message: string}>}
+ */
+export async function regenerateEncryptionKeysAfterReset(newPassword) {
+    try {
+        const keypair = await generateBackupableKeypair();
+        const publicKeyBase64 = await exportPublicKey(keypair.publicKey);
+        const backup = await backupPrivateKey(keypair.privateKey, newPassword);
+
+        // Upload new keypair to server first
+        try {
+            await encryptionAPI.rotateKeys({
+                public_key: publicKeyBase64,
+                wrapped_private_key: backup.wrappedKey,
+                key_salt: backup.salt,
+                key_iv: backup.iv,
+            });
+        } catch (err) {
+            console.error('Failed to rotate keys on server:', err);
+            return {
+                status: 'failure',
+                message: 'Failed to rotate keys on server; local keys unchanged'
+            };
+        }
+
+        // Only clear and replace local keys after server accepts rotation
+        try {
+            await clearLocalKeys();
+            await storeInIndexedDB(keypair);
+            return {
+                status: 'rekey-pending',
+                message: 'New keypair generated and stored. Re-keying of shared secrets pending.'
+            };
+        } catch (storageErr) {
+            console.error('Failed to update local keys after server rotation:', storageErr);
+            return {
+                status: 'rekey-pending',
+                message: 'New keypair uploaded to server but local update failed. Server will be authoritative until local recovery.'
+            };
+        }
+    } catch (err) {
+        console.error('Explicit key regeneration failed:', err);
+        return {
+            status: 'failure',
+            message: 'Key regeneration failed'
+        };
+    }
+}
+
+/**
  * Get the user's private key from IndexedDB
  * @returns {Promise<CryptoKey|null>}
  */
