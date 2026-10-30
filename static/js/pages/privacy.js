@@ -116,8 +116,8 @@ export async function render(container) {
                         When you delete your account:
                     </p>
                     <ul class="help-list">
-                        <li>If you are not blocked, your account and all associated data are permanently deleted</li>
-                        <li>If you have been blocked by a community, your personal information (username, email, password, MFA secrets) is scrubbed, but a minimal record is retained to enforce the block</li>
+                        <li>If you have not been blocked from the platform, your account and all associated data are permanently deleted</li>
+                        <li>If you have been blocked from the platform by an administrator, your personal information (username, email, password, MFA secrets) is scrubbed, but a minimal record is retained to enforce the block</li>
                     </ul>
                 </section>
 

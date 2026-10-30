@@ -1569,7 +1569,7 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", userID)
 	})
 
-	t.Run("soft deletes user with blocked_users row", func(t *testing.T) {
+	t.Run("hard deletes user with legacy blocked_users row", func(t *testing.T) {
 		// Create a test user (not directly blocked via is_blocked, but in blocked_users)
 		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@deleteblacklist.com'")
 		registerBody := map[string]string{
@@ -1632,23 +1632,19 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 			t.Errorf("Expected status 200, got %d: %s", deleteRec.Code, deleteRec.Body.String())
 		}
 
-		// Verify soft delete (user row still exists, PII scrubbed)
-		user, err := userRepo.GetByID(context.Background(), userID)
-		if err != nil {
-			t.Fatalf("Expected soft-deleted user row to still exist: %v", err)
+		// Legacy block rows no longer trigger soft delete: user row is gone
+		if _, err := userRepo.GetByID(context.Background(), userID); err == nil {
+			t.Error("Expected user row to be hard-deleted")
 		}
-		if user.DeletedAt == nil {
-			t.Error("Expected deleted_at to be set")
-		}
-		if user.Email == "user@deleteblacklist.com" {
-			t.Error("Expected email to be scrubbed")
-		}
-		if user.Username == "deleteblacklist" {
-			t.Error("Expected username to be scrubbed")
+		var blockCount int
+		_ = db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM blocked_users WHERE user_id = ?", userID).Scan(&blockCount)
+		if blockCount != 0 {
+			t.Errorf("Expected blocked_users rows to cascade away, got %d", blockCount)
 		}
 	})
 
-	t.Run("soft deletes user with group_blocked_users row", func(t *testing.T) {
+	t.Run("hard deletes group-banned user and allows re-registration", func(t *testing.T) {
 		// Create a test user
 		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@deletegroupban.com'")
 		registerBody := map[string]string{
@@ -1716,33 +1712,23 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 			t.Errorf("Expected status 200, got %d: %s", deleteRec.Code, deleteRec.Body.String())
 		}
 
-		// Verify soft delete (user row still exists, PII scrubbed)
-		user, err := userRepo.GetByID(context.Background(), userID)
-		if err != nil {
-			t.Fatalf("Expected soft-deleted user row to still exist: %v", err)
-		}
-		if user.DeletedAt == nil {
-			t.Error("Expected deleted_at to be set")
-		}
-		if user.Email == "user@deletegroupban.com" {
-			t.Error("Expected email to be scrubbed")
-		}
-		if user.Username == "deletegroupban" {
-			t.Error("Expected username to be scrubbed")
+		// Group bans do not cause soft delete: user row is gone
+		if _, err := userRepo.GetByID(context.Background(), userID); err == nil {
+			t.Error("Expected user row to be hard-deleted")
 		}
 
-		// Verify group_blocked_users row still exists
+		// group_blocked_users row is removed by ON DELETE CASCADE
 		var blockCount int
-		err = db.QueryRowContext(context.Background(),
+		err := db.QueryRowContext(context.Background(),
 			"SELECT COUNT(*) FROM group_blocked_users WHERE user_id = ?", userID).Scan(&blockCount)
 		if err != nil {
 			t.Fatalf("Failed to check group_blocked_users row: %v", err)
 		}
-		if blockCount != 1 {
-			t.Errorf("Expected 1 group_blocked_users row to remain, got %d", blockCount)
+		if blockCount != 0 {
+			t.Errorf("Expected group_blocked_users row to cascade away, got %d", blockCount)
 		}
 
-		// Verify re-registration with same email gets anti-enumeration response
+		// Re-registering with the same email creates a new account
 		reregisterBody := map[string]string{
 			"username": "newusername",
 			"email":    "user@deletegroupban.com",
@@ -1755,19 +1741,20 @@ func TestAuthHandler_DeleteAccount(t *testing.T) {
 		handler.Register(reregisterRec, reregisterReq)
 
 		if reregisterRec.Code != http.StatusCreated {
-			t.Errorf("Expected status 201 for re-registration (anti-enumeration), got %d: %s", reregisterRec.Code, reregisterRec.Body.String())
+			t.Errorf("Expected status 201 for re-registration, got %d: %s", reregisterRec.Code, reregisterRec.Body.String())
 		}
-
-		// Verify no new user was created with the attempted username
 		var newUserCount int
 		err = db.QueryRowContext(context.Background(),
 			"SELECT COUNT(*) FROM users WHERE username = ?", "newusername").Scan(&newUserCount)
 		if err != nil {
 			t.Fatalf("Failed to check for new user: %v", err)
 		}
-		if newUserCount != 0 {
-			t.Errorf("Expected 0 users with username 'newusername', got %d (anti-enumeration should block new user creation)", newUserCount)
+		if newUserCount != 1 {
+			t.Errorf("Expected 1 user with username 'newusername', got %d", newUserCount)
 		}
+		t.Cleanup(func() {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE username = 'newusername'")
+		})
 	})
 
 	t.Run("rejects wrong password", func(t *testing.T) {

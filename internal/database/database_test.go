@@ -1166,7 +1166,7 @@ func TestRegionRepository_GetByIDWithDetails_ExcludesAncestors(t *testing.T) {
 	_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
 }
 
-func TestUserRepository_IsUserBlockedAnywhere(t *testing.T) {
+func TestUserRepository_IsPlatformBlocked(t *testing.T) {
 	db := testDB(t)
 	userRepo := NewUserRepository(db)
 	regionRepo := NewRegionRepository(db)
@@ -1185,7 +1185,7 @@ func TestUserRepository_IsUserBlockedAnywhere(t *testing.T) {
 			t.Fatalf("Failed to create user: %v", err)
 		}
 
-		blocked, err := userRepo.IsUserBlockedAnywhere(ctx, user.ID)
+		blocked, err := userRepo.IsPlatformBlocked(ctx, user.ID)
 		if err != nil {
 			t.Fatalf("Failed to check if blocked: %v", err)
 		}
@@ -1213,7 +1213,7 @@ func TestUserRepository_IsUserBlockedAnywhere(t *testing.T) {
 			t.Fatalf("Failed to set global block: %v", err)
 		}
 
-		blocked, err := userRepo.IsUserBlockedAnywhere(ctx, user.ID)
+		blocked, err := userRepo.IsPlatformBlocked(ctx, user.ID)
 		if err != nil {
 			t.Fatalf("Failed to check if blocked: %v", err)
 		}
@@ -1225,7 +1225,7 @@ func TestUserRepository_IsUserBlockedAnywhere(t *testing.T) {
 		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
 	})
 
-	t.Run("returns true for region-blocked user", func(t *testing.T) {
+	t.Run("returns false for region-blocked user (not a platform block)", func(t *testing.T) {
 		user := &models.User{
 			Username:     "blocktest_region",
 			Email:        "blocktest_region@example.com",
@@ -1253,12 +1253,12 @@ func TestUserRepository_IsUserBlockedAnywhere(t *testing.T) {
 			t.Fatalf("Failed to insert blocked_users row: %v", err)
 		}
 
-		blocked, err := userRepo.IsUserBlockedAnywhere(ctx, user.ID)
+		blocked, err := userRepo.IsPlatformBlocked(ctx, user.ID)
 		if err != nil {
 			t.Fatalf("Failed to check if blocked: %v", err)
 		}
-		if !blocked {
-			t.Error("Expected region-blocked user to return true")
+		if blocked {
+			t.Error("Expected region-blocked user to return false")
 		}
 
 		// Cleanup
@@ -1267,7 +1267,7 @@ func TestUserRepository_IsUserBlockedAnywhere(t *testing.T) {
 		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
 	})
 
-	t.Run("returns true for school-blocked user", func(t *testing.T) {
+	t.Run("returns false for school-blocked user (not a platform block)", func(t *testing.T) {
 		user := &models.User{
 			Username:     "blocktest_school",
 			Email:        "blocktest_school@example.com",
@@ -1292,12 +1292,12 @@ func TestUserRepository_IsUserBlockedAnywhere(t *testing.T) {
 			t.Fatalf("Failed to insert school_blocked_users row: %v", err)
 		}
 
-		blocked, err := userRepo.IsUserBlockedAnywhere(ctx, user.ID)
+		blocked, err := userRepo.IsPlatformBlocked(ctx, user.ID)
 		if err != nil {
 			t.Fatalf("Failed to check if blocked: %v", err)
 		}
-		if !blocked {
-			t.Error("Expected school-blocked user to return true")
+		if blocked {
+			t.Error("Expected school-blocked user to return false")
 		}
 
 		// Cleanup
@@ -1306,7 +1306,7 @@ func TestUserRepository_IsUserBlockedAnywhere(t *testing.T) {
 		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
 	})
 
-	t.Run("returns true for group-blocked user", func(t *testing.T) {
+	t.Run("returns false for group-blocked user (not a platform block)", func(t *testing.T) {
 		user := &models.User{
 			Username:     "blocktest_group",
 			Email:        "blocktest_group@example.com",
@@ -1330,12 +1330,12 @@ func TestUserRepository_IsUserBlockedAnywhere(t *testing.T) {
 			t.Fatalf("Failed to insert group_blocked_users row: %v", err)
 		}
 
-		blocked, err := userRepo.IsUserBlockedAnywhere(ctx, user.ID)
+		blocked, err := userRepo.IsPlatformBlocked(ctx, user.ID)
 		if err != nil {
 			t.Fatalf("Failed to check if blocked: %v", err)
 		}
-		if !blocked {
-			t.Error("Expected group-blocked user to return true")
+		if blocked {
+			t.Error("Expected group-blocked user to return false")
 		}
 
 		// Cleanup
