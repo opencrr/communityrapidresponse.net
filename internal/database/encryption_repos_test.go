@@ -4183,9 +4183,9 @@ func TestEncryptedSecretRepository_GroupRotation_ConnectionScoped(t *testing.T) 
 	// Create a connection in the database
 	connID := uuid.New().String()
 	if _, err := db.ExecContext(ctx, `
-		INSERT INTO connections (id, name, status, created_at)
-		VALUES (?, ?, ?, NOW())
-	`, connID, "Test Connection", "active"); err != nil {
+		INSERT INTO connections (id, name, created_at)
+		VALUES (?, ?, NOW())
+	`, connID, "Test Connection"); err != nil {
 		t.Fatalf("Failed to create connection: %v", err)
 	}
 
