@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -3920,8 +3921,17 @@ func TestEncryptedSecretRepository_GroupRotation_ExcludesSuperusers(t *testing.T
 			{UserID: ordinaryUser, WrappedDEK: "bad_dek"},
 		}
 		err = secretRepo.SubmitGroupRotation(ctx, secret2.ID, ordinaryUser, "grot_payload_new", "grot_iv_new", badKeys)
-		if err == nil {
-			t.Fatal("expected submission to fail when caller becomes superuser")
+		if err == nil || !strings.Contains(err.Error(), "no pending group rotation") {
+			t.Fatalf("expected not-pending error when caller becomes superuser, got %v", err)
+		}
+
+		// Discovery must agree: a superuser caller is offered no rotations
+		rotations, err = secretRepo.GetPendingGroupRotations(ctx, ordinaryUser)
+		if err != nil {
+			t.Fatalf("GetPendingGroupRotations failed: %v", err)
+		}
+		if len(rotations) != 0 {
+			t.Errorf("superuser caller must see 0 pending rotations, got %d", len(rotations))
 		}
 
 		// Secret state must be unchanged
@@ -4113,12 +4123,18 @@ func TestEncryptedSecretRepository_GroupRotation_NoEmptyRecipientGuarantee(t *te
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: ordinaryUser, WrappedDEK: "dek_noep_ord"},
+		{UserID: superuserID, WrappedDEK: "dek_noep_super"},
 	}
 	if err := secretRepo.Create(ctx, secret, wrappedKeys); err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
 
-	// Flag for rotation (single recipient)
+	// The only other key holder is a legacy superuser row
+	if _, err := db.ExecContext(ctx, "UPDATE users SET is_superuser = TRUE WHERE id = ?", superuserID); err != nil {
+		t.Fatalf("promote to superuser failed: %v", err)
+	}
+
+	// Flag for rotation (single ordinary survivor)
 	if _, err := db.ExecContext(ctx, `
 		UPDATE encrypted_secret_keys SET group_rotation_pending = TRUE
 		WHERE secret_id = ? AND user_id = ?`, secret.ID, ordinaryUser); err != nil {
@@ -4132,6 +4148,48 @@ func TestEncryptedSecretRepository_GroupRotation_NoEmptyRecipientGuarantee(t *te
 	}
 	if len(rotations) != 1 {
 		t.Fatalf("expected 1 pending rotation, got %d", len(rotations))
+	}
+
+	if len(rotations[0].Recipients) != 1 || rotations[0].Recipients[0].UserID != ordinaryUser {
+		t.Fatalf("recipients must be only the ordinary survivor, got %+v", rotations[0].Recipients)
+	}
+
+	assertIntact := func(label string) {
+		t.Helper()
+		s, err := secretRepo.GetByID(ctx, secret.ID)
+		if err != nil {
+			t.Fatalf("%s: GetByID failed: %v", label, err)
+		}
+		if s.EncryptedPayload != "noep_payload" {
+			t.Errorf("%s: payload must be unchanged, got %q", label, s.EncryptedPayload)
+		}
+		for _, uid := range []string{ordinaryUser, superuserID} {
+			if _, err := secretRepo.GetWrappedDEK(ctx, secret.ID, uid); err != nil {
+				t.Errorf("%s: key for %s must still exist: %v", label, uid, err)
+			}
+		}
+	}
+
+	// Empty wrapped_keys must be rejected and must not delete the only usable payload
+	if err := secretRepo.SubmitGroupRotation(ctx, secret.ID, ordinaryUser, "noep_empty_payload", "noep_empty_iv_12", nil); err == nil {
+		t.Fatal("expected empty wrapped_keys submission to fail")
+	}
+	assertIntact("empty submission")
+
+	// Caller promoted before submit: rejected, and discovery offers nothing
+	if _, err := db.ExecContext(ctx, "UPDATE users SET is_superuser = TRUE WHERE id = ?", ordinaryUser); err != nil {
+		t.Fatalf("promote caller failed: %v", err)
+	}
+	err = secretRepo.SubmitGroupRotation(ctx, secret.ID, ordinaryUser, "noep_promoted_payload", "noep_promoted_iv_", []models.WrappedKeyEntry{})
+	if err == nil || !strings.Contains(err.Error(), "no pending group rotation") {
+		t.Fatalf("expected not-pending error for promoted caller, got %v", err)
+	}
+	assertIntact("promoted caller")
+	if rotations, err = secretRepo.GetPendingGroupRotations(ctx, ordinaryUser); err != nil || len(rotations) != 0 {
+		t.Fatalf("promoted caller must see 0 rotations, got %d (err %v)", len(rotations), err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE users SET is_superuser = FALSE WHERE id = ?", ordinaryUser); err != nil {
+		t.Fatalf("demote caller failed: %v", err)
 	}
 
 	// Submit with correct recipient must succeed
@@ -4161,12 +4219,15 @@ func TestEncryptedSecretRepository_GroupRotation_ConnectionScoped(t *testing.T) 
 
 	ordinaryUser := createConnectionTestUser(t, db, "connscope_ord")
 	legacySuperuser := createConnectionTestUser(t, db, "connscope_super")
+	promotedRecipient := createConnectionTestUser(t, db, "connscope_promo")
 	regionID := createConnectionTestRegion(t, db, "ConnScope Region")
+	connID := uuid.New().String()
 
 	// Create encryption keys
 	for _, u := range []struct{ id, pub string }{
 		{ordinaryUser, "pub_connscope_ord"},
 		{legacySuperuser, "pub_connscope_super"},
+		{promotedRecipient, "pub_connscope_promo"},
 	} {
 		_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
 			UserID: u.id, PublicKey: u.pub,
@@ -4175,13 +4236,11 @@ func TestEncryptedSecretRepository_GroupRotation_ConnectionScoped(t *testing.T) 
 	}
 
 	t.Cleanup(func() {
-		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", ordinaryUser, legacySuperuser)
-		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE connection_id IS NOT NULL AND group_name LIKE 'ConnScope%'")
-		cleanupConnectionTest(t, db, nil, []string{ordinaryUser, legacySuperuser}, []string{regionID}, nil)
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?, ?)", ordinaryUser, legacySuperuser, promotedRecipient)
+		cleanupConnectionTest(t, db, nil, []string{ordinaryUser, legacySuperuser, promotedRecipient}, []string{regionID}, []string{connID})
 	})
 
 	// Create a connection in the database
-	connID := uuid.New().String()
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO connections (id, name, created_at)
 		VALUES (?, ?, NOW())
@@ -4211,6 +4270,7 @@ func TestEncryptedSecretRepository_GroupRotation_ConnectionScoped(t *testing.T) 
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: ordinaryUser, WrappedDEK: "dek_connscope_ord"},
 		{UserID: legacySuperuser, WrappedDEK: "dek_connscope_super"},
+		{UserID: promotedRecipient, WrappedDEK: "dek_connscope_promo"},
 	}
 	if err := secretRepo.Create(ctx, secret, wrappedKeys); err != nil {
 		t.Fatalf("Create failed: %v", err)
@@ -4254,7 +4314,59 @@ func TestEncryptedSecretRepository_GroupRotation_ConnectionScoped(t *testing.T) 
 		t.Error("legacy superuser must be excluded from recipients in connection-scoped rotation")
 	}
 
-	// Submit with only ordinaryUser must succeed (no operator key required for superuser)
+	if !recipientIDs[promotedRecipient] {
+		t.Error("promotedRecipient is still ordinary at list time and must be a recipient")
+	}
+
+	// promotedRecipient is promoted AFTER discovery but BEFORE submit
+	if _, err := db.ExecContext(ctx, "UPDATE users SET is_superuser = TRUE WHERE id = ?", promotedRecipient); err != nil {
+		t.Fatalf("promote recipient failed: %v", err)
+	}
+
+	// Stale submission that still includes the now-superuser must be rejected
+	staleKeys := []models.WrappedKeyEntry{
+		{UserID: ordinaryUser, WrappedDEK: "stale_dek_connscope_ord"},
+		{UserID: promotedRecipient, WrappedDEK: "stale_dek_connscope_promo"},
+	}
+	if err := secretRepo.SubmitGroupRotation(ctx, secret.ID, ordinaryUser, "connscope_stale_payload", "connscope_stale_iv", staleKeys); err == nil {
+		t.Fatal("expected stale submission including promoted recipient to fail")
+	}
+
+	// Payload and all keys must be unchanged
+	s, err := secretRepo.GetByID(ctx, secret.ID)
+	if err != nil {
+		t.Fatalf("GetByID failed: %v", err)
+	}
+	if s.EncryptedPayload != "connscope_payload" {
+		t.Errorf("payload must be unchanged after rejected submission, got %q", s.EncryptedPayload)
+	}
+	for uid, want := range map[string]string{
+		ordinaryUser:      "dek_connscope_ord",
+		legacySuperuser:   "dek_connscope_super",
+		promotedRecipient: "dek_connscope_promo",
+	} {
+		got, err := secretRepo.GetWrappedDEK(ctx, secret.ID, uid)
+		if err != nil {
+			t.Fatalf("key for %s must still exist after rejected submission: %v", uid, err)
+		}
+		if got != want {
+			t.Errorf("key for %s changed after rejected submission: got %q want %q", uid, got, want)
+		}
+	}
+
+	// Refreshed discovery now lists only ordinaryUser
+	rotations, err = secretRepo.GetPendingGroupRotations(ctx, ordinaryUser)
+	if err != nil {
+		t.Fatalf("GetPendingGroupRotations (refresh) failed: %v", err)
+	}
+	if len(rotations) != 1 {
+		t.Fatalf("expected 1 pending rotation after refresh, got %d", len(rotations))
+	}
+	if len(rotations[0].Recipients) != 1 || rotations[0].Recipients[0].UserID != ordinaryUser {
+		t.Fatalf("refreshed recipients must be only ordinaryUser, got %+v", rotations[0].Recipients)
+	}
+
+	// Refreshed submission with only the remaining ordinary recipient succeeds
 	newKeys := []models.WrappedKeyEntry{
 		{UserID: ordinaryUser, WrappedDEK: "new_dek_connscope_ord"},
 	}
@@ -4262,13 +4374,14 @@ func TestEncryptedSecretRepository_GroupRotation_ConnectionScoped(t *testing.T) 
 		t.Fatalf("SubmitGroupRotation failed: %v", err)
 	}
 
-	// Legacy superuser must have no key after rotation
-	if _, err := secretRepo.GetWrappedDEK(ctx, secret.ID, legacySuperuser); err == nil {
-		t.Error("legacy superuser must not have a key after connection-scoped rotation")
+	// Neither operator may hold a key after rotation
+	for _, uid := range []string{legacySuperuser, promotedRecipient} {
+		if _, err := secretRepo.GetWrappedDEK(ctx, secret.ID, uid); err == nil {
+			t.Errorf("superuser %s must not have a key after connection-scoped rotation", uid)
+		}
 	}
 
-	// Verify payload was updated
-	s, err := secretRepo.GetByID(ctx, secret.ID)
+	s, err = secretRepo.GetByID(ctx, secret.ID)
 	if err != nil {
 		t.Fatalf("GetByID failed: %v", err)
 	}
