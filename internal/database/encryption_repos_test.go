@@ -3472,7 +3472,9 @@ func TestSubmitRekey_SuperuserExclusion(t *testing.T) {
 	}
 
 	t.Run("ordinary user rekey succeeds", func(t *testing.T) {
-		_ = secretRepo.FlagRekeyForUser(ctx, ordinary.ID)
+		if err := secretRepo.FlagRekeyForUser(ctx, ordinary.ID); err != nil {
+			t.Fatalf("Failed to flag ordinary user for rekey: %v", err)
+		}
 		err := secretRepo.SubmitRekey(ctx, secret.ID, ordinary.ID, "dek_ord_new")
 		if err != nil {
 			t.Errorf("SubmitRekey for ordinary user failed: %v", err)

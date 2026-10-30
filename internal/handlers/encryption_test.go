@@ -3340,10 +3340,13 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion_IntegrationDB(t *test
 		signalGroupRepo, connectionRepo, auditRepo,
 	)
 
+	ordinaryNewDEK := generateTestWrappedDEK()
+	superuserForgedDEK := generateTestWrappedDEK()
+
 	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
 		Rekeys: []models.RekeyEntry{
-			{SecretID: secret.ID, TargetUserID: ordinary.ID, WrappedDEK: "dek_ordinary_new"},
-			{SecretID: secret.ID, TargetUserID: superuser.ID, WrappedDEK: "dek_superuser_forged"},
+			{SecretID: secret.ID, TargetUserID: ordinary.ID, WrappedDEK: ordinaryNewDEK},
+			{SecretID: secret.ID, TargetUserID: superuser.ID, WrappedDEK: superuserForgedDEK},
 		},
 	})
 
@@ -3369,9 +3372,9 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion_IntegrationDB(t *test
 	if !ok {
 		t.Fatalf("expected rekeyed to be a number, got %T", body["rekeyed"])
 	}
-	// Only ordinary member succeeds; superuser submission rejected at write boundary
+	// Only ordinary member succeeds; superuser is skipped during discovery
 	if int(rekeyedCount) != 1 {
-		t.Errorf("expected rekeyed=1 (superuser rejected at write boundary), got %v", rekeyedCount)
+		t.Errorf("expected rekeyed=1 (superuser skipped during discovery), got %v", rekeyedCount)
 	}
 
 	// Verify ordinary member's key was updated
@@ -3379,8 +3382,8 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion_IntegrationDB(t *test
 	if err != nil {
 		t.Fatalf("Failed to get ordinary user's DEK: %v", err)
 	}
-	if ordinaryDEK != "dek_ordinary_new" {
-		t.Errorf("expected ordinary user's DEK to be updated to 'dek_ordinary_new', got '%s'", ordinaryDEK)
+	if ordinaryDEK != ordinaryNewDEK {
+		t.Errorf("expected ordinary user's DEK to be updated to '%s', got '%s'", ordinaryNewDEK, ordinaryDEK)
 	}
 
 	// Verify superuser's key was NOT updated
@@ -3392,20 +3395,37 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion_IntegrationDB(t *test
 		t.Errorf("expected superuser's DEK to remain 'dek_superuser_old', got '%s'", superuserDEK)
 	}
 
-	// Verify superuser's rekey_needed flag is still TRUE
-	rekeys, err = secretRepo.GetPendingRekeys(ctx, caller.ID)
-	if err != nil {
-		t.Fatalf("Failed to get pending rekeys after submission: %v", err)
+	// Verify superuser's rekey_needed flag is still TRUE via direct DB query
+	var superuserStillNeeded bool
+	if err := db.QueryRowContext(ctx,
+		"SELECT rekey_needed FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+		secret.ID, superuser.ID).Scan(&superuserStillNeeded); err != nil {
+		t.Fatalf("Failed to check superuser's rekey_needed: %v", err)
 	}
-	superuserStillPending := false
-	for _, r := range rekeys {
-		if r.TargetUserID == superuser.ID && r.SecretID == secret.ID {
-			superuserStillPending = true
-			break
-		}
-	}
-	if !superuserStillPending {
+	if !superuserStillNeeded {
 		t.Errorf("expected superuser's rekey_needed to remain TRUE after submission")
+	}
+
+	// Verify audit logs: ordinary member should have a rekey_submit entry
+	var ordinaryAuditCount int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM audit_log WHERE user_id = ? AND action = ? AND secret_id = ?",
+		caller.ID, models.AuditActionRekeySubmit, secret.ID).Scan(&ordinaryAuditCount); err != nil {
+		t.Fatalf("Failed to count audit logs: %v", err)
+	}
+	if ordinaryAuditCount != 1 {
+		t.Errorf("expected 1 rekey_submit audit log for ordinary target, got %d", ordinaryAuditCount)
+	}
+
+	// Verify no audit log for superuser target
+	var superuserAuditCount int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM audit_log WHERE action = ? AND secret_id = ? AND target_user_id = ?",
+		models.AuditActionRekeySubmit, secret.ID, superuser.ID).Scan(&superuserAuditCount); err != nil {
+		t.Fatalf("Failed to count superuser audit logs: %v", err)
+	}
+	if superuserAuditCount != 0 {
+		t.Errorf("expected 0 rekey_submit audit logs for superuser target, got %d", superuserAuditCount)
 	}
 }
 
