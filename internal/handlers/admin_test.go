@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/csv"
 	"encoding/json"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
 	"github.com/opencrr/communityrapidresponse.net/internal/mocks"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
+	"github.com/opencrr/communityrapidresponse.net/internal/services"
 )
 
 type adminTestSuite struct {
@@ -845,6 +847,67 @@ func TestAdminHandler_DeleteUser(t *testing.T) {
 		_, err := suite.userRepo.GetByID(context.Background(), targetUser.ID)
 		if err == nil {
 			t.Error("Expected user to be deleted")
+		}
+	})
+
+	t.Run("deleting a group-banned user orphans the ban with an agreeing fingerprint", func(t *testing.T) {
+		ctx := context.Background()
+		const mfaKey = "01234567890123456789012345678901"
+		const jwtSecret = "test_secret_key_at_least_32_characters_long"
+		suite.handler.SetBlockedEmailKeySource(mfaKey, jwtSecret)
+
+		targetUser := suite.createTestUser("delete_banned", false, false)
+		groupID := "adm-gb-grp-" + targetUser.ID[:8]
+		banID := "adm-gb-" + targetUser.ID[:8]
+		if _, err := suite.db.ExecContext(ctx, "INSERT INTO `groups` (id, name) VALUES (?, 'Admin Ban Group')", groupID); err != nil {
+			t.Fatalf("insert group: %v", err)
+		}
+		if _, err := suite.db.ExecContext(ctx, "INSERT INTO group_blocked_users (id, group_id, user_id, reason) VALUES (?, ?, ?, 'harassment')", banID, groupID, targetUser.ID); err != nil {
+			t.Fatalf("insert ban: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = suite.db.ExecContext(ctx, "DELETE FROM group_blocked_users WHERE id = ?", banID)
+			_, _ = suite.db.ExecContext(ctx, "DELETE FROM `groups` WHERE id = ?", groupID)
+			_, _ = suite.db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", targetUser.ID)
+		})
+
+		req := httptest.NewRequest("DELETE", "/api/v1/admin/users/"+targetUser.ID, nil)
+		q := req.URL.Query()
+		q.Set("id", targetUser.ID)
+		req.URL.RawQuery = q.Encode()
+		claims := &middleware.Claims{UserID: superuser.ID, Email: superuser.Email, IsSuperuser: true}
+		req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+		rec := httptest.NewRecorder()
+		suite.handler.DeleteUser(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected status 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		if _, err := suite.userRepo.GetByID(ctx, targetUser.ID); err == nil {
+			t.Error("Expected users row to be gone")
+		}
+
+		var userID, fp, reason sql.NullString
+		var orphanedAt sql.NullTime
+		if err := suite.db.QueryRowContext(ctx,
+			"SELECT user_id, email_fingerprint, reason, orphaned_at FROM group_blocked_users WHERE id = ?", banID).
+			Scan(&userID, &fp, &reason, &orphanedAt); err != nil {
+			t.Fatalf("ban row should survive: %v", err)
+		}
+		if userID.Valid || !fp.Valid || !strings.HasPrefix(fp.String, "hmac:") || reason.Valid || !orphanedAt.Valid {
+			t.Fatalf("unexpected orphan row: user_id=%v fp=%v reason=%v orphaned_at=%v", userID, fp, reason, orphanedAt)
+		}
+
+		// The admin and auth paths must produce the same fingerprint, or
+		// admin-orphaned bans would never re-attach.
+		authHandler := NewAuthHandler(suite.userRepo, testJWTAuth())
+		authHandler.SetBlockedEmailKeySource(mfaKey, jwtSecret)
+		normalized, err := services.NormalizeEmail(targetUser.Email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := authHandler.blockedEmailFingerprint(normalized); fp.String != want {
+			t.Errorf("admin fingerprint %q != auth fingerprint %q", fp.String, want)
 		}
 	})
 

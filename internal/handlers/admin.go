@@ -38,7 +38,7 @@ func NewAdminHandler(userRepo *database.UserRepository, regionRepo *database.Reg
 
 // SetBlockedEmailKeySource derives the key used to fingerprint deleted users'
 // emails (same derivation as AuthHandler). If not called, a key derived from
-// empty secrets is used.
+// empty secrets is used (same fallback as AuthHandler, so both agree).
 func (h *AdminHandler) SetBlockedEmailKeySource(mfaEncryptionKey, jwtSecret string) {
 	h.emailFingerprintKey = services.DeriveBlockedEmailKey(mfaEncryptionKey, jwtSecret)
 }
@@ -48,14 +48,7 @@ func (h *AdminHandler) blockedEmailFingerprint(user *models.User) string {
 	if key == nil {
 		key = services.DeriveBlockedEmailKey("", "")
 	}
-	var normalizedEmail string
-	if user.EmailNormalized != nil && *user.EmailNormalized != "" {
-		normalizedEmail = *user.EmailNormalized
-	} else if n, err := services.NormalizeEmail(user.Email); err == nil {
-		normalizedEmail = n
-	} else {
-		normalizedEmail = strings.ToLower(strings.TrimSpace(user.Email))
-	}
+	normalizedEmail := services.NormalizedEmailOrFallback(user.Email, user.EmailNormalized)
 	return services.BlockedEmailFingerprint(key, normalizedEmail)
 }
 

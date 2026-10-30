@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -3459,6 +3460,130 @@ func TestGroupHandler_BlockedUserCannotRejoin(t *testing.T) {
 	suite.handler.JoinViaLink(joinRec, joinReq)
 	if joinRec.Code != http.StatusForbidden {
 		t.Fatalf("blocked user join expected 403, got %d: %s", joinRec.Code, joinRec.Body.String())
+	}
+}
+
+// TestGroupHandler_GroupBanSurvivesDeletionAndReregistration verifies that a
+// group ban outlives account deletion and re-attaches when the same email
+// (after normalization) registers again, so the new account still cannot rejoin
+// via invite link or invitation.
+func TestGroupHandler_GroupBanSurvivesDeletionAndReregistration(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	suite.handler.SetRateLimiter(services.NewInMemoryRateLimiter())
+	ctx := context.Background()
+
+	authHandler := NewAuthHandler(suite.userRepo, testJWTAuth())
+	authHandler.SetBlockedEmailKeySource("01234567890123456789012345678901", "test_secret_key_at_least_32_characters_long")
+	_, _ = suite.db.ExecContext(ctx, "DELETE FROM users WHERE username LIKE 'grprereg%'")
+
+	register := func(username, email string) int {
+		body, _ := json.Marshal(map[string]string{"username": username, "email": email, "password": "securepassword123"})
+		req := httptest.NewRequest("POST", "/api/v1/auth/register", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		authHandler.Register(rec, req)
+		return rec.Code
+	}
+	userIDByName := func(username string) string {
+		var id string
+		_ = suite.db.QueryRowContext(ctx, "SELECT id FROM users WHERE username = ?", username).Scan(&id)
+		return id
+	}
+
+	admin := suite.createTestUser("grprereg_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	region := suite.createTestRegion("GrpReregRegion", models.RegionTypeCity, nil)
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name: "Rereg Ban Group", Visibility: "unlisted", RegionIDs: []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create group failed: %v", err)
+	}
+
+	if code := register("grprereg_target", "grprereg_target@rereg.example.com"); code != http.StatusCreated {
+		t.Fatalf("register target: expected 201, got %d", code)
+	}
+	targetID := userIDByName("grprereg_target")
+	defer suite.cleanup([]string{admin.ID, targetID}, []string{region.ID}, []string{group.ID})
+	defer func() {
+		_, _ = suite.db.ExecContext(ctx, "DELETE FROM group_blocked_users WHERE group_id = ?", group.ID)
+		_, _ = suite.db.ExecContext(ctx, "DELETE FROM users WHERE username LIKE 'grprereg%'")
+	}()
+
+	if err := suite.groupRepo.BlockUser(ctx, group.ID, targetID, &admin.ID, nil); err != nil {
+		t.Fatalf("BlockUser failed: %v", err)
+	}
+
+	// Delete the account through the repository with the handler's fingerprint.
+	if err := suite.userRepo.Delete(ctx, targetID, authHandler.blockedEmailFingerprint("grprereg_target@rereg.example.com")); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+
+	// Re-register with a spelling that only matches after normalization.
+	if code := register("grprereg_again", "GrpRereg_Target@REREG.example.com"); code != http.StatusCreated {
+		t.Fatalf("re-register: expected 201, got %d", code)
+	}
+	newID := userIDByName("grprereg_again")
+	if newID == "" || newID == targetID {
+		t.Fatalf("expected a new account, got id %q", newID)
+	}
+
+	var fp sql.NullString
+	var orphanedAt sql.NullTime
+	if err := suite.db.QueryRowContext(ctx,
+		"SELECT email_fingerprint, orphaned_at FROM group_blocked_users WHERE group_id = ? AND user_id = ?", group.ID, newID).
+		Scan(&fp, &orphanedAt); err != nil {
+		t.Fatalf("ban should have re-attached to the new account: %v", err)
+	}
+	if fp.Valid || orphanedAt.Valid {
+		t.Errorf("re-attached ban should clear fingerprint and orphaned_at, got fp=%v orphaned_at=%v", fp, orphanedAt)
+	}
+	newUser, err := suite.userRepo.GetByID(ctx, newID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Invite link join → 403.
+	link, err := suite.groupRepo.CreateInviteLink(ctx, group.ID, admin.ID, &models.CreateInviteLinkRequest{})
+	if err != nil {
+		t.Fatalf("CreateInviteLink failed: %v", err)
+	}
+	joinBody, _ := json.Marshal(map[string]string{"token": link.Token})
+	joinReq := httptest.NewRequest("POST", "/groups/join", bytes.NewReader(joinBody))
+	joinReq.Header.Set("Content-Type", "application/json")
+	joinReq = joinReq.WithContext(middleware.ContextWithUser(joinReq.Context(), suite.claimsForUser(newUser)))
+	joinRec := httptest.NewRecorder()
+	suite.handler.JoinViaLink(joinRec, joinReq)
+	if joinRec.Code != http.StatusForbidden {
+		t.Errorf("invite link join expected 403, got %d: %s", joinRec.Code, joinRec.Body.String())
+	}
+
+	// Invitation accept → 403.
+	inv, err := suite.groupRepo.CreateInvitation(ctx, group.ID, newID, admin.ID)
+	if err != nil {
+		t.Fatalf("CreateInvitation failed: %v", err)
+	}
+	acceptBody, _ := json.Marshal(models.RespondToGroupInvitationRequest{Accept: true})
+	acceptReq := httptest.NewRequest("POST", "/groups/invitations/"+inv.ID+"/respond", bytes.NewReader(acceptBody))
+	acceptReq.Header.Set("Content-Type", "application/json")
+	q := acceptReq.URL.Query()
+	q.Set("id", inv.ID)
+	acceptReq.URL.RawQuery = q.Encode()
+	acceptReq = acceptReq.WithContext(middleware.ContextWithUser(acceptReq.Context(), suite.claimsForUser(newUser)))
+	acceptRec := httptest.NewRecorder()
+	suite.handler.RespondToInvitation(acceptRec, acceptReq)
+	if acceptRec.Code != http.StatusForbidden {
+		t.Errorf("invitation accept expected 403, got %d: %s", acceptRec.Code, acceptRec.Body.String())
+	}
+
+	// A different email gets no ban.
+	if code := register("grprereg_other", "grprereg_other@rereg.example.com"); code != http.StatusCreated {
+		t.Fatalf("register other: expected 201, got %d", code)
+	}
+	otherID := userIDByName("grprereg_other")
+	if blocked, _ := suite.groupRepo.IsUserBlockedFromGroup(ctx, group.ID, otherID); blocked {
+		t.Error("a different email must not inherit the ban")
 	}
 }
 

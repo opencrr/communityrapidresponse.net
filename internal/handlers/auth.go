@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -75,7 +74,7 @@ type AuthHandler struct {
 
 // SetBlockedEmailKeySource derives the key used to fingerprint soft-deleted users'
 // emails from the MFA encryption key (or the JWT secret when that is empty).
-// If not called, the key is derived from the handler's JWT secret.
+// If not called, a key derived from empty secrets is used (same as AdminHandler).
 func (h *AuthHandler) SetBlockedEmailKeySource(mfaEncryptionKey, jwtSecret string) {
 	h.emailFingerprintKey = services.DeriveBlockedEmailKey(mfaEncryptionKey, jwtSecret)
 }
@@ -83,7 +82,7 @@ func (h *AuthHandler) SetBlockedEmailKeySource(mfaEncryptionKey, jwtSecret strin
 func (h *AuthHandler) blockedEmailFingerprint(normalizedEmail string) string {
 	key := h.emailFingerprintKey
 	if key == nil {
-		key = services.DeriveBlockedEmailKey("", h.jwtSecret)
+		key = services.DeriveBlockedEmailKey("", "")
 	}
 	return services.BlockedEmailFingerprint(key, normalizedEmail)
 }
@@ -1105,14 +1104,7 @@ func (h *AuthHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 		}), "account_deleted")
 	}
 
-	var normalizedEmail string
-	if user.EmailNormalized != nil && *user.EmailNormalized != "" {
-		normalizedEmail = *user.EmailNormalized
-	} else if n, nerr := services.NormalizeEmail(user.Email); nerr == nil {
-		normalizedEmail = n
-	} else {
-		normalizedEmail = strings.ToLower(strings.TrimSpace(user.Email))
-	}
+	normalizedEmail := services.NormalizedEmailOrFallback(user.Email, user.EmailNormalized)
 	fingerprint := h.blockedEmailFingerprint(normalizedEmail)
 
 	if isBlocked {

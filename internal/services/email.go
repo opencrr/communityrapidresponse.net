@@ -90,6 +90,19 @@ func BlockedEmailFingerprint(key []byte, normalizedEmail string) string {
 	return "hmac:" + hex.EncodeToString(mac.Sum(nil))
 }
 
+// NormalizedEmailOrFallback returns the stored normalized email when present,
+// otherwise normalizes email, falling back to a trimmed lowercase form if
+// normalization fails. Used to derive the email fingerprint for deleted users.
+func NormalizedEmailOrFallback(email string, stored *string) string {
+	if stored != nil && *stored != "" {
+		return *stored
+	}
+	if n, err := NormalizeEmail(email); err == nil {
+		return n
+	}
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
 // NormalizeEmail normalizes an email address for duplicate detection.
 // It rejects '+' aliases, normalizes googlemail.com to gmail.com,
 // and removes dots from Gmail local parts.
