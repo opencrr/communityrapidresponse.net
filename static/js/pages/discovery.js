@@ -8,7 +8,7 @@
  */
 
 import { browseGroups } from '../api/groups.js';
-import { isVouchVerified } from '../utils/store.js';
+import { isPostcardVerified } from '../utils/store.js';
 import toast from '../components/toast.js';
 import { escapeHtml } from '../utils/html.js';
 
@@ -53,8 +53,8 @@ export async function render(container) {
         </div>
     `;
 
-    // Show create button for vouch-verified users
-    if (isVouchVerified()) {
+    // Show create button for address-verified users
+    if (isPostcardVerified()) {
         const createBtn = document.getElementById('create-group-btn');
         if (createBtn) createBtn.style.display = '';
     }

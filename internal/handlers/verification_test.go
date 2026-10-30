@@ -244,7 +244,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 	defer suite.cleanup(user.ID)
 	defer suite.cleanupRegions(region.ID)
 
-	t.Run("postcard request requires vouch verification", func(t *testing.T) {
+	t.Run("user without vouch or postcard verification can request postcard", func(t *testing.T) {
 		suite.postgridService.Reset()
 		suite.mapboxService.Reset()
 
@@ -267,6 +267,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 			Email:            user.Email,
 			VerificationTier: models.TierUnverified,
 			VouchVerified:    false,
+			PostcardVerified: false,
 		}
 		ctx := middleware.ContextWithUser(req.Context(), claims)
 		req = req.WithContext(ctx)
@@ -274,9 +275,14 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 		rec := httptest.NewRecorder()
 		suite.handler.RequestPostcardVerification(rec, req)
 
-		if rec.Code != http.StatusForbidden {
-			t.Errorf("Expected status 403 for non-vouch-verified user, got %d: %s", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusCreated {
+			t.Errorf("Expected status 201 for unverified user, got %d: %s", rec.Code, rec.Body.String())
 		}
+		if strings.Contains(rec.Body.String(), "vouch_required") {
+			t.Errorf("Unexpected vouch_required response: %s", rec.Body.String())
+		}
+
+		_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE user_id = ?", user.ID)
 	})
 
 	t.Run("successful postcard verification request", func(t *testing.T) {
@@ -297,7 +303,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 		req := httptest.NewRequest("POST", "/api/v1/verification/postcard/request", bytes.NewReader(bodyBytes))
 		req.Header.Set("Content-Type", "application/json")
 
-		// Vouch-verified user (postcard requires vouch first)
+		// Vouch-verified user
 		claims := &middleware.Claims{
 			UserID:           user.ID,
 			Email:            user.Email,
