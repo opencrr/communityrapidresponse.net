@@ -82,7 +82,7 @@ func TestAuditScrubOnAccountDeletion(t *testing.T) {
 			if soft {
 				err = users.SoftDelete(ctx, target.ID, "scrub-uuid-"+target.ID[:8], "hmac:"+target.ID)
 			} else {
-				err = users.Delete(ctx, target.ID)
+				err = users.Delete(ctx, target.ID, "")
 			}
 			if err != nil {
 				t.Fatalf("delete: %v", err)

@@ -101,6 +101,9 @@ func main() {
 	// Start audit log cleanup worker (runs every 24 hours, retains 90 days)
 	auditRepo.StartCleanupWorker(context.Background(), 24*time.Hour, 90*24*time.Hour)
 
+	// Start orphaned group ban cleanup worker (runs every 24 hours)
+	userRepo.StartOrphanedGroupBanCleanupWorker(context.Background(), 24*time.Hour, time.Duration(cfg.GroupBan.OrphanRetentionDays)*24*time.Hour)
+
 	// Start secret proposal expiration worker (runs every hour)
 	secretUpdateProposalRepo.StartExpirationWorker(context.Background(), time.Hour)
 
@@ -241,6 +244,7 @@ func main() {
 		auditRepo,
 	)
 	adminHandler := handlers.NewAdminHandler(userRepo, regionRepo, auditRepo)
+	adminHandler.SetBlockedEmailKeySource(cfg.MFA.EncryptionKey, cfg.JWT.Secret)
 
 	// Initialize NCES service for lazy-loading district boundaries
 	ncesService := services.NewNCESService()

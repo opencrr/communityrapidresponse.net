@@ -185,6 +185,7 @@ func validDevConfig() *Config {
 			Backend: EmailBackendMock,
 		},
 		MailProvider: MailProviderLob,
+		GroupBan:     GroupBanConfig{OrphanRetentionDays: 365},
 		Notification: NotificationConfig{
 			RetentionDays: 90,
 		},
@@ -225,6 +226,7 @@ func validProdConfig() *Config {
 			Enabled:        true,
 			SendGridAPIKey: "sg-api-key",
 		},
+		GroupBan: GroupBanConfig{OrphanRetentionDays: 365},
 		Notification: NotificationConfig{
 			RetentionDays: 90,
 		},
@@ -480,6 +482,7 @@ func TestValidate(t *testing.T) {
 				Enabled:        true,
 				SendGridAPIKey: "sg-api-key",
 			},
+			GroupBan: GroupBanConfig{OrphanRetentionDays: 365},
 			Notification: NotificationConfig{
 				RetentionDays: 90,
 			},
@@ -526,6 +529,7 @@ func TestValidate(t *testing.T) {
 				Enabled:        true,
 				SendGridAPIKey: "sg-api-key",
 			},
+			GroupBan: GroupBanConfig{OrphanRetentionDays: 365},
 			Notification: NotificationConfig{
 				RetentionDays: 90,
 			},
@@ -681,6 +685,7 @@ func TestValidate(t *testing.T) {
 			JWT:          JWTConfig{Secret: ""},
 			Email:        EmailConfig{Backend: EmailBackendMock},
 			MailProvider: MailProviderLob,
+			GroupBan:     GroupBanConfig{OrphanRetentionDays: 365},
 			Notification: NotificationConfig{RetentionDays: 90},
 		}
 		err := cfg.Validate()
@@ -846,4 +851,22 @@ func TestConsensusConfig_RequiredVotes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGroupBanConfig_OrphanRetentionValidation(t *testing.T) {
+	t.Run("default is 365", func(t *testing.T) {
+		os.Unsetenv("GROUP_BAN_ORPHAN_RETENTION_DAYS")
+		cfg := Load()
+		if cfg.GroupBan.OrphanRetentionDays != 365 {
+			t.Errorf("expected default 365, got %d", cfg.GroupBan.OrphanRetentionDays)
+		}
+	})
+	t.Run("zero is rejected", func(t *testing.T) {
+		t.Setenv("GROUP_BAN_ORPHAN_RETENTION_DAYS", "0")
+		cfg := Load()
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), "GROUP_BAN_ORPHAN_RETENTION_DAYS") {
+			t.Errorf("expected error mentioning GROUP_BAN_ORPHAN_RETENTION_DAYS, got %v", err)
+		}
+	})
 }

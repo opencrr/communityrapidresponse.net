@@ -14,6 +14,7 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
+	"github.com/opencrr/communityrapidresponse.net/internal/services"
 )
 
 // AdminHandler handles admin-only endpoints
@@ -22,6 +23,8 @@ type AdminHandler struct {
 	regionRepo  *database.RegionRepository
 	auditRepo   *database.AuditRepository
 	statusCache *middleware.UserStatusCache
+
+	emailFingerprintKey []byte
 }
 
 // NewAdminHandler creates a new admin handler
@@ -31,6 +34,29 @@ func NewAdminHandler(userRepo *database.UserRepository, regionRepo *database.Reg
 		regionRepo: regionRepo,
 		auditRepo:  auditRepo,
 	}
+}
+
+// SetBlockedEmailKeySource derives the key used to fingerprint deleted users'
+// emails (same derivation as AuthHandler). If not called, a key derived from
+// empty secrets is used.
+func (h *AdminHandler) SetBlockedEmailKeySource(mfaEncryptionKey, jwtSecret string) {
+	h.emailFingerprintKey = services.DeriveBlockedEmailKey(mfaEncryptionKey, jwtSecret)
+}
+
+func (h *AdminHandler) blockedEmailFingerprint(user *models.User) string {
+	key := h.emailFingerprintKey
+	if key == nil {
+		key = services.DeriveBlockedEmailKey("", "")
+	}
+	var normalizedEmail string
+	if user.EmailNormalized != nil && *user.EmailNormalized != "" {
+		normalizedEmail = *user.EmailNormalized
+	} else if n, err := services.NormalizeEmail(user.Email); err == nil {
+		normalizedEmail = n
+	} else {
+		normalizedEmail = strings.ToLower(strings.TrimSpace(user.Email))
+	}
+	return services.BlockedEmailFingerprint(key, normalizedEmail)
 }
 
 // SetStatusCache sets the user status cache for immediate cache eviction
@@ -480,7 +506,7 @@ func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Delete the user
-	if err := h.userRepo.Delete(r.Context(), userID); err != nil {
+	if err := h.userRepo.Delete(r.Context(), userID, h.blockedEmailFingerprint(user)); err != nil {
 		writeServerError(w, r, err, "Failed to delete user", "admin", "delete_user")
 		return
 	}
