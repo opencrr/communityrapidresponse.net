@@ -181,7 +181,10 @@ func (h *SchoolHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 // Join handles POST /api/v1/schools/:id/join (auth required)
-// If a group exists for this school, join it. Otherwise create one.
+// School groups are invite-only. If a group already exists for this school, no one
+// (superusers included) is added: the response is 409 "invite_required" with the
+// group's id. Otherwise a postcard-verified user (or superuser) creates the group
+// and becomes its founder/admin.
 func (h *SchoolHandler) Join(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetUserFromContext(r.Context())
 	if claims == nil {
@@ -214,12 +217,8 @@ func (h *SchoolHandler) Join(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if existingGroup != nil {
-		// Joining existing group requires vouch verification (read access) or superuser
-		if !claims.VouchVerified && !claims.IsSuperuser {
-			writeError(w, http.StatusForbidden, "verification_required", "Vouch verification required to join school groups")
-			return
-		}
-		h.joinExistingSchoolGroup(w, r, claims, schoolID, existingGroup)
+		// School groups are invite-only: nobody joins directly, superusers included.
+		writeSchoolInviteRequired(w, existingGroup.ID)
 		return
 	}
 
@@ -251,14 +250,9 @@ func (h *SchoolHandler) Join(w http.ResponseWriter, r *http.Request) {
 	newGroup, err := h.groupRepo.Create(r.Context(), createReq, claims.UserID)
 	if err != nil {
 		// Race condition: another request may have created the group between lookup and create.
-		// If this is a duplicate key error on school_id, re-read and join the existing group.
+		// If this is a duplicate key error on school_id, re-read and report the existing group.
 		var mysqlErr *mysql.MySQLError
 		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
-			// Re-check vouch/superuser requirement for the race recovery path
-			if !claims.VouchVerified && !claims.IsSuperuser {
-				writeError(w, http.StatusForbidden, "verification_required", "Vouch verification required to join school groups")
-				return
-			}
 			existingGroup, rereadErr := h.groupRepo.GetBySchoolID(r.Context(), schoolID)
 			if rereadErr != nil {
 				writeServerError(w, r, rereadErr, "Failed to re-check school group after create race", "school", "join_school")
@@ -268,7 +262,7 @@ func (h *SchoolHandler) Join(w http.ResponseWriter, r *http.Request) {
 				writeServerError(w, r, err, "Failed to create school group and existing group not found after race", "school", "create_school_group")
 				return
 			}
-			h.joinExistingSchoolGroup(w, r, claims, schoolID, existingGroup)
+			writeSchoolInviteRequired(w, existingGroup.ID)
 			return
 		}
 		writeServerError(w, r, err, "Failed to create school group", "school", "create_school_group")
@@ -293,34 +287,12 @@ func (h *SchoolHandler) Join(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// joinExistingSchoolGroup handles joining an existing school group with transactional validation and audit logging.
-func (h *SchoolHandler) joinExistingSchoolGroup(w http.ResponseWriter, r *http.Request, claims *middleware.Claims, schoolID string, group *models.Group) {
-	err := h.groupRepo.JoinGroupTransactional(r.Context(), group.ID, claims.UserID)
-	if err != nil {
-		switch {
-		case errors.Is(err, database.ErrUserBlockedFromGroup):
-			writeError(w, http.StatusForbidden, "blocked", "You cannot join this group")
-		case errors.Is(err, database.ErrGroupAlreadyMember):
-			writeError(w, http.StatusConflict, "already_member", "You are already a member of this school's group")
-		default:
-			writeServerError(w, r, err, "Failed to join school group", "school", "join_school")
-		}
-		return
-	}
-
-	// Audit log
-	if h.auditRepo != nil {
-		resourceType := "group"
-		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionSchoolJoined, &resourceType, &group.ID, map[string]interface{}{
-			"school_id": schoolID,
-			"group_id":  group.ID,
-		}), "school_joined")
-	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"group_id":  group.ID,
-		"school_id": schoolID,
-		"status":    "joined",
+// writeSchoolInviteRequired responds 409 invite_required for a school that already has a group.
+func writeSchoolInviteRequired(w http.ResponseWriter, groupID string) {
+	writeJSON(w, http.StatusConflict, map[string]interface{}{
+		"error":    "invite_required",
+		"message":  "This school already has a group. Ask one of its admins for an invite link.",
+		"group_id": groupID,
 	})
 }
 

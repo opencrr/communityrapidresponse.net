@@ -117,6 +117,9 @@ function renderSchoolDetail(container, school) {
     }
 }
 
+const INVITE_REQUIRED_MESSAGE =
+    'This school already has a group. Ask one of its admins for an invite link to join.';
+
 /**
  * Render the group section (link to existing group or join button)
  */
@@ -126,7 +129,7 @@ function renderGroupSection(school, hasGroup) {
             <div class="card" style="margin-top: var(--space-4);">
                 <div class="card__body text-center">
                     <p style="color: var(--color-gray-600); margin-bottom: var(--space-3);">
-                        This school has a community group. View it for members, signal groups, and vouching.
+                        ${INVITE_REQUIRED_MESSAGE}
                     </p>
                     <a href="/groups/${escapeHtml(encodeURIComponent(school.group_id))}" class="btn btn--primary" data-link>View Group</a>
                 </div>
@@ -138,7 +141,7 @@ function renderGroupSection(school, hasGroup) {
         <div class="card" style="margin-top: var(--space-4);">
             <div class="card__body text-center">
                 <p style="color: var(--color-gray-600); margin-bottom: var(--space-3);">
-                    No community group exists for this school yet. Join to create one and start building your school community.
+                    No community group exists for this school yet. Start the group to begin building your school community.
                 </p>
                 <button class="btn btn--primary" id="join-btn">Join School</button>
             </div>
@@ -209,16 +212,27 @@ function bindEvents(school) {
                     if (container) renderSchoolDetail(container, updatedSchool);
                 }
             } catch (error) {
-                if (error.data?.error === 'verification_required') {
+                if (error.data?.error === 'invite_required') {
+                    // Group already exists; joining is by invite only. Neutral, not an error.
+                    const cardBody = joinBtn.closest('.card__body');
+                    if (cardBody) {
+                        const message = error.data?.message || INVITE_REQUIRED_MESSAGE;
+                        cardBody.innerHTML = `
+                            <p style="color: var(--color-gray-600); margin-bottom: 0;">
+                                ${escapeHtml(message)}
+                            </p>
+                        `;
+                    }
+                } else if (error.data?.error === 'verification_required') {
                     // Show verification required message with link to verification page
                     const cardBody = joinBtn.closest('.card__body');
                     if (cardBody) {
-                        const message = error.data?.message || 'You need to verify your identity to join school groups.';
+                        const message = error.data?.message || 'You need to verify your address to start a school group.';
                         cardBody.innerHTML = `
                             <p style="color: var(--color-red-600); margin-bottom: var(--space-3);">
                                 ${escapeHtml(message)}
                             </p>
-                            <a href="/verify" class="btn btn--primary" data-link>Verify Your Identity</a>
+                            <a href="/verify" class="btn btn--primary" data-link>Verify Your Address</a>
                         `;
                     }
                 } else {
