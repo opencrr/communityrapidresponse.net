@@ -3696,7 +3696,7 @@ func TestInsertMembershipPlaceholders_RealCallPath(t *testing.T) {
 	}()
 
 	// Use AddMember (real code path) to add ordinary member - should get placeholder
-	if err := groupRepo.AddMember(ctx, group.ID, ordinaryMember.ID, false); err != nil {
+	if err := groupRepo.AddMember(ctx, group.ID, ordinaryMember.ID, false, false); err != nil {
 		t.Fatalf("Failed to add ordinary member: %v", err)
 	}
 
@@ -3711,7 +3711,7 @@ func TestInsertMembershipPlaceholders_RealCallPath(t *testing.T) {
 	}
 
 	// Use AddMember (real code path) to add superuser - should NOT get placeholder
-	if err := groupRepo.AddMember(ctx, group.ID, superuserMember.ID, false); err != nil {
+	if err := groupRepo.AddMember(ctx, group.ID, superuserMember.ID, false, false); err != nil {
 		t.Fatalf("Failed to add superuser: %v", err)
 	}
 
