@@ -3194,7 +3194,7 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion(t *testing.T) {
 	superuserDEK := generateTestWrappedDEK()
 
 	// Pending set: (secret-1, ordinary) and (secret-2, superuser)
-	// Both offered to the caller for rekey, but write boundary should reject superuser
+	// The mock returns both pairs; the superuser's UPDATE affects 0 rows and must not be counted
 	suite.secretMock.ExpectQuery("SELECT DISTINCT esk_need.secret_id").
 		WithArgs("user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"secret_id", "target_user_id", "target_public_key", "caller_wrapped_dek", "group_id", "group_name", "connection_id"}).
@@ -3206,12 +3206,12 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion(t *testing.T) {
 		WithArgs(ordinaryDEK, sqlmock.AnyArg(), "secret-1", "ordinary-user", "ordinary-user").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	// Superuser rekey fails at write boundary (no UPDATE should succeed)
+	// Mocked 0-row UPDATE for the superuser pair
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
 		WithArgs(superuserDEK, sqlmock.AnyArg(), "secret-2", "superuser-user", "superuser-user").
 		WillReturnResult(sqlmock.NewResult(0, 0)) // 0 rows affected = rejection
 
-	// Audit log only for ordinary member (superuser submission rejected at write boundary)
+	// Audit log only for ordinary member (0-row update is not audited)
 	suite.keyMock.ExpectExec("INSERT INTO audit_log").
 		WithArgs(sqlmock.AnyArg(), "user-123", models.AuditActionRekeySubmit, nil, "secret-1", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -3237,9 +3237,9 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected rekeyed to be a number, got %T", body["rekeyed"])
 	}
-	// Only ordinary member succeeds; superuser rejection at write boundary doesn't add to rekeyed count
+	// Only ordinary member succeeds; a 0-row UPDATE is not counted
 	if int(rekeyedCount) != 1 {
-		t.Errorf("expected rekeyed=1 (superuser rejected at write boundary), got %v", rekeyedCount)
+		t.Errorf("expected rekeyed=1 (0-row update not counted), got %v", rekeyedCount)
 	}
 
 	if err := suite.secretMock.ExpectationsWereMet(); err != nil {
@@ -3251,7 +3251,9 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion(t *testing.T) {
 }
 
 // TestEncryptionHandler_SubmitRekeys_SuperuserExclusion_IntegrationDB tests the handler with real DB predicates
-// It verifies that superusers are rejected at the write boundary even when promoted after discovery
+// It verifies that a target promoted to superuser after the caller fetched its pending list is skipped:
+// the handler's fresh pending-set check drops the pair before SubmitRekey runs (the SQL write-boundary
+// guard itself is covered by TestSubmitRekey_PromotionRace).
 func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion_IntegrationDB(t *testing.T) {
 	db := testDB(t)
 	if db == nil {
@@ -3409,8 +3411,9 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion_IntegrationDB(t *test
 	// Verify audit logs: ordinary member should have a rekey_submit entry
 	var ordinaryAuditCount int
 	if err := db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM audit_log WHERE user_id = ? AND action = ? AND secret_id = ?",
-		caller.ID, models.AuditActionRekeySubmit, secret.ID).Scan(&ordinaryAuditCount); err != nil {
+		"SELECT COUNT(*) FROM audit_log WHERE user_id = ? AND action = ? AND resource_id = ? "+
+			"AND JSON_UNQUOTE(JSON_EXTRACT(details, '$.target_user_id')) = ?",
+		caller.ID, models.AuditActionRekeySubmit, secret.ID, ordinary.ID).Scan(&ordinaryAuditCount); err != nil {
 		t.Fatalf("Failed to count audit logs: %v", err)
 	}
 	if ordinaryAuditCount != 1 {
@@ -3420,7 +3423,8 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion_IntegrationDB(t *test
 	// Verify no audit log for superuser target
 	var superuserAuditCount int
 	if err := db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM audit_log WHERE action = ? AND secret_id = ? AND target_user_id = ?",
+		"SELECT COUNT(*) FROM audit_log WHERE action = ? AND resource_id = ? "+
+			"AND JSON_UNQUOTE(JSON_EXTRACT(details, '$.target_user_id')) = ?",
 		models.AuditActionRekeySubmit, secret.ID, superuser.ID).Scan(&superuserAuditCount); err != nil {
 		t.Fatalf("Failed to count superuser audit logs: %v", err)
 	}
