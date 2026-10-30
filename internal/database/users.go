@@ -770,8 +770,9 @@ func (r *UserRepository) SetPostcardVerifiedTx(ctx context.Context, tx *sql.Tx, 
 }
 
 // softDeleteClearStmts lists the user-referencing columns removed on soft delete,
-// mirroring ON DELETE CASCADE. Block-enforcement tables (blocked_users,
-// school_blocked_users, group_blocked_users) are deliberately absent.
+// mirroring ON DELETE CASCADE. Only platform-blocked users (users.is_blocked)
+// are soft-deleted; the legacy block tables (blocked_users, school_blocked_users)
+// and group_blocked_users are deliberately absent.
 var softDeleteClearStmts = []string{
 	"DELETE FROM user_regions WHERE user_id = ?",
 	"DELETE FROM admin_boundaries WHERE user_id = ?",
@@ -886,22 +887,12 @@ func (r *UserRepository) ExistsByNormalizedEmail(ctx context.Context, normalized
 	return exists, err
 }
 
-// IsUserBlockedAnywhere checks if a user is blocked in any context (global, region, school, or group).
-// Blocked users take the soft-delete path to preserve block enforcement data.
-func (r *UserRepository) IsUserBlockedAnywhere(ctx context.Context, userID string) (bool, error) {
-	query := `
-		SELECT EXISTS(
-			SELECT 1 FROM users WHERE id = ? AND is_blocked = TRUE
-			UNION ALL
-			SELECT 1 FROM blocked_users WHERE user_id = ?
-			UNION ALL
-			SELECT 1 FROM school_blocked_users WHERE user_id = ?
-			UNION ALL
-			SELECT 1 FROM group_blocked_users WHERE user_id = ?
-		)
-	`
+// IsPlatformBlocked reports whether the user is blocked platform-wide
+// (users.is_blocked = TRUE, set by a superuser). Only platform-blocked users
+// take the soft-delete path on account deletion; group bans do not.
+func (r *UserRepository) IsPlatformBlocked(ctx context.Context, userID string) (bool, error) {
 	var isBlocked bool
-	err := r.db.QueryRowContext(ctx, query, userID, userID, userID, userID).Scan(&isBlocked)
+	err := r.db.QueryRowContext(ctx, `SELECT is_blocked FROM users WHERE id = ?`, userID).Scan(&isBlocked)
 	if err != nil {
 		return false, err
 	}

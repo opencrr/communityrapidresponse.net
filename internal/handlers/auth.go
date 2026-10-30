@@ -1086,7 +1086,7 @@ func (h *AuthHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Determine deletion strategy
-	isBlocked, err := h.userRepo.IsUserBlockedAnywhere(r.Context(), user.ID)
+	isBlocked, err := h.userRepo.IsPlatformBlocked(r.Context(), user.ID)
 	if err != nil {
 		writeServerError(w, r, err, "Failed to check block status", "auth", "delete_account")
 		return
