@@ -437,6 +437,7 @@ func (r *EncryptedSecretRepository) GetUsersWithSharedSecrets(ctx context.Contex
 // GetPendingGroupRotations returns secrets where the caller is a surviving recipient of a group/connection
 // member-removal rotation. Each entry includes the caller's wrapped DEK (to decrypt the old payload)
 // and the full list of current recipients to re-wrap the fresh DEK for.
+// Excludes superusers from the recipient set.
 func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context, callerUserID string) ([]PendingGroupRotation, error) {
 	query := `
 		SELECT es.id, es.encrypted_payload, es.encryption_iv,
@@ -448,10 +449,12 @@ func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context
 		INNER JOIN encrypted_secrets es ON esk_self.secret_id = es.id
 		INNER JOIN encrypted_secret_keys esk_all ON esk_all.secret_id = es.id
 		INNER JOIN user_encryption_keys uek ON esk_all.user_id = uek.user_id
+		INNER JOIN users u ON esk_all.user_id = u.id
 		LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
 		WHERE esk_self.user_id = ?
 		AND esk_self.group_rotation_pending = TRUE
 		AND esk_self.wrapped_dek != ''
+		AND u.is_superuser = FALSE
 		ORDER BY es.id, esk_all.user_id
 	`
 
@@ -512,14 +515,17 @@ func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context
 // must EXACTLY match the authoritative current-recipient set for the secret (every surviving recipient,
 // including the caller, and no one else). This prevents a survivor from dropping other survivors
 // (locking them out of the re-encrypted payload) or re-granting access to a removed/arbitrary user.
+// Excludes superusers to prevent wrapped secrets delivery to superusers.
 // All checks and the destructive delete/re-insert run in a single transaction to avoid TOCTOU races.
 func (r *EncryptedSecretRepository) SubmitGroupRotation(ctx context.Context, secretID, callerUserID, payload, iv string, wrappedKeys []models.WrappedKeyEntry) error {
 	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
 		// 1. The caller must be a flagged survivor of a pending group rotation for this secret.
+		// Exclude superusers from performing group rotation submissions.
 		var count int
 		if err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM encrypted_secret_keys
-			WHERE secret_id = ? AND user_id = ? AND group_rotation_pending = TRUE
+			SELECT COUNT(*) FROM encrypted_secret_keys esk
+			INNER JOIN users u ON esk.user_id = u.id
+			WHERE esk.secret_id = ? AND esk.user_id = ? AND esk.group_rotation_pending = TRUE AND u.is_superuser = FALSE
 		`, secretID, callerUserID).Scan(&count); err != nil {
 			return fmt.Errorf("check pending group rotation: %w", err)
 		}
@@ -528,7 +534,12 @@ func (r *EncryptedSecretRepository) SubmitGroupRotation(ctx context.Context, sec
 		}
 
 		// 2. Load the authoritative current-recipient set (rows survive after removed members were deleted).
-		rows, err := tx.QueryContext(ctx, `SELECT user_id FROM encrypted_secret_keys WHERE secret_id = ?`, secretID)
+		// Excludes superusers to prevent wrapped secrets delivery to superusers.
+		rows, err := tx.QueryContext(ctx, `
+			SELECT esk.user_id FROM encrypted_secret_keys esk
+			INNER JOIN users u ON esk.user_id = u.id
+			WHERE esk.secret_id = ? AND u.is_superuser = FALSE
+		`, secretID)
 		if err != nil {
 			return fmt.Errorf("load current recipients: %w", err)
 		}
@@ -584,8 +595,9 @@ func (r *EncryptedSecretRepository) SubmitGroupRotation(ctx context.Context, sec
 		for _, wk := range wrappedKeys {
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at)
-				VALUES (?, ?, ?, ?)
-			`, secretID, wk.UserID, wk.WrappedDEK, now); err != nil {
+				SELECT ?, ?, ?, ?
+				WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = ? AND is_superuser = TRUE)
+			`, secretID, wk.UserID, wk.WrappedDEK, now, wk.UserID); err != nil {
 				return fmt.Errorf("insert wrapped key for user %s: %w", wk.UserID, err)
 			}
 		}
