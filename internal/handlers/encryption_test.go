@@ -1189,11 +1189,11 @@ func TestEncryptionHandler_SubmitRekeys_Success(t *testing.T) {
 			AddRow("secret-2", "target-user-2", "pub-2", "caller-dek-2", "group-2", "Group 2", nil))
 
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-user-1").
+		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-user-1", "target-user-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek2, sqlmock.AnyArg(), "secret-2", "target-user-2").
+		WithArgs(dek2, sqlmock.AnyArg(), "secret-2", "target-user-2", "target-user-2").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Audit log expectations for the two rekey submissions
@@ -1318,14 +1318,14 @@ func TestEncryptionHandler_SubmitRekeys_PartialFailures(t *testing.T) {
 
 	// First entry: in pending set, succeeds
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-1").
+		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-1", "target-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Second entry: skipped (empty SecretID) — no UPDATE
 
 	// Third entry: in pending set, but DB returns error on update
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek3, sqlmock.AnyArg(), "secret-3", "target-3").
+		WithArgs(dek3, sqlmock.AnyArg(), "secret-3", "target-3", "target-3").
 		WillReturnError(context.DeadlineExceeded)
 
 	// Audit log expectation only for the first (successful) entry
@@ -3126,6 +3126,69 @@ func TestEncryptionHandler_SubmitRekeys_WrongLengthWrappedKey(t *testing.T) {
 	body := parseResponseBody(t, recorder)
 	if body["error"] != "invalid_wrapped_key" {
 		t.Errorf("expected invalid_wrapped_key error, got %v", body["error"])
+	}
+}
+
+func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	ordinaryDEK := generateTestWrappedDEK()
+	superuserDEK := generateTestWrappedDEK()
+
+	// Pending set: (secret-1, ordinary) and (secret-2, superuser)
+	// Both offered to the caller for rekey, but write boundary should reject superuser
+	suite.secretMock.ExpectQuery("SELECT DISTINCT esk_need.secret_id").
+		WithArgs("user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"secret_id", "target_user_id", "target_public_key", "caller_wrapped_dek", "group_id", "group_name", "connection_id"}).
+			AddRow("secret-1", "ordinary-user", "pub-ord", "caller-dek-1", "group-1", "Group 1", nil).
+			AddRow("secret-2", "superuser-user", "pub-su", "caller-dek-2", "group-2", "Group 2", nil))
+
+	// Ordinary member rekey succeeds
+	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
+		WithArgs(ordinaryDEK, sqlmock.AnyArg(), "secret-1", "ordinary-user", "ordinary-user").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	// Superuser rekey fails at write boundary (no UPDATE should succeed)
+	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
+		WithArgs(superuserDEK, sqlmock.AnyArg(), "secret-2", "superuser-user", "superuser-user").
+		WillReturnResult(sqlmock.NewResult(0, 0)) // 0 rows affected = rejection
+
+	// Audit log only for ordinary member (superuser submission rejected at write boundary)
+	suite.keyMock.ExpectExec("INSERT INTO audit_log").
+		WithArgs(sqlmock.AnyArg(), "user-123", models.AuditActionRekeySubmit, nil, "secret-1", sqlmock.AnyArg(), nil, nil, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
+		Rekeys: []models.RekeyEntry{
+			{SecretID: "secret-1", TargetUserID: "ordinary-user", WrappedDEK: ordinaryDEK},
+			{SecretID: "secret-2", TargetUserID: "superuser-user", WrappedDEK: superuserDEK},
+		},
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/rekey", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.SubmitRekeys(recorder, req)
+
+	if recorder.Code != http.StatusOK {
+		t.Errorf("expected status %d, got %d", http.StatusOK, recorder.Code)
+	}
+
+	body := parseResponseBody(t, recorder)
+	rekeyedCount, ok := body["rekeyed"].(float64)
+	if !ok {
+		t.Fatalf("expected rekeyed to be a number, got %T", body["rekeyed"])
+	}
+	// Only ordinary member succeeds; superuser rejection at write boundary doesn't add to rekeyed count
+	if int(rekeyedCount) != 1 {
+		t.Errorf("expected rekeyed=1 (superuser rejected at write boundary), got %v", rekeyedCount)
+	}
+
+	if err := suite.secretMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet secret mock expectations: %v", err)
+	}
+	if err := suite.keyMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet key mock expectations: %v", err)
 	}
 }
 

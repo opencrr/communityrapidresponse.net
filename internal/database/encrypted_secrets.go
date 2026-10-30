@@ -329,18 +329,6 @@ func (r *EncryptedSecretRepository) SubmitRekey(ctx context.Context, secretID, t
 // Skips superusers to prevent membership placeholders creation for them.
 // Uses INSERT IGNORE semantics to handle duplicates idempotently.
 func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Context, tx *sql.Tx, userID, groupID string) error {
-	// Check if user is a superuser; skip if so
-	var isSuperuser bool
-	if err := tx.QueryRowContext(ctx, "SELECT is_superuser FROM users WHERE id = ?", userID).Scan(&isSuperuser); err != nil {
-		if err == sql.ErrNoRows {
-			return fmt.Errorf("user not found: %w", err)
-		}
-		return fmt.Errorf("check user superuser status: %w", err)
-	}
-	if isSuperuser {
-		return nil // Skip placeholders for superusers
-	}
-
 	// Check if user has encryption keys
 	var hasKeys int
 	if err := tx.QueryRowContext(ctx, "SELECT 1 FROM user_encryption_keys WHERE user_id = ?", userID).Scan(&hasKeys); err != nil {
@@ -373,6 +361,9 @@ func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Con
 	whereClause := strings.Join(conditions, " OR ")
 
 	// Predicates are constant SQL fragments; tier values are bound as arguments.
+	// The is_superuser check is placed in the SELECT to prevent race conditions:
+	// a user promoted to superuser between discovery and the INSERT SELECT
+	// will be excluded by the check within the same statement.
 	// #nosec G202 -- predicates are constant SQL fragments from GroupTierMembershipPredicate; all values are bound with ?
 	query := `
 		INSERT IGNORE INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at)
@@ -380,6 +371,7 @@ func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Con
 		FROM encrypted_secrets es
 		INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
 		INNER JOIN group_members gm ON gm.group_id = sg.owner_group_id AND gm.user_id = ?
+		INNER JOIN users u ON u.id = gm.user_id AND u.is_superuser = FALSE
 		WHERE sg.owner_group_id = ? AND (` + whereClause + `)
 	`
 

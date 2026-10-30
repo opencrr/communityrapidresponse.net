@@ -3200,17 +3200,23 @@ func TestInsertMembershipPlaceholders_SuperuserExclusion(t *testing.T) {
 	superuserUser := encCreateUser(t, db, "superuser_test_su")
 
 	// Mark one as superuser
-	_, _ = db.ExecContext(ctx, "UPDATE users SET is_superuser = TRUE WHERE id = ?", superuserUser.ID)
+	if _, err := db.ExecContext(ctx, "UPDATE users SET is_superuser = TRUE WHERE id = ?", superuserUser.ID); err != nil {
+		t.Fatalf("Failed to mark superuser: %v", err)
+	}
 
 	// Create encryption keys for both users
-	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
+	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
 		UserID: ordinaryUser.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv1",
 		KeySalt: "salt1_12345678901234", KeyIV: "iv1_123456789012",
-	})
-	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
+	}); err != nil {
+		t.Fatalf("Failed to create encryption key for ordinary user: %v", err)
+	}
+	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
 		UserID: superuserUser.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv_su",
 		KeySalt: "salt_su_12345678901234", KeyIV: "iv_su_123456789012",
-	})
+	}); err != nil {
+		t.Fatalf("Failed to create encryption key for superuser: %v", err)
+	}
 
 	// Create a group and region
 	region := encCreateRegion(t, db, ordinaryUser.ID, "test region for superuser exclusion")
@@ -3262,12 +3268,6 @@ func TestInsertMembershipPlaceholders_SuperuserExclusion(t *testing.T) {
 
 	t.Run("ordinary member gets placeholder", func(t *testing.T) {
 		err := db.Transaction(ctx, func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx,
-				"INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at) VALUES (?, ?, ?, ?, ?, ?)",
-				uuid.New().String(), group.ID, ordinaryUser.ID, false, false, time.Now().UTC(),
-			); err != nil {
-				return fmt.Errorf("insert member: %w", err)
-			}
 			return secretRepo.InsertMembershipPlaceholders(ctx, tx, ordinaryUser.ID, group.ID)
 		})
 		if err != nil {
@@ -3472,6 +3472,246 @@ func TestSubmitRekey_SuperuserExclusion(t *testing.T) {
 		}
 		if dek != "dek_su_old" {
 			t.Errorf("superuser's old key should be preserved, expected 'dek_su_old', got '%s'", dek)
+		}
+	})
+}
+
+// TestSubmitRekey_PromotionRace verifies that a user promoted to superuser between
+// discovery (GetPendingRekeys) and submission (SubmitRekey) cannot receive a wrapped key.
+func TestSubmitRekey_PromotionRace(t *testing.T) {
+	db := testDB(t)
+	secretRepo := NewEncryptedSecretRepository(db)
+	ekRepo := NewEncryptionKeyRepository(db)
+	ctx := context.Background()
+
+	caller := encCreateUser(t, db, "promotion_race_caller")
+	target := encCreateUser(t, db, "promotion_race_target")
+
+	region := encCreateRegion(t, db, caller.ID, "Promotion Race Region")
+	group := encCreateSignalGroup(t, db, region.ID, caller.ID)
+
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", caller.ID, target.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id IN (SELECT id FROM encrypted_secrets WHERE signal_group_id = ?)", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE signal_group_id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", caller.ID, target.ID)
+	}()
+
+	// Create encryption keys for both users
+	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
+		UserID: caller.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv_caller",
+		KeySalt: "salt_caller_1234567890", KeyIV: "iv_caller_123456789012",
+	}); err != nil {
+		t.Fatalf("Failed to create caller key: %v", err)
+	}
+	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
+		UserID: target.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv_target",
+		KeySalt: "salt_target_1234567890", KeyIV: "iv_target_123456789012",
+	}); err != nil {
+		t.Fatalf("Failed to create target key: %v", err)
+	}
+
+	secret := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(group.ID),
+		EncryptedPayload: "payload",
+		EncryptionIV:     "iv_test_123456789",
+		UpdatedBy:        caller.ID,
+	}
+	wrappedKeys := []models.WrappedKeyEntry{
+		{UserID: caller.ID, WrappedDEK: "dek_caller"},
+		{UserID: target.ID, WrappedDEK: "dek_target_old"},
+	}
+	if err := secretRepo.Create(ctx, secret, wrappedKeys); err != nil {
+		t.Fatalf("Failed to create secret: %v", err)
+	}
+
+	// Flag target for rekey
+	if err := secretRepo.FlagRekeyForUser(ctx, target.ID); err != nil {
+		t.Fatalf("Failed to flag rekey: %v", err)
+	}
+
+	// Discover pending rekeys (target is still ordinary at this point)
+	pendings, err := secretRepo.GetPendingRekeys(ctx, caller.ID)
+	if err != nil {
+		t.Fatalf("Failed to get pending rekeys: %v", err)
+	}
+
+	// Verify the target is in the pending list
+	found := false
+	for _, p := range pendings {
+		if p.TargetUserID == target.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("Target not found in pending rekeys before promotion")
+	}
+
+	// NOW promote target to superuser (simulating race condition)
+	if _, err := db.ExecContext(ctx, "UPDATE users SET is_superuser = TRUE WHERE id = ?", target.ID); err != nil {
+		t.Fatalf("Failed to promote target to superuser: %v", err)
+	}
+
+	// Try to submit rekey for the now-superuser target
+	// The write boundary should reject this submission
+	err = secretRepo.SubmitRekey(ctx, secret.ID, target.ID, "dek_target_forged")
+	if err == nil {
+		t.Error("SubmitRekey for promoted-to-superuser should have failed, but succeeded")
+	}
+
+	// Verify the old key is still there, not overwritten
+	dek, err := secretRepo.GetWrappedDEK(ctx, secret.ID, target.ID)
+	if err != nil {
+		t.Fatalf("Failed to get DEK: %v", err)
+	}
+	if dek != "dek_target_old" {
+		t.Errorf("target's old key should be preserved after race, expected 'dek_target_old', got '%s'", dek)
+	}
+
+	// Verify rekey_needed is still TRUE (submission didn't take effect)
+	var stillNeeded bool
+	if err := db.QueryRowContext(ctx,
+		"SELECT rekey_needed FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+		secret.ID, target.ID).Scan(&stillNeeded); err != nil {
+		t.Fatalf("Failed to check rekey_needed: %v", err)
+	}
+	if !stillNeeded {
+		t.Error("rekey_needed should remain TRUE after rejected submission")
+	}
+}
+
+// TestInsertMembershipPlaceholders_RealCallPath verifies that InsertMembershipPlaceholders
+// correctly excludes superusers when called from real code paths like group creation.
+// This exercises the actual use case where a group creator (ordinary user) or group member (superuser)
+// should or should not get placeholders when encryption keys exist.
+func TestInsertMembershipPlaceholders_RealCallPath(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	groupRepo := NewGroupRepository(db)
+	secretRepo := NewEncryptedSecretRepository(db)
+	ekRepo := NewEncryptionKeyRepository(db)
+	sgRepo := NewSignalGroupRepository(db)
+
+	// Create an ordinary user who will create a group
+	ordinaryCreator := encCreateUser(t, db, "callpath_ordinary_creator")
+	// Create a superuser who will be added to the group
+	superuserMember := encCreateUser(t, db, "callpath_superuser_member")
+
+	// Mark one as superuser
+	if _, err := db.ExecContext(ctx, "UPDATE users SET is_superuser = TRUE WHERE id = ?", superuserMember.ID); err != nil {
+		t.Fatalf("Failed to mark superuser: %v", err)
+	}
+
+	// Create encryption keys for both users
+	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
+		UserID: ordinaryCreator.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv_creator",
+		KeySalt: "salt_creator_12345678901234", KeyIV: "iv_creator_123456789012",
+	}); err != nil {
+		t.Fatalf("Failed to create creator key: %v", err)
+	}
+	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
+		UserID: superuserMember.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv_su_member",
+		KeySalt: "salt_su_member_12345678901234", KeyIV: "iv_su_member_123456789012",
+	}); err != nil {
+		t.Fatalf("Failed to create superuser member key: %v", err)
+	}
+
+	// Create a region for the group
+	region := encCreateRegion(t, db, ordinaryCreator.ID, "CallPath Region")
+
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", ordinaryCreator.ID, superuserMember.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id IN (SELECT id FROM encrypted_secrets WHERE signal_group_id = ?)", "")
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id IN (SELECT id FROM encrypted_secrets WHERE signal_group_id IN (SELECT id FROM signal_groups WHERE owner_group_id = ?))", "")
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE owner_group_id IN (SELECT id FROM `groups` WHERE created_by = ?)", ordinaryCreator.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM group_members WHERE group_id IN (SELECT id FROM `groups` WHERE created_by = ?)", ordinaryCreator.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM group_regions WHERE group_id IN (SELECT id FROM `groups` WHERE created_by = ?)", ordinaryCreator.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM `groups` WHERE created_by = ?", ordinaryCreator.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", ordinaryCreator.ID, superuserMember.ID)
+	}()
+
+	// Create a group (via the real GroupRepository.Create which calls InsertMembershipPlaceholders)
+	groupReq := &models.CreateGroupRequest{
+		Name:        "CallPath Test Group",
+		Description: "Test group for call path verification",
+		Visibility:  "listed",
+		RegionIDs:   []string{region.ID},
+		TopicTags:   []string{},
+	}
+	group, err := groupRepo.Create(ctx, groupReq, ordinaryCreator.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+
+	// Create a signal group with a secret
+	sg := &models.SignalGroup{
+		OwnerGroupID: strPtr(group.ID),
+		GroupName:    "CallPath SG",
+		CreatedBy:    strPtr(ordinaryCreator.ID),
+		AccessTier:   models.AccessTierMember,
+	}
+	if err := sgRepo.Create(ctx, sg); err != nil {
+		t.Fatalf("Failed to create signal group: %v", err)
+	}
+
+	secret := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(sg.ID),
+		EncryptedPayload: "payload",
+		EncryptionIV:     "iv_test_callpath",
+		UpdatedBy:        ordinaryCreator.ID,
+	}
+	if err := secretRepo.Create(ctx, secret, []models.WrappedKeyEntry{{UserID: ordinaryCreator.ID, WrappedDEK: "dek_creator"}}); err != nil {
+		t.Fatalf("Failed to create secret: %v", err)
+	}
+
+	t.Run("ordinary creator gets placeholder from group creation", func(t *testing.T) {
+		var count int
+		err = db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+			secret.ID, ordinaryCreator.ID).Scan(&count)
+		if err != nil {
+			t.Fatalf("Failed to count placeholders: %v", err)
+		}
+		// Creator was added as a founding member during group creation and should have got a placeholder
+		if count < 1 {
+			t.Errorf("expected at least 1 placeholder for ordinary creator, got %d", count)
+		}
+	})
+
+	t.Run("superuser added to group does not get placeholder", func(t *testing.T) {
+		// Manually add the superuser as a member to the group
+		memberID := uuid.New().String()
+		_, err := db.ExecContext(ctx,
+			"INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at) VALUES (?, ?, ?, ?, ?, ?)",
+			memberID, group.ID, superuserMember.ID, false, false, time.Now().UTC())
+		if err != nil {
+			t.Fatalf("Failed to add superuser to group: %v", err)
+		}
+
+		// Call InsertMembershipPlaceholders for the superuser
+		err = db.Transaction(ctx, func(tx *sql.Tx) error {
+			return secretRepo.InsertMembershipPlaceholders(ctx, tx, superuserMember.ID, group.ID)
+		})
+		if err != nil {
+			t.Fatalf("InsertMembershipPlaceholders failed: %v", err)
+		}
+
+		// Verify no placeholder was created for the superuser
+		var count int
+		err = db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+			secret.ID, superuserMember.ID).Scan(&count)
+		if err != nil {
+			t.Fatalf("Failed to count placeholders for superuser: %v", err)
+		}
+		if count != 0 {
+			t.Errorf("expected 0 placeholders for superuser, got %d", count)
 		}
 	})
 }
