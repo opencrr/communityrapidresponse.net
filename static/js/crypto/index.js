@@ -158,7 +158,8 @@ async function isKeyExtractable(key) {
 
 /**
  * Verify that a local keypair matches the server public key both by
- * comparing public key bytes and verifying the private key is its cryptographic match
+ * comparing public key bytes and verifying the private key is its cryptographic match.
+ * Uses RSA-OAEP encrypt/decrypt round-trip since keys are not signing-capable.
  * @param {CryptoKey} localPublicKey
  * @param {CryptoKey} localPrivateKey
  * @param {string} serverPublicKeyBase64
@@ -173,11 +174,15 @@ async function verifyAccountKeyIdentity(localPublicKey, localPrivateKey, serverP
         }
 
         // Cryptographically verify that the private key is the matching half:
-        // Sign a test message with the private key and verify with the public key
+        // Encrypt a test message with the public key, decrypt with the private key.
+        // If they match, decryption succeeds and returns the original plaintext.
         const testMessage = new TextEncoder().encode('identity-verification-test');
-        const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', localPrivateKey, testMessage);
-        await crypto.subtle.verify('RSASSA-PKCS1-v1_5', localPublicKey, signature, testMessage);
-        return true;
+        const encrypted = await crypto.subtle.encrypt('RSA-OAEP', localPublicKey, testMessage);
+        const decrypted = await crypto.subtle.decrypt('RSA-OAEP', localPrivateKey, encrypted);
+
+        // Verify the decrypted message matches the original
+        const decryptedText = new TextDecoder().decode(decrypted);
+        return decryptedText === 'identity-verification-test';
     } catch {
         return false;
     }
@@ -195,7 +200,7 @@ async function verifyAccountKeyIdentity(localPublicKey, localPrivateKey, serverP
  * - failure: transient error (auth/network); local keys unchanged
  *
  * @param {string} password - current password (after reset)
- * @returns {Promise<{status: string, message: string, localStored: boolean}>}
+ * @returns {Promise<{status: string, message: string, localStored: boolean, partial: boolean}>}
  */
 export async function recoverEncryptionAfterPasswordReset(password) {
     let localKeypair = null;
@@ -207,7 +212,8 @@ export async function recoverEncryptionAfterPasswordReset(password) {
             return {
                 status: 'failure',
                 message: 'No server backup available',
-                localStored: false
+                localStored: false,
+                partial: false
             };
         }
 
@@ -224,13 +230,25 @@ export async function recoverEncryptionAfterPasswordReset(password) {
             );
             const publicKey = await importPublicKey(serverBackup.public_key);
 
+            // Verify the restored pair matches before storing
+            const pairMatches = await verifyAccountKeyIdentity(publicKey, privateKey, serverBackup.public_key);
+            if (!pairMatches) {
+                return {
+                    status: 'failure',
+                    message: 'Restored keypair does not match server public key',
+                    localStored: false,
+                    partial: false
+                };
+            }
+
             // Store the restored keys (replace any local key)
             try {
                 await storeInIndexedDB({ publicKey, privateKey });
                 return {
                     status: 'restored',
                     message: 'Server backup restored to local',
-                    localStored: true
+                    localStored: true,
+                    partial: false
                 };
             } catch (storageErr) {
                 console.error('Failed to store restored keys locally:', storageErr);
@@ -249,14 +267,16 @@ export async function recoverEncryptionAfterPasswordReset(password) {
                 return {
                     status: 'failure',
                     message: 'Authentication failed; local keys unchanged',
-                    localStored: false
+                    localStored: false,
+                    partial: false
                 };
             }
             if (restoreErr instanceof ApiError && restoreErr.status === 0) {
                 return {
                     status: 'failure',
                     message: 'Network error; local keys unchanged',
-                    localStored: false
+                    localStored: false,
+                    partial: false
                 };
             }
 
@@ -267,7 +287,8 @@ export async function recoverEncryptionAfterPasswordReset(password) {
                 return {
                     status: 'regeneration-required',
                     message: 'Server backup cannot be decrypted with supplied password. Explicit regeneration required.',
-                    localStored: false
+                    localStored: false,
+                    partial: false
                 };
             }
 
@@ -283,7 +304,8 @@ export async function recoverEncryptionAfterPasswordReset(password) {
                 return {
                     status: 'regeneration-required',
                     message: 'Local key does not match server backup. Explicit regeneration required.',
-                    localStored: false
+                    localStored: false,
+                    partial: false
                 };
             }
 
@@ -295,7 +317,8 @@ export async function recoverEncryptionAfterPasswordReset(password) {
                 return {
                     status: 'regeneration-required',
                     message: 'Local key is non-extractable and cannot be rewrapped. Explicit regeneration required.',
-                    localStored: false
+                    localStored: false,
+                    partial: false
                 };
             }
 
@@ -314,7 +337,8 @@ export async function recoverEncryptionAfterPasswordReset(password) {
                 return {
                     status: 'preserved',
                     message: 'Local extractable key matches server identity and has been rewrapped.',
-                    localStored: true
+                    localStored: true,
+                    partial: false
                 };
             } catch (rewrapErr) {
                 console.error('Failed to rewrap local key on server:', rewrapErr);
@@ -324,21 +348,24 @@ export async function recoverEncryptionAfterPasswordReset(password) {
                     return {
                         status: 'failure',
                         message: 'Authentication failed; local keys unchanged',
-                        localStored: true
+                        localStored: true,
+                        partial: false
                     };
                 }
                 if (rewrapErr instanceof ApiError && rewrapErr.status === 0) {
                     return {
                         status: 'failure',
                         message: 'Network error; local keys unchanged',
-                        localStored: true
+                        localStored: true,
+                        partial: false
                     };
                 }
 
                 return {
                     status: 'failure',
                     message: 'Failed to update server backup; local keys unchanged',
-                    localStored: true
+                    localStored: true,
+                    partial: false
                 };
             }
         }
@@ -348,7 +375,8 @@ export async function recoverEncryptionAfterPasswordReset(password) {
         return {
             status: 'failure',
             message: 'Recovery failed; local keys unchanged',
-            localStored: false
+            localStored: false,
+            partial: false
         };
     }
 }
@@ -359,7 +387,7 @@ export async function recoverEncryptionAfterPasswordReset(password) {
  * server accepts the rotation. Stores new keys first to avoid losing access if storage fails.
  *
  * @param {string} newPassword
- * @returns {Promise<{status: string, message: string, localStored: boolean}>}
+ * @returns {Promise<{status: string, message: string, localStored: boolean, partial: boolean}>}
  */
 export async function regenerateEncryptionKeysAfterReset(newPassword) {
     let oldKeypair = null;
@@ -388,21 +416,24 @@ export async function regenerateEncryptionKeysAfterReset(newPassword) {
                 return {
                     status: 'failure',
                     message: 'Authentication failed; local keys unchanged',
-                    localStored: false
+                    localStored: !!oldKeypair,
+                    partial: false
                 };
             }
             if (err instanceof ApiError && err.status === 0) {
                 return {
                     status: 'failure',
                     message: 'Network error; local keys unchanged',
-                    localStored: false
+                    localStored: !!oldKeypair,
+                    partial: false
                 };
             }
 
             return {
                 status: 'failure',
                 message: 'Failed to rotate keys on server; local keys unchanged',
-                localStored: false
+                localStored: !!oldKeypair,
+                partial: false
             };
         }
 
@@ -412,7 +443,8 @@ export async function regenerateEncryptionKeysAfterReset(newPassword) {
             return {
                 status: 'rekey-pending',
                 message: 'New keypair generated, stored locally, and uploaded to server. Re-keying of shared secrets pending.',
-                localStored: true
+                localStored: true,
+                partial: false
             };
         } catch (storageErr) {
             console.error('Failed to update local keys after server rotation:', storageErr);
@@ -428,7 +460,8 @@ export async function regenerateEncryptionKeysAfterReset(newPassword) {
         return {
             status: 'failure',
             message: 'Key generation failed',
-            localStored: !!oldKeypair
+            localStored: !!oldKeypair,
+            partial: false
         };
     }
 }
