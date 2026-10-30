@@ -10,7 +10,7 @@ check: vet lint
 test:
 	@echo "Running JavaScript/WebCrypto tests..."
 	@if command -v npm >/dev/null 2>&1; then \
-		npm test || echo "JavaScript tests failed or npm not fully configured"; \
+		npm test; \
 	else \
 		echo "npm not found, skipping JavaScript tests"; \
 	fi
