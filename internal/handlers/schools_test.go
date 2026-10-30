@@ -788,6 +788,21 @@ func TestSchoolHandler_Join(t *testing.T) {
 		if group == nil {
 			t.Error("Expected group to be created")
 		}
+
+		isMember, err := suite.groupRepo.IsUserMember(context.Background(), groupID, postcardUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to check membership: %v", err)
+		}
+		if !isMember {
+			t.Error("Expected creator to be a member of the new group")
+		}
+		isAdmin, err := suite.groupRepo.IsUserAdmin(context.Background(), groupID, postcardUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to check admin: %v", err)
+		}
+		if !isAdmin {
+			t.Error("Expected creator to be an admin of the new group")
+		}
 	})
 }
 
