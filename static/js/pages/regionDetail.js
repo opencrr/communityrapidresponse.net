@@ -275,7 +275,7 @@ function renderRegionDetail(container, region, childRegions, groups, meshtasticC
                                 <div class="card">
                                     <div class="card__body">
                                         <p class="text-center" style="color: var(--color-gray-600);">
-                                            <a href="/vouch" data-link>Get vouched by community members</a> to view Signal groups in this community.
+                                            <a href="/verify" data-link>Verify your address</a> to view Signal groups in this community.
                                         </p>
                                     </div>
                                 </div>
@@ -285,7 +285,7 @@ function renderRegionDetail(container, region, childRegions, groups, meshtasticC
                                 <div class="card">
                                     <div class="card__body">
                                         <p class="text-center" style="color: var(--color-gray-600);">
-                                            <a href="/login" data-link>Log in</a> and get vouched to view Signal groups.
+                                            <a href="/login" data-link>Log in</a> and verify your address to view Signal groups.
                                         </p>
                                     </div>
                                 </div>
@@ -395,13 +395,13 @@ function renderJoinButton(region, authenticated, userHasReadAccess) {
         `;
     }
 
-    // User must have vouch verification (read access)
+    // User must have read access
     if (!userHasReadAccess) {
         return `
             <div class="card" style="margin-top: var(--space-4);">
                 <div class="card__body text-center">
                     <p style="color: var(--color-gray-600);">
-                        <a href="/vouch" data-link>Get vouched by community members</a> to request membership in this community.
+                        <a href="/verify" data-link>Verify your address</a> to request membership in this community.
                     </p>
                 </div>
             </div>

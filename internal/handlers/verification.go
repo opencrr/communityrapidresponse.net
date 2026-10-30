@@ -84,17 +84,12 @@ func (h *VerificationHandler) SetJWTAuth(jwtAuth *middleware.JWTAuth, secureCook
 }
 
 // RequestPostcardVerification handles POST /api/v1/verification/postcard/request
-// Requires vouch verification first — postcard upgrades a vouched user to admin.
+// Any authenticated user may request address verification; there is no
+// platform-level vouch prerequisite in v2.
 func (h *VerificationHandler) RequestPostcardVerification(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetUserFromContext(r.Context())
 	if claims == nil {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-
-	if !claims.VouchVerified {
-		writeError(w, http.StatusForbidden, "vouch_required",
-			"You must be vouch-verified before requesting address verification")
 		return
 	}
 

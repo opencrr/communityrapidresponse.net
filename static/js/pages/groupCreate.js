@@ -1,11 +1,11 @@
 /**
  * Group creation page
- * Form for creating a new group. Only accessible to vouch-verified users.
+ * Form for creating a new group. Only accessible to address-verified users.
  */
 
 import { createGroup } from '../api/groups.js';
 import { getRegions } from '../api/regions.js';
-import { isVouchVerified } from '../utils/store.js';
+import { isPostcardVerified } from '../utils/store.js';
 import { navigate } from '../app.js';
 import toast from '../components/toast.js';
 import { escapeHtml } from '../utils/html.js';
@@ -15,16 +15,16 @@ import { escapeHtml } from '../utils/html.js';
  * @param {HTMLElement} container - Container element
  */
 export async function render(container) {
-    if (!isVouchVerified()) {
+    if (!isPostcardVerified()) {
         container.innerHTML = `
             <div class="page page--centered">
                 <div class="empty-state">
                     <div class="empty-state__icon">&#x1F512;</div>
                     <h3 class="empty-state__title">Verification Required</h3>
                     <p class="empty-state__description">
-                        You need to be vouch-verified to create groups.
+                        You need to verify your address to create a group.
                     </p>
-                    <a href="/vouch" class="btn btn--primary" data-link>Get Vouched</a>
+                    <a href="/verify" class="btn btn--primary" data-link>Verify Your Address</a>
                 </div>
             </div>
         `;

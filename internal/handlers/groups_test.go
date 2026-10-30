@@ -987,6 +987,67 @@ func TestGroupHandler_List_Success(t *testing.T) {
 	}
 }
 
+// --- Browse Tests ---
+
+func TestGroupHandler_Browse_RegionVerifiedWithoutVouchGetsDiscoverable(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	ctx := context.Background()
+
+	user := suite.createPostcardVerifiedUser("grpbrowse_user")
+	if user.VouchVerified {
+		t.Fatal("test user must not be vouch-verified")
+	}
+	regionA := suite.createTestRegion("GrpBrowseRegionA", models.RegionTypeCity, nil)
+	regionB := suite.createTestRegion("GrpBrowseRegionB", models.RegionTypeCity, nil)
+	_ = suite.regionRepo.AddUserToRegion(ctx, user.ID, regionA.ID, false)
+
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Discoverable Browse Group",
+		Visibility: "listed",
+		RegionIDs:  []string{regionB.ID},
+	}, user.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	defer suite.cleanup([]string{user.ID}, []string{regionA.ID, regionB.ID}, []string{group.ID})
+
+	_, err = suite.db.ExecContext(ctx, "UPDATE `groups` SET status = 'active', visibility = 'listed', discoverable_by_unverified = TRUE WHERE id = ?", group.ID)
+	if err != nil {
+		t.Fatalf("Failed to update group: %v", err)
+	}
+	sg := &models.SignalGroup{
+		OwnerGroupID: &group.ID,
+		GroupName:    "Open Chat",
+		AccessTier:   models.AccessTierOpen,
+		CreatedBy:    &user.ID,
+	}
+	if err := suite.signalGroupRepo.CreateForOwnerGroup(ctx, sg); err != nil {
+		t.Fatalf("Failed to create open signal group: %v", err)
+	}
+
+	req := httptest.NewRequest("GET", "/groups/browse?region_id="+regionA.ID, nil)
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(user)))
+	rec := httptest.NewRecorder()
+	suite.handler.Browse(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var result struct {
+		Groups []models.GroupWithDetails `json:"groups"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&result)
+	found := false
+	for _, g := range result.Groups {
+		if g.ID == group.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("Expected discoverable group %s in browse results for non-vouched verified member", group.ID)
+	}
+}
+
 // --- CreateInviteLink Tests ---
 
 func TestGroupHandler_CreateInviteLink_AdminSuccess(t *testing.T) {

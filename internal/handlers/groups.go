@@ -146,14 +146,12 @@ func (h *GroupHandler) Browse(w http.ResponseWriter, r *http.Request) {
 	if regionID != "" {
 		// Check if user is verified in this region
 		includeDiscoverable := false
-		if claims.VouchVerified {
-			inRegion, regionErr := h.regionRepo.IsUserVerifiedInRegion(r.Context(), claims.UserID, regionID)
-			if regionErr != nil {
-				writeServerError(w, r, regionErr, "Failed to check region membership", "group", "browse")
-				return
-			}
-			includeDiscoverable = inRegion
+		inRegion, regionErr := h.regionRepo.IsUserVerifiedInRegion(r.Context(), claims.UserID, regionID)
+		if regionErr != nil {
+			writeServerError(w, r, regionErr, "Failed to check region membership", "group", "browse")
+			return
 		}
+		includeDiscoverable = inRegion
 		groups, err = h.groupRepo.BrowseByRegion(r.Context(), regionID, includeDiscoverable)
 	} else {
 		groups, err = h.groupRepo.BrowseAll(r.Context())
