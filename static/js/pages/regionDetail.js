@@ -304,12 +304,6 @@ function renderRegionDetail(container, region, childRegions, groups, meshtasticC
                             <a href="/admin/communities?parent=${escapeHtml(encodeURIComponent(region.id))}" class="btn btn--secondary" data-link>
                                 Create Sub-community
                             </a>
-                            <a href="/admin/groups?region=${escapeHtml(encodeURIComponent(region.id))}" class="btn btn--secondary" data-link>
-                                Create Signal Group
-                            </a>
-                            <a href="/admin/meshtastic?region=${escapeHtml(encodeURIComponent(region.id))}" class="btn btn--secondary" data-link>
-                                Create Meshtastic Channel
-                            </a>
                             ${userIsSuperuser ? `
                                 <button class="btn btn--danger" id="delete-region-btn">
                                     Delete Community
