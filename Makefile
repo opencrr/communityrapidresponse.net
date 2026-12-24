@@ -8,9 +8,15 @@ help:
 check: vet lint
 
 test:
-	@echo "Running unit tests..."
+	@echo "Running JavaScript/WebCrypto tests..."
+	@if command -v npm >/dev/null 2>&1; then \
+		npm test; \
+	else \
+		echo "npm not found, skipping JavaScript tests"; \
+	fi
+	@echo "Running Go unit tests..."
 	go test ./internal/config/... ./internal/middleware/... ./internal/models/... -v
-	@echo "Running service tests..."
+	@echo "Running Go service tests..."
 	go test ./internal/services/... -v
 	@echo "Note: database, handler, integration, and E2E tests require TEST_DB_* environment variables"
 	@echo "Set TEST_DB_HOST, TEST_DB_PORT, TEST_DB_USER, TEST_DB_PASSWORD, TEST_DB_NAME to run those tests"

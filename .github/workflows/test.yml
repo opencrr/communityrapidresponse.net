@@ -68,6 +68,14 @@ jobs:
       - name: Install dependencies
         run: go mod download
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run JavaScript tests
+        run: npm test
+
       - name: Run unit tests
         run: go test ./internal/config/... ./internal/middleware/... ./internal/models/... -v
 
