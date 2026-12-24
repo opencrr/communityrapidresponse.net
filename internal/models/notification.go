@@ -144,6 +144,9 @@ const (
 	AuditActionConnectionResourceShared       = "connection_resource_shared"
 	AuditActionConnectionResourceUnshared     = "connection_resource_unshared"
 
+	// Superuser key revocation (system action, no actor)
+	AuditActionSuperuserKeysRevoked = "superuser_keys_revoked"
+
 	// Account lockout
 	AuditActionAccountLocked          = "account_locked"
 	AuditActionMFALocked              = "mfa_locked"

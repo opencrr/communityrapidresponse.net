@@ -194,6 +194,11 @@ type ErrorResponse struct {
 	Message string `json:"message"`
 }
 
+// ErrCodeSuperuserNoKey is returned (403) by the encrypted-secret serve endpoints
+// when the caller is a current superuser. Superusers hold no wrapped DEKs, so
+// this is distinct from key_pending (409) and never triggers a rekey prompt.
+const ErrCodeSuperuserNoKey = "superuser_no_key"
+
 // writeJSON writes a JSON response
 func writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")

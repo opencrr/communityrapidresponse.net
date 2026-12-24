@@ -104,6 +104,9 @@ func main() {
 	// Start orphaned group ban cleanup worker (runs every 24 hours)
 	userRepo.StartOrphanedGroupBanCleanupWorker(context.Background(), 24*time.Hour, time.Duration(cfg.GroupBan.OrphanRetentionDays)*24*time.Hour)
 
+	// Start superuser key revocation worker (deletes wrapped keys held by superusers)
+	encryptedSecretRepo.StartSuperuserKeyRevocationWorker(context.Background(), cfg.KeyRevoke.Interval, auditRepo)
+
 	// Start secret proposal expiration worker (runs every hour)
 	secretUpdateProposalRepo.StartExpirationWorker(context.Background(), time.Hour)
 
