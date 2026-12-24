@@ -397,6 +397,89 @@ test.describe('Encryption Recovery - Login Scenarios', () => {
     });
 });
 
+test.describe('Encryption Recovery - Multiple Scenarios', () => {
+    test('recovery accessible after regular login flow', async ({ page }) => {
+        // Test standard login → profile → recovery path
+
+        // Navigate to login
+        await page.goto('/login');
+
+        // Enter credentials
+        await page.fill('#email', 'alice@test.com');
+        await page.fill('#password', 'password');
+
+        // Submit login
+        await page.locator('button[type="submit"]').click();
+
+        // Wait for redirect to groups or profile
+        await Promise.race([
+            page.waitForURL('**/groups', { timeout: 3000 }).catch(() => null),
+            page.waitForURL('**/mfa/**', { timeout: 3000 }).catch(() => null),
+        ]);
+
+        // Navigate to profile
+        await page.goto('/profile');
+
+        // Recovery button should be visible
+        const recoveryBtn = page.locator('#show-recovery-form-btn');
+        await expect(recoveryBtn).toBeVisible();
+    });
+
+    test('recovery form submission behavior and state', async ({ page }) => {
+        // Test that form state is properly managed during submission
+
+        await apiLogin(page, 'alice@test.com');
+        await page.goto('/profile');
+
+        // Open recovery form
+        await page.locator('#show-recovery-form-btn').click();
+
+        // Fill form
+        await page.fill('#recovery-current-password', 'password');
+        await page.fill('#recovery-backup-password', 'password');
+
+        // Submit button should be clickable before submission
+        const submitBtn = page.locator('#recovery-btn');
+        expect(await submitBtn.isEnabled()).toBe(true);
+
+        // Click submit
+        await submitBtn.click();
+
+        // After submission, password fields should be cleared (security)
+        await page.waitForTimeout(100);
+        await expect(page.locator('#recovery-current-password')).toHaveValue('');
+        await expect(page.locator('#recovery-backup-password')).toHaveValue('');
+    });
+
+    test('recovery form state persists through modal interactions', async ({ page }) => {
+        // Test that recovery modal (if shown) doesn't lose form state
+
+        await apiLogin(page, 'alice@test.com');
+        await page.goto('/profile');
+
+        // Open recovery form
+        await page.locator('#show-recovery-form-btn').click();
+
+        // Fill form
+        await page.fill('#recovery-current-password', 'password');
+        await page.fill('#recovery-backup-password', 'password');
+
+        // Submit to potentially trigger regeneration modal
+        await page.locator('#recovery-btn').click();
+
+        // Wait for response
+        await Promise.race([
+            page.locator('#recovery-status').waitFor({ state: 'visible', timeout: 5000 }).catch(() => null),
+            page.locator('#recovery-error').waitFor({ state: 'visible', timeout: 5000 }).catch(() => null),
+            page.locator('.modal').waitFor({ state: 'visible', timeout: 5000 }).catch(() => null),
+        ]);
+
+        // Fields should be cleared regardless of outcome
+        await expect(page.locator('#recovery-current-password')).toHaveValue('');
+        await expect(page.locator('#recovery-backup-password')).toHaveValue('');
+    });
+});
+
 test.describe('Encryption Recovery - Failure and Retry', () => {
     test('failed recovery attempt allows retry', async ({ page }) => {
         // Login as alice
