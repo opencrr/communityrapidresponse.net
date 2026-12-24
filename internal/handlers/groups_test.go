@@ -1311,6 +1311,11 @@ func TestGroupHandler_JoinViaLink_GraduationTrigger(t *testing.T) {
 	_ = suite.regionRepo.AddUserToRegion(ctx, member1.ID, region.ID, false)
 	_ = suite.regionRepo.AddUserToRegion(ctx, member2.ID, region.ID, false)
 
+	// Mark all members as postcard_verified in the database
+	for _, userID := range []string{admin.ID, member1.ID, member2.ID} {
+		_, _ = suite.db.ExecContext(ctx, "UPDATE users SET postcard_verified = TRUE WHERE id = ?", userID)
+	}
+
 	createReq := &models.CreateGroupRequest{
 		Name:       "Graduation Group",
 		Visibility: "unlisted",
