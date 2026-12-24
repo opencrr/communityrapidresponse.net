@@ -7,6 +7,7 @@ import { listMyConnections, listPendingProposals, respondToProposal, proposeConn
 import { listMyGroups, browseTopicBoard } from '../api/groups.js';
 import toast from '../components/toast.js';
 import { escapeHtml } from '../utils/html.js';
+import { getConnectionName, formatMemberGroupsPills } from '../utils/connectionDisplay.js';
 
 let adminGroups = [];
 
@@ -177,16 +178,16 @@ function renderConnections(connections, listEl) {
         <h2 style="font-size: var(--font-size-lg); font-weight: 600; margin-bottom: var(--space-3);">Active Connections</h2>
         <div class="discovery__results">
             ${connections.map(connection => {
-                const memberGroups = connection.member_groups || [];
-                const connectionName = connection.name || memberGroups.map(g => g.name).join(' & ') || 'Connection';
+                const connectionName = getConnectionName(connection);
+                const memberGroupPills = formatMemberGroupsPills(connection.member_groups || []);
                 const createdAt = formatDate(connection.created_at);
 
                 return `
                     <a href="/connections/${escapeHtml(encodeURIComponent(connection.id))}" class="connection-card" data-link>
                         <div style="font-weight: 500;">${escapeHtml(connectionName)}</div>
                         <div class="connection-card__groups">
-                            ${memberGroups.map(group =>
-                                `<span class="tag-badge">${escapeHtml(group.name)}</span>`
+                            ${memberGroupPills.map(pill =>
+                                `<span class="tag-badge">${pill}</span>`
                             ).join('')}
                         </div>
                         <div style="margin-top: var(--space-2); font-size: var(--font-size-sm); color: var(--color-gray-500);">
