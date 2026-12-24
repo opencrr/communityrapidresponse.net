@@ -356,80 +356,55 @@ func TestAdminHandler_GetUser(t *testing.T) {
 // GrantVouchVerification Tests
 // =============================================================================
 
-func TestAdminHandler_GrantVouchVerification(t *testing.T) {
+func TestAdminHandler_VouchedEndpoints405(t *testing.T) {
 	suite := setupAdminTestSuite(t)
 
 	_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@admintest.com'")
 
-	superuser := suite.createTestUser("grant_super", true, false)
-	targetUser := suite.createTestUser("grant_target", false, false)
+	superuser := suite.createTestUser("vouch405_super", true, false)
 
-	defer suite.cleanup(superuser.ID, targetUser.ID)
+	// User for grant test: postcard-verified, vouch_verified false, with pending and verified regions
+	grantUser := suite.createTestUser("vouch405_grant", false, false)
+	_ = suite.userRepo.SetPostcardVerified(context.Background(), grantUser.ID, true)
 
-	t.Run("superuser can grant vouch verification", func(t *testing.T) {
-		req := httptest.NewRequest("POST", "/api/v1/admin/users/"+targetUser.ID+"/grant-vouch", nil)
-		q := req.URL.Query()
-		q.Set("id", targetUser.ID)
-		req.URL.RawQuery = q.Encode()
+	// Create region for grant user test
+	grantRegionID := suite.createTestRegionForAdmin(t, "Grant Test Region", models.RegionTypeState, nil)
 
-		claims := &middleware.Claims{
-			UserID:      superuser.ID,
-			Email:       superuser.Email,
-			IsSuperuser: true,
-		}
-		ctx := middleware.ContextWithUser(req.Context(), claims)
-		req = req.WithContext(ctx)
+	// Add a pending user_region entry for grant user
+	fixedTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	_, _ = suite.db.ExecContext(context.Background(), `
+		INSERT INTO user_regions (user_id, region_id, verification_status, is_admin, verified_at)
+		VALUES (?, ?, 'pending', FALSE, ?)
+	`, grantUser.ID, grantRegionID, fixedTime)
 
-		rec := httptest.NewRecorder()
-		suite.handler.GrantVouchVerification(rec, req)
+	// Add a verified user_region entry with is_admin false
+	_, _ = suite.db.ExecContext(context.Background(), `
+		INSERT INTO user_regions (user_id, region_id, verification_status, is_admin, verified_at)
+		VALUES (?, ?, 'verified', FALSE, ?)
+	`, grantUser.ID, grantRegionID, fixedTime)
 
-		if rec.Code != http.StatusOK {
-			t.Errorf("Expected status 200, got %d: %s", rec.Code, rec.Body.String())
-		}
+	// User for revoke test: vouch_verified true, non-zero verification_tier, verified region with admin
+	revokeUser := suite.createTestUser("vouch405_revoke", false, false)
+	_ = suite.userRepo.SetVouchVerified(context.Background(), revokeUser.ID, true)
+	_ = suite.userRepo.UpdateVerificationTier(context.Background(), revokeUser.ID, models.TierPostcard)
 
-		var body map[string]interface{}
-		_ = json.NewDecoder(rec.Body).Decode(&body)
+	// Create region for revoke user test
+	revokeRegionID := suite.createTestRegionForAdmin(t, "Revoke Test Region", models.RegionTypeState, nil)
 
-		if body["success"] != true {
-			t.Error("Expected success to be true")
-		}
+	// Add a verified user_region entry with is_admin true
+	_, _ = suite.db.ExecContext(context.Background(), `
+		INSERT INTO user_regions (user_id, region_id, verification_status, is_admin, verified_at)
+		VALUES (?, ?, 'verified', TRUE, ?)
+	`, revokeUser.ID, revokeRegionID, fixedTime)
 
-		user := body["user"].(map[string]interface{})
-		if user["vouch_verified"] != true {
-			t.Error("Expected vouch_verified to be true")
-		}
-	})
+	defer func() {
+		suite.cleanup(superuser.ID, grantUser.ID, revokeUser.ID)
+		_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE id = ? OR id = ?", grantRegionID, revokeRegionID)
+	}()
 
-	t.Run("non-superuser cannot grant vouch", func(t *testing.T) {
-		regularUser := suite.createTestUser("grant_regular", false, false)
-		defer suite.cleanup(regularUser.ID)
-
-		req := httptest.NewRequest("POST", "/api/v1/admin/users/"+targetUser.ID+"/grant-vouch", nil)
-		q := req.URL.Query()
-		q.Set("id", targetUser.ID)
-		req.URL.RawQuery = q.Encode()
-
-		claims := &middleware.Claims{
-			UserID:      regularUser.ID,
-			Email:       regularUser.Email,
-			IsSuperuser: false,
-		}
-		ctx := middleware.ContextWithUser(req.Context(), claims)
-		req = req.WithContext(ctx)
-
-		rec := httptest.NewRecorder()
-		suite.handler.GrantVouchVerification(rec, req)
-
-		if rec.Code != http.StatusForbidden {
-			t.Errorf("Expected status 403, got %d", rec.Code)
-		}
-	})
-
-	t.Run("returns 404 for non-existent user", func(t *testing.T) {
-		req := httptest.NewRequest("POST", "/api/v1/admin/users/nonexistent/grant-vouch", nil)
-		q := req.URL.Query()
-		q.Set("id", "nonexistent")
-		req.URL.RawQuery = q.Encode()
+	t.Run("POST /grant-vouch returns 405", func(t *testing.T) {
+		router := &Router{admin: suite.handler}
+		req := httptest.NewRequest("POST", "/api/v1/admin/users/"+grantUser.ID+"/grant-vouch", nil)
 
 		claims := &middleware.Claims{
 			UserID:      superuser.ID,
@@ -440,37 +415,30 @@ func TestAdminHandler_GrantVouchVerification(t *testing.T) {
 		req = req.WithContext(ctx)
 
 		rec := httptest.NewRecorder()
-		suite.handler.GrantVouchVerification(rec, req)
+		router.handleAdminUserByID(rec, req)
 
-		if rec.Code != http.StatusNotFound {
-			t.Errorf("Expected status 404, got %d", rec.Code)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("Expected 405, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		// Verify state unchanged
+		var pendingCount int
+		suite.db.QueryRowContext(context.Background(), `
+			SELECT COUNT(*) FROM user_regions WHERE user_id = ? AND verification_status = 'pending'
+		`, grantUser.ID).Scan(&pendingCount)
+		if pendingCount != 1 {
+			t.Errorf("Expected 1 pending region, got %d", pendingCount)
+		}
+
+		user, _ := suite.userRepo.GetByID(context.Background(), grantUser.ID)
+		if user.VouchVerified {
+			t.Error("Expected vouch_verified to remain false")
 		}
 	})
-}
 
-// =============================================================================
-// RevokeVouchVerification Tests
-// =============================================================================
-
-func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
-	suite := setupAdminTestSuite(t)
-
-	_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@admintest.com'")
-
-	superuser := suite.createTestUser("revoke_super", true, false)
-	targetUser := suite.createTestUser("revoke_target", false, false)
-	// Set postcard verified
-	_ = suite.userRepo.SetPostcardVerified(context.Background(), targetUser.ID, true)
-	// Set vouch verified
-	_ = suite.userRepo.SetVouchVerified(context.Background(), targetUser.ID, true)
-
-	defer suite.cleanup(superuser.ID, targetUser.ID)
-
-	t.Run("superuser can revoke vouch verification", func(t *testing.T) {
-		req := httptest.NewRequest("POST", "/api/v1/admin/users/"+targetUser.ID+"/revoke-vouch", nil)
-		q := req.URL.Query()
-		q.Set("id", targetUser.ID)
-		req.URL.RawQuery = q.Encode()
+	t.Run("POST /revoke-vouch returns 405", func(t *testing.T) {
+		router := &Router{admin: suite.handler}
+		req := httptest.NewRequest("POST", "/api/v1/admin/users/"+revokeUser.ID+"/revoke-vouch", nil)
 
 		claims := &middleware.Claims{
 			UserID:      superuser.ID,
@@ -481,130 +449,29 @@ func TestAdminHandler_RevokeVouchVerification(t *testing.T) {
 		req = req.WithContext(ctx)
 
 		rec := httptest.NewRecorder()
-		suite.handler.RevokeVouchVerification(rec, req)
+		router.handleAdminUserByID(rec, req)
 
-		if rec.Code != http.StatusOK {
-			t.Errorf("Expected status 200, got %d: %s", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("Expected 405, got %d: %s", rec.Code, rec.Body.String())
 		}
 
-		var body map[string]interface{}
-		_ = json.NewDecoder(rec.Body).Decode(&body)
+		// Verify state unchanged
+		var adminCount int
+		suite.db.QueryRowContext(context.Background(), `
+			SELECT COUNT(*) FROM user_regions WHERE user_id = ? AND is_admin = TRUE
+		`, revokeUser.ID).Scan(&adminCount)
+		if adminCount != 1 {
+			t.Errorf("Expected 1 admin region, got %d", adminCount)
+		}
 
-		user := body["user"].(map[string]interface{})
-		if user["vouch_verified"] != false {
-			t.Error("Expected vouch_verified to be false")
+		user, _ := suite.userRepo.GetByID(context.Background(), revokeUser.ID)
+		if !user.VouchVerified {
+			t.Error("Expected vouch_verified to remain true")
+		}
+		if user.VerificationTier != models.TierPostcard {
+			t.Errorf("Expected TierPostcard, got %v", user.VerificationTier)
 		}
 	})
-
-	t.Run("after revocation IsUserAdmin returns false", func(t *testing.T) {
-		// Create a fresh target user for this test
-		adminUser := suite.createTestUser("revoke_admin", false, false)
-		_ = suite.userRepo.SetPostcardVerified(context.Background(), adminUser.ID, true)
-		_ = suite.userRepo.SetVouchVerified(context.Background(), adminUser.ID, true)
-		defer suite.cleanup(adminUser.ID)
-
-		// Create a region
-		regionID := suite.createTestRegionForAdmin(t, "Test Region", models.RegionTypeState, nil)
-
-		// Add user as admin
-		err := suite.regionRepo.AddUserToRegion(context.Background(), adminUser.ID, regionID, true)
-		if err != nil {
-			t.Fatalf("Failed to add user as admin: %v", err)
-		}
-
-		// Verify user is admin before revocation
-		isAdmin, err := suite.regionRepo.IsUserAdmin(context.Background(), adminUser.ID, regionID)
-		if err != nil {
-			t.Fatalf("Failed to check admin status: %v", err)
-		}
-		if !isAdmin {
-			t.Error("Expected user to be admin before revocation")
-		}
-
-		// Revoke vouch verification
-		req := httptest.NewRequest("POST", "/api/v1/admin/users/"+adminUser.ID+"/revoke-vouch", nil)
-		q := req.URL.Query()
-		q.Set("id", adminUser.ID)
-		req.URL.RawQuery = q.Encode()
-
-		claims := &middleware.Claims{
-			UserID:      superuser.ID,
-			Email:       superuser.Email,
-			IsSuperuser: true,
-		}
-		ctx := middleware.ContextWithUser(req.Context(), claims)
-		req = req.WithContext(ctx)
-
-		rec := httptest.NewRecorder()
-		suite.handler.RevokeVouchVerification(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Errorf("Expected revoke to return 200, got %d: %s", rec.Code, rec.Body.String())
-		}
-
-		// Verify user is no longer admin after revocation
-		isAdminAfter, err := suite.regionRepo.IsUserAdmin(context.Background(), adminUser.ID, regionID)
-		if err != nil {
-			t.Fatalf("Failed to check admin status after revocation: %v", err)
-		}
-		if isAdminAfter {
-			t.Error("Expected IsUserAdmin to return false after vouch revocation")
-		}
-
-		// Verify verification_tier was reset to TierUnverified
-		user, err := suite.userRepo.GetByID(context.Background(), adminUser.ID)
-		if err != nil {
-			t.Fatalf("Failed to fetch user after revocation: %v", err)
-		}
-		if user.VerificationTier != models.TierUnverified {
-			t.Errorf("Expected verification_tier to be TierUnverified, got %v", user.VerificationTier)
-		}
-
-		// Create a child region for testing Create endpoint
-		childRegionID := suite.createTestRegionForAdmin(t, "Child Region", models.RegionTypeCity, &regionID)
-
-		// Test Update endpoint with stale claims - should return 403
-		updateReq := httptest.NewRequest("PUT", "/api/v1/regions?id="+regionID, strings.NewReader(
-			`{"name": "Updated Name"}`,
-		))
-		updateReq.Header.Set("Content-Type", "application/json")
-		staleClaims := &middleware.Claims{
-			UserID:           adminUser.ID,
-			Email:            adminUser.Email,
-			VerificationTier: models.TierPostcard,
-			IsSuperuser:      false,
-		}
-		updateCtx := middleware.ContextWithUser(updateReq.Context(), staleClaims)
-		updateReq = updateReq.WithContext(updateCtx)
-		updateRec := httptest.NewRecorder()
-		suite.regionHandler.Update(updateRec, updateReq)
-		if updateRec.Code != http.StatusForbidden {
-			t.Errorf("Expected Update to return 403 after vouch revocation, got %d", updateRec.Code)
-		}
-		if !strings.Contains(updateRec.Body.String(), "You must be an admin of this community") {
-			t.Errorf("Expected Update 403 from admin check, got body: %s", updateRec.Body.String())
-		}
-
-		// Test Create endpoint with stale claims - should return 403
-		createReq := httptest.NewRequest("POST", "/api/v1/regions", strings.NewReader(
-			`{"name": "Grandchild Region", "type": "neighborhood", "parent_id": "`+childRegionID+`", "geojson": "{\"type\":\"Polygon\",\"coordinates\":[[[-122.5,37.7],[-122.4,37.7],[-122.4,37.8],[-122.5,37.8],[-122.5,37.7]]]}"}`,
-		))
-		createReq.Header.Set("Content-Type", "application/json")
-		createCtx := middleware.ContextWithUser(createReq.Context(), staleClaims)
-		createReq = createReq.WithContext(createCtx)
-		createRec := httptest.NewRecorder()
-		suite.regionHandler.Create(createRec, createReq)
-		if createRec.Code != http.StatusForbidden {
-			t.Errorf("Expected Create to return 403 after vouch revocation, got %d", createRec.Code)
-		}
-		if !strings.Contains(createRec.Body.String(), "Both postcard and vouch verification required") {
-			t.Errorf("Expected Create 403 from verification gate, got body: %s", createRec.Body.String())
-		}
-
-		// Clean up the regions
-		_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE id = ? OR parent_region_id = ?", regionID, regionID)
-	})
-
 }
 
 // =============================================================================

@@ -269,8 +269,6 @@ Same shape as Signal groups, with three-way XOR ownership.
 | GET    | `/api/v1/admin/users`                                 | `full` | Search users                       |
 | GET    | `/api/v1/admin/users/:id`                             | `full` | Get user                           |
 | DELETE | `/api/v1/admin/users/:id`                             | `full` | Delete user                        |
-| POST   | `/api/v1/admin/users/:id/grant-vouch`                 | `full` | Grant vouch verification           |
-| POST   | `/api/v1/admin/users/:id/revoke-vouch`                | `full` | Revoke vouch verification          |
 | POST   | `/api/v1/admin/users/:id/block`                       | `full` | Block user                         |
 | POST   | `/api/v1/admin/users/:id/unblock`                     | `full` | Unblock user                       |
 | GET    | `/api/v1/admin/audit-logs`                            | `full` | List audit log entries             |

@@ -32,25 +32,6 @@ export async function getUser(userId) {
 }
 
 /**
- * Grant vouch verification to a user (superuser only)
- * This bypasses the normal vouch process and directly grants vouch_verified status
- * @param {string} userId - User ID to grant vouch verification to
- * @returns {Promise<Object>} Updated user object
- */
-export async function grantVouchVerification(userId) {
-    return post(`/admin/users/${userId}/grant-vouch`);
-}
-
-/**
- * Revoke vouch verification from a user (superuser only)
- * @param {string} userId - User ID to revoke vouch verification from
- * @returns {Promise<Object>} Updated user object
- */
-export async function revokeVouchVerification(userId) {
-    return post(`/admin/users/${userId}/revoke-vouch`);
-}
-
-/**
  * Get all users with pagination (superuser only)
  * @param {Object} params - Query parameters
  * @param {number} [params.page=1] - Page number
@@ -157,8 +138,6 @@ export async function exportAuditLogs(params = {}, format = 'json') {
 export default {
     searchUsers,
     getUser,
-    grantVouchVerification,
-    revokeVouchVerification,
     getUsers,
     blockUser,
     unblockUser,
