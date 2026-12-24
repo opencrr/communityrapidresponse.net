@@ -11,7 +11,7 @@ import { ApiError } from '../api/client.js';
 import toast from '../components/toast.js';
 import * as modal from '../components/modal.js';
 import { navigate } from '../app.js';
-import { rewrapBackup } from '../crypto/index.js';
+import { rewrapBackup, recoverEncryptionAfterPasswordReset, regenerateEncryptionKeysAfterReset } from '../crypto/index.js';
 import { escapeHtml } from '../utils/html.js';
 
 /**
@@ -255,6 +255,51 @@ function renderSettingsSection() {
                 </div>
                 <a href="/mfa/setup" class="btn btn--outline btn--sm" data-link>Setup</a>
             </div>
+
+            <div class="profile-settings-item">
+                <div>
+                    <strong>Recover Encryption</strong>
+                    <p class="profile-settings-desc">Recover encrypted links after password reset.</p>
+                </div>
+                <button type="button" class="btn btn--outline btn--sm" id="show-recovery-form-btn">Recover</button>
+            </div>
+            <div id="recovery-section" class="hidden" style="margin-top: var(--space-4);">
+                <form id="recovery-form">
+                    <div class="form-group">
+                        <label for="recovery-current-password" class="form-label form-label--required">Current Password</label>
+                        <input
+                            type="password"
+                            id="recovery-current-password"
+                            name="current_password"
+                            class="form-input"
+                            required
+                            autocomplete="current-password"
+                        >
+                    </div>
+                    <div class="form-group">
+                        <label for="recovery-backup-password" class="form-label form-label--required">Confirm Backup Password</label>
+                        <input
+                            type="password"
+                            id="recovery-backup-password"
+                            name="backup_password"
+                            class="form-input"
+                            required
+                            autocomplete="off"
+                        >
+                        <p class="form-hint">Enter your password to confirm the encryption backup</p>
+                    </div>
+                    <div id="recovery-error" class="form-error hidden"></div>
+                    <div id="recovery-status" class="hidden"></div>
+                    <div style="display: flex; gap: var(--space-2);">
+                        <button type="submit" class="btn btn--primary btn--sm" id="recovery-btn">
+                            Recover Encryption
+                        </button>
+                        <button type="button" class="btn btn--ghost btn--sm" id="cancel-recovery-btn">
+                            Cancel
+                        </button>
+                    </div>
+                </form>
+            </div>
         </div>
 
         <div class="danger-zone">
@@ -323,6 +368,43 @@ function bindEventHandlers() {
     const passwordForm = document.getElementById('change-password-form');
     if (passwordForm) {
         passwordForm.addEventListener('submit', handleChangePassword);
+    }
+
+    // Show/hide recovery form
+    const showRecoveryBtn = document.getElementById('show-recovery-form-btn');
+    const cancelRecoveryBtn = document.getElementById('cancel-recovery-btn');
+    const recoverySection = document.getElementById('recovery-section');
+
+    if (showRecoveryBtn && recoverySection) {
+        showRecoveryBtn.addEventListener('click', () => {
+            recoverySection.classList.remove('hidden');
+            showRecoveryBtn.classList.add('hidden');
+            document.getElementById('recovery-current-password')?.focus();
+        });
+    }
+
+    if (cancelRecoveryBtn && recoverySection && showRecoveryBtn) {
+        cancelRecoveryBtn.addEventListener('click', () => {
+            recoverySection.classList.add('hidden');
+            showRecoveryBtn.classList.remove('hidden');
+            document.getElementById('recovery-form')?.reset();
+            const errorEl = document.getElementById('recovery-error');
+            if (errorEl) {
+                errorEl.classList.add('hidden');
+                errorEl.textContent = '';
+            }
+            const statusEl = document.getElementById('recovery-status');
+            if (statusEl) {
+                statusEl.classList.add('hidden');
+                statusEl.innerHTML = '';
+            }
+        });
+    }
+
+    // Recovery form
+    const recoveryForm = document.getElementById('recovery-form');
+    if (recoveryForm) {
+        recoveryForm.addEventListener('submit', handleRecoverySubmit);
     }
 
     // Delete account button
@@ -517,8 +599,177 @@ async function handleDeleteAccount() {
 }
 
 
+/**
+ * Handle recovery form submission
+ * @param {Event} event - Submit event
+ */
+async function handleRecoverySubmit(event) {
+    event.preventDefault();
+
+    const form = event.target;
+    const submitButton = document.getElementById('recovery-btn');
+    const errorElement = document.getElementById('recovery-error');
+    const statusElement = document.getElementById('recovery-status');
+
+    const currentPassword = form.current_password.value;
+    const backupPassword = form.backup_password.value;
+
+    // Clear previous messages
+    errorElement.classList.add('hidden');
+    errorElement.textContent = '';
+    statusElement.classList.add('hidden');
+    statusElement.innerHTML = '';
+
+    if (!currentPassword || !backupPassword) {
+        errorElement.textContent = 'Both password fields are required.';
+        errorElement.classList.remove('hidden');
+        return;
+    }
+
+    submitButton.disabled = true;
+    submitButton.classList.add('btn--loading');
+
+    try {
+        const result = await recoverEncryptionAfterPasswordReset(currentPassword);
+
+        if (result.status === 'restored') {
+            statusElement.innerHTML = `
+                <div style="background: var(--color-success-bg, #d4edda); border: 1px solid var(--color-success-border, #28a745); border-radius: 6px; padding: 1rem; color: var(--color-success, #155724);">
+                    <strong>Encryption keys restored</strong>
+                    <p style="margin: 0.5rem 0 0 0;">Your server backup was successfully decrypted and restored to your local storage.</p>
+                </div>
+            `;
+            statusElement.classList.remove('hidden');
+            form.reset();
+            setTimeout(() => {
+                const recoverySection = document.getElementById('recovery-section');
+                const showRecoveryBtn = document.getElementById('show-recovery-form-btn');
+                if (recoverySection) recoverySection.classList.add('hidden');
+                if (showRecoveryBtn) showRecoveryBtn.classList.remove('hidden');
+                statusElement.classList.add('hidden');
+            }, 3000);
+        } else if (result.status === 'preserved') {
+            statusElement.innerHTML = `
+                <div style="background: var(--color-success-bg, #d4edda); border: 1px solid var(--color-success-border, #28a745); border-radius: 6px; padding: 1rem; color: var(--color-success, #155724);">
+                    <strong>Encryption keys preserved</strong>
+                    <p style="margin: 0.5rem 0 0 0;">Your local encryption key matches your account and has been updated with your new password.</p>
+                </div>
+            `;
+            statusElement.classList.remove('hidden');
+            form.reset();
+            setTimeout(() => {
+                const recoverySection = document.getElementById('recovery-section');
+                const showRecoveryBtn = document.getElementById('show-recovery-form-btn');
+                if (recoverySection) recoverySection.classList.add('hidden');
+                if (showRecoveryBtn) showRecoveryBtn.classList.remove('hidden');
+                statusElement.classList.add('hidden');
+            }, 3000);
+        } else if (result.status === 'regeneration-required') {
+            const confirmRegenerate = await showRegenerationConfirmation();
+            if (confirmRegenerate) {
+                const regenerateResult = await regenerateEncryptionKeysAfterReset(currentPassword);
+                if (regenerateResult.status === 'rekey-pending') {
+                    statusElement.innerHTML = `
+                        <div style="background: var(--color-info-bg, #d1ecf1); border: 1px solid var(--color-info-border, #17a2b8); border-radius: 6px; padding: 1rem; color: var(--color-info, #0c5460);">
+                            <strong>New encryption keys generated</strong>
+                            <p style="margin: 0.5rem 0 0 0;">Your encryption keys have been regenerated. Access to encrypted links will be restored as other members rekey their copies.</p>
+                        </div>
+                    `;
+                    statusElement.classList.remove('hidden');
+                    form.reset();
+                    setTimeout(() => {
+                        const recoverySection = document.getElementById('recovery-section');
+                        const showRecoveryBtn = document.getElementById('show-recovery-form-btn');
+                        if (recoverySection) recoverySection.classList.add('hidden');
+                        if (showRecoveryBtn) showRecoveryBtn.classList.remove('hidden');
+                        statusElement.classList.add('hidden');
+                    }, 5000);
+                } else {
+                    errorElement.textContent = regenerateResult.message || 'Failed to regenerate encryption keys.';
+                    errorElement.classList.remove('hidden');
+                }
+            }
+        } else if (result.status === 'failure') {
+            errorElement.textContent = result.message || 'Failed to recover encryption keys.';
+            errorElement.classList.remove('hidden');
+        }
+    } catch (error) {
+        let errorMessage = 'An error occurred during recovery. Please try again.';
+
+        if (error instanceof ApiError) {
+            if (error.status === 401) {
+                errorMessage = 'Password is incorrect.';
+            } else if (error.message) {
+                errorMessage = error.message;
+            }
+        }
+
+        errorElement.textContent = errorMessage;
+        errorElement.classList.remove('hidden');
+    } finally {
+        submitButton.disabled = false;
+        submitButton.classList.remove('btn--loading');
+        // Always clear sensitive fields
+        form.current_password.value = '';
+        form.backup_password.value = '';
+    }
+}
+
+/**
+ * Show confirmation dialog for explicit key regeneration
+ * @returns {Promise<boolean>} true if user confirms regeneration
+ */
+function showRegenerationConfirmation() {
+    return new Promise((resolve) => {
+        const contentHtml = `
+            <p style="margin-bottom: 1rem;">
+                Your encryption keys cannot be recovered with the supplied password.
+                This may happen if your password was reset or your encryption keys were lost.
+            </p>
+            <p style="margin-bottom: 1rem;">
+                You can generate new encryption keys, but encrypted links shared before this
+                point may remain unavailable until other members rekey their copies.
+            </p>
+            <p style="font-weight: 500;">
+                Do you want to generate new encryption keys?
+            </p>
+        `;
+
+        const modalControl = modal.showModal({
+            title: 'Generate New Encryption Keys',
+            content: contentHtml,
+            closeOnBackdrop: false,
+            actions: [
+                {
+                    label: 'Cancel',
+                    type: 'secondary',
+                    onClick: () => {
+                        modal.closeModal();
+                        resolve(false);
+                    },
+                },
+                {
+                    label: 'Generate New Keys',
+                    type: 'primary',
+                    onClick: () => {
+                        modal.closeModal();
+                        resolve(true);
+                    },
+                },
+            ],
+        });
+    });
+}
+
 export function cleanup() {
-    // No cleanup needed
+    // Clear sensitive data on page unload
+    const form = document.getElementById('recovery-form');
+    if (form) {
+        const currentPasswordInput = document.getElementById('recovery-current-password');
+        const backupPasswordInput = document.getElementById('recovery-backup-password');
+        if (currentPasswordInput) currentPasswordInput.value = '';
+        if (backupPasswordInput) backupPasswordInput.value = '';
+    }
 }
 
 export default { render, cleanup };
