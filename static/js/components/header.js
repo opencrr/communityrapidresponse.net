@@ -40,17 +40,14 @@ export function renderHeader() {
                         <a href="/schools" class="header__nav-link" data-link>Schools</a>
                         <a href="/profile" class="header__nav-link" data-link>Profile</a>
                         ${userIsSuperuser ? `<a href="/admin/users" class="header__nav-link" data-link>Admin</a>` : ''}
-                    ` : `
-                        <a href="/login" class="header__nav-link" data-link>Login</a>
-                        <a href="/register" class="header__nav-link" data-link>Register</a>
-                    `}
+                    ` : ''}
                     <div class="header__mobile-actions">
                         ${authenticated ? `
                             <div class="header__user">
                                 <span class="header__tier-badge header__tier-badge--${verificationStatus.level}">
                                     ${verificationStatus.label}
                                 </span>
-                                <a href="/profile" class="header__username" data-link style="text-decoration: none; color: inherit;">${escapeHtml(user?.name || user?.email || '')}</a>
+                                <a href="/profile" class="header__username" data-link style="text-decoration: none; color: inherit;">${escapeHtml(user?.username || 'Profile')}</a>
                             </div>
                             <button class="btn btn--ghost" id="logout-btn-mobile">Log out</button>
                         ` : `
@@ -66,7 +63,7 @@ export function renderHeader() {
                             <span class="header__tier-badge header__tier-badge--${verificationStatus.level}">
                                 ${verificationStatus.label}
                             </span>
-                            <a href="/profile" class="header__username" data-link style="text-decoration: none; color: inherit;">${escapeHtml(user?.name || user?.email || '')}</a>
+                            <a href="/profile" class="header__username" data-link style="text-decoration: none; color: inherit;">${escapeHtml(user?.username || 'Profile')}</a>
                         </div>
                         <button class="btn btn--ghost btn--sm" id="logout-btn">Log out</button>
                     ` : `
