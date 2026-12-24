@@ -3101,6 +3101,94 @@ func TestGroupHandler_Browse_UnverifiedUserSeesOnlyDiscoverable(t *testing.T) {
 	}
 }
 
+func TestGroupHandler_Browse_VerifiedUserWithoutRegionID(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	// Create verified admin
+	admin := suite.createTestUser("grpbrowse_verified_admin", models.TierPostcard, false)
+	admin.PostcardVerified = true
+	admin.VouchVerified = true
+	region := suite.createTestRegion("GrpBrowseRegionV", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	// Create a listed active group in verified region
+	createReq := &models.CreateGroupRequest{
+		Name:       "Listed in Verified Region",
+		Visibility: "listed",
+		RegionIDs:  []string{region.ID},
+	}
+	verifiedGroup, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	_, _ = suite.db.ExecContext(ctx, "UPDATE `groups` SET status = 'active', visibility = 'listed' WHERE id = ?", verifiedGroup.ID)
+
+	// Create a discoverable group
+	createReq2 := &models.CreateGroupRequest{
+		Name:       "Discoverable Group",
+		Visibility: "listed",
+		RegionIDs:  []string{region.ID},
+	}
+	discoverableGroup, err := suite.groupRepo.Create(ctx, createReq2, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	_, _ = suite.db.ExecContext(ctx, "UPDATE `groups` SET status = 'active', visibility = 'listed', discoverable_by_unverified = TRUE WHERE id = ?", discoverableGroup.ID)
+
+	// Add an open-tier signal group
+	sg := &models.SignalGroup{
+		OwnerGroupID: &discoverableGroup.ID,
+		GroupName:     "Open Chat",
+		AccessTier:   models.AccessTierOpen,
+		CreatedBy:    &admin.ID,
+	}
+	if err := suite.signalGroupRepo.CreateForOwnerGroup(ctx, sg); err != nil {
+		t.Fatalf("Failed to create signal group: %v", err)
+	}
+
+	// Verified user (not in the region)
+	verifiedUser := suite.createTestUser("grpbrowse_verified", models.TierPostcard, false)
+	verifiedUser.PostcardVerified = true
+
+	defer suite.cleanup([]string{admin.ID, verifiedUser.ID}, []string{region.ID}, []string{verifiedGroup.ID, discoverableGroup.ID})
+
+	claims := suite.claimsForUser(verifiedUser)
+	claims.PostcardVerified = true
+
+	req := httptest.NewRequest("GET", "/api/v1/groups/browse", nil)
+	ctx = middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.Browse(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var result map[string]interface{}
+	_ = json.NewDecoder(rec.Body).Decode(&result)
+
+	groups, ok := result["groups"].([]interface{})
+	if !ok {
+		t.Fatal("Expected groups array in response")
+	}
+
+	// Discoverable group should appear (via BrowseAll)
+	foundDiscoverable := false
+	for _, g := range groups {
+		gMap := g.(map[string]interface{})
+		if gMap["name"] == "Discoverable Group" {
+			foundDiscoverable = true
+		}
+	}
+	if !foundDiscoverable {
+		t.Error("Expected discoverable group in BrowseAll results for verified user")
+	}
+}
+
 // --- RespondToInvitation: unverified user can accept ---
 
 func TestGroupHandler_RespondToInvitation_UnverifiedUserCanAccept(t *testing.T) {

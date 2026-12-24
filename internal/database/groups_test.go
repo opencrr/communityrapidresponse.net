@@ -4602,13 +4602,19 @@ func TestGroupRepository_BrowseVerifiedAndUnverified(t *testing.T) {
 	createdGroupIDs = append(createdGroupIDs, g3)
 
 	// Group 4: unlisted+active in neighborhood (should not appear)
-	g4, _ := groupRepo.Create(ctx, &models.CreateGroupRequest{
+	g4, err := groupRepo.Create(ctx, &models.CreateGroupRequest{
 		Name:       "Unlisted in Neighborhood",
 		Visibility: "unlisted",
 		RegionIDs:  []string{neighborhood},
 	}, verifiedUser)
+	if err != nil {
+		t.Fatalf("Failed to create group 4: %v", err)
+	}
 	createdGroupIDs = append(createdGroupIDs, g4.ID)
-	_, _ = db.ExecContext(ctx, "UPDATE `groups` SET status = 'active' WHERE id = ?", g4.ID)
+	_, err = db.ExecContext(ctx, "UPDATE `groups` SET status = 'active' WHERE id = ?", g4.ID)
+	if err != nil {
+		t.Fatalf("Failed to activate group 4: %v", err)
+	}
 
 	// Group 5: listed+active only in unverified region (should not appear)
 	g5 := makeActiveListedGroup(t, groupRepo, db, ctx, "Listed in Unverified Region", unverifiedRegion, verifiedUser)
@@ -4721,6 +4727,50 @@ func TestGroupRepository_BrowseVerifiedAndUnverified(t *testing.T) {
 		}
 	})
 
+	t.Run("verified user does not see listed groups only in pending regions", func(t *testing.T) {
+		groups, err := groupRepo.BrowseVerifiedAndUnverified(ctx, verifiedUser)
+		if err != nil {
+			t.Fatalf("BrowseVerifiedAndUnverified failed: %v", err)
+		}
+
+		for _, g := range groups {
+			if g.ID == g7 {
+				t.Error("Should not see listed group only in pending region")
+			}
+		}
+	})
+
+	t.Run("discoverable group in pending region includes that region", func(t *testing.T) {
+		groups, err := groupRepo.BrowseVerifiedAndUnverified(ctx, verifiedUser)
+		if err != nil {
+			t.Fatalf("BrowseVerifiedAndUnverified failed: %v", err)
+		}
+
+		var g8Group *models.GroupWithDetails
+		for i := range groups {
+			if groups[i].ID == g8 {
+				g8Group = &groups[i]
+				break
+			}
+		}
+
+		if g8Group == nil {
+			t.Fatal("Expected to see g8 (discoverable group in pending region)")
+		}
+
+		hasPendingRegion := false
+		for _, r := range g8Group.Regions {
+			if r.ID == pendingRegion {
+				hasPendingRegion = true
+				break
+			}
+		}
+
+		if !hasPendingRegion {
+			t.Error("Expected g8 to include pending region in its regions")
+		}
+	})
+
 	t.Run("does not return duplicates", func(t *testing.T) {
 		groups, err := groupRepo.BrowseVerifiedAndUnverified(ctx, verifiedUser)
 		if err != nil {
@@ -4751,8 +4801,21 @@ func TestGroupRepository_BrowseVerifiedAndUnverified(t *testing.T) {
 		}
 
 		// Unverified user shouldn't have any verified regions, so the result should be
-		// the same as BrowseAll. We just verify no errors occur for unverified users.
-		_ = browseAllGroups
-		_ = browseVerifiedGroups
+		// the same as BrowseAll
+		if len(browseAllGroups) != len(browseVerifiedGroups) {
+			t.Errorf("Unverified user result differs from BrowseAll: BrowseAll has %d groups, BrowseVerifiedAndUnverified has %d",
+				len(browseAllGroups), len(browseVerifiedGroups))
+		}
+
+		browseAllIDs := make(map[string]bool)
+		for _, g := range browseAllGroups {
+			browseAllIDs[g.ID] = true
+		}
+
+		for _, g := range browseVerifiedGroups {
+			if !browseAllIDs[g.ID] {
+				t.Errorf("Unverified user sees group %s not in BrowseAll", g.ID)
+			}
+		}
 	})
 }

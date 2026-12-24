@@ -554,7 +554,7 @@ func (r *GroupRepository) BrowseVerifiedAndUnverified(ctx context.Context, userI
 					AND sg.is_active = TRUE
 			)
 
-		ORDER BY id
+		ORDER BY MD5(CONCAT(id, CURDATE()))
 	`
 
 	rows, err := r.db.QueryContext(ctx, query, userID)

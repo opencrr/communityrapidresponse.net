@@ -109,7 +109,8 @@ async function loadBrowseGroups() {
         loadingEl.style.display = 'none';
 
         if (groups.length === 0) {
-            emptyEl.style.display = '';
+            listEl.style.display = 'none';
+            filterBrowseGroups();
             return;
         }
 
@@ -243,7 +244,7 @@ function filterBrowseGroups() {
         if (nameQuery) {
             // Keep original text when search returned nothing
             titleEl.textContent = 'No Groups Found';
-            descEl.textContent = 'No groups match your search. Try different keywords.';
+            descEl.textContent = 'No groups match your filters. Try different keywords or region.';
         } else if (selectedRegion) {
             // No groups in selected region
             if (verified) {
