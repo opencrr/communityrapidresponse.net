@@ -40,7 +40,7 @@ export function renderHeader() {
                         <a href="/schools" class="header__nav-link" data-link>Schools</a>
                         <a href="/profile" class="header__nav-link" data-link>Profile</a>
                         ${userIsSuperuser ? `<a href="/admin/users" class="header__nav-link" data-link>Admin</a>` : ''}
-                    ` : ``}
+                    ` : ''}
                     <div class="header__mobile-actions">
                         ${authenticated ? `
                             <div class="header__user">
