@@ -86,6 +86,13 @@ export async function render(container) {
                         <li>Records of security and admin actions (an audit log, including IP address and browser details)</li>
                     </ul>
 
+                    <h3>What we never store</h3>
+                    <ul class="help-list">
+                        <li>Your street address, apartment number, or specific coordinates</li>
+                        <li>Your Signal phone number or messages</li>
+                        <li>Any content from your Signal group conversations</li>
+                    </ul>
+
                     <h3>If you delete your account</h3>
                     <p>
                         You can delete your account from your profile. Your account, your group memberships
@@ -127,17 +134,6 @@ export async function render(container) {
                                 members and admins vouch for others inside the group to unlock its more
                                 sensitive chats. A real neighbor can still be a bad actor, and no verification
                                 system changes that.
-                            </p>
-                        </div>
-                        <div class="help-card">
-                            <h3>Why vouching comes first</h3>
-                            <p>
-                                Vouching is the first step to joining a community because it puts
-                                a human gate on access. Anyone can send themselves a postcard, but
-                                a vouch means an actual person in the community recognizes you.
-                                By requiring community trust before granting any access to Signal
-                                groups, we prevent bad actors from seeing group invite links before
-                                anyone in the community has vetted them.
                             </p>
                         </div>
                         <div class="help-card">
