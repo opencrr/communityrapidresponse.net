@@ -513,6 +513,73 @@ func (r *GroupRepository) BrowseAll(ctx context.Context) ([]models.GroupWithDeta
 	return groups, rows.Err()
 }
 
+// BrowseVerifiedAndUnverified returns groups visible to a verified caller without region_id:
+// - Groups linked to regions the caller is verified in (via group_regions)
+// - Plus discoverable_by_unverified groups (what BrowseAll returns)
+// Without duplicates, ordered by id.
+func (r *GroupRepository) BrowseVerifiedAndUnverified(ctx context.Context, userID string) ([]models.GroupWithDetails, error) {
+	query := `
+		WITH RECURSIVE user_verified_regions AS (
+			-- Base case: regions the user is a verified member of
+			SELECT gr.id, gr.parent_region_id
+			FROM geographic_regions gr
+			INNER JOIN user_regions ur ON gr.id = ur.region_id
+			WHERE ur.user_id = ? AND ur.verification_status = 'verified'
+
+			UNION
+
+			-- Recursive case: parent regions
+			SELECT gr.id, gr.parent_region_id
+			FROM geographic_regions gr
+			INNER JOIN user_verified_regions uvr ON gr.id = uvr.parent_region_id
+		)
+		SELECT ` + groupBrowseColumns + `
+		FROM ` + "`groups`" + ` g
+		JOIN group_regions gr ON g.id = gr.group_id
+		WHERE gr.region_id IN (SELECT id FROM user_verified_regions)
+			AND g.visibility = 'listed'
+			AND g.status = 'active'
+
+		UNION
+
+		SELECT ` + groupBrowseColumns + `
+		FROM ` + "`groups`" + ` g
+		WHERE g.visibility = 'listed'
+			AND g.status = 'active'
+			AND g.discoverable_by_unverified = TRUE
+			AND EXISTS (
+				SELECT 1 FROM signal_groups sg
+				WHERE sg.owner_group_id = g.id
+					AND sg.access_tier = 'open'
+					AND sg.is_active = TRUE
+			)
+
+		ORDER BY id
+	`
+
+	rows, err := r.db.QueryContext(ctx, query, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var groups []models.GroupWithDetails
+	for rows.Next() {
+		gwd, err := scanBrowseGroup(rows)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := r.enrichBrowseGroup(ctx, &gwd); err != nil {
+			return nil, err
+		}
+
+		groups = append(groups, gwd)
+	}
+
+	return groups, rows.Err()
+}
+
 // Update applies partial updates to a group. Only non-nil fields are updated.
 func (r *GroupRepository) Update(ctx context.Context, id string, req *models.UpdateGroupRequest) error {
 	var setClauses []string

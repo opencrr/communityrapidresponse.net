@@ -8,6 +8,7 @@
  */
 
 import { browseGroups } from '../api/groups.js';
+import { getMyRegions } from '../api/regions.js';
 import { isPostcardVerified } from '../utils/store.js';
 import toast from '../components/toast.js';
 import { escapeHtml } from '../utils/html.js';
@@ -35,7 +36,7 @@ export async function render(container) {
                     <h2 class="discovery-section__title">Browse Groups</h2>
                     <div class="discovery-section__filters">
                         <select id="region-filter" class="form-input">
-                            <option value="">All discoverable groups</option>
+                            <option value="">${isPostcardVerified() ? 'Your areas and open groups' : 'All discoverable groups'}</option>
                         </select>
                         <input type="search" id="name-search" class="form-input" placeholder="Search by name..." />
                     </div>
@@ -94,8 +95,16 @@ async function loadBrowseGroups() {
             `;
         }
 
-        // Populate region filter from the groups' region data
-        populateRegionFilter(groups);
+        // Populate region filter from user's regions (if verified) or from groups
+        let userRegions = [];
+        if (isPostcardVerified()) {
+            try {
+                userRegions = await getMyRegions();
+            } catch (error) {
+                console.warn('Failed to fetch user regions:', error);
+            }
+        }
+        populateRegionFilter(userRegions);
 
         loadingEl.style.display = 'none';
 
@@ -117,29 +126,29 @@ async function loadBrowseGroups() {
 }
 
 /**
- * Populate the region filter dropdown from the loaded groups' region data
- * @param {Object[]} groups - Array of group objects
+ * Populate the region filter dropdown from user's regions (if verified) or empty
+ * @param {Object[]} regions - Array of region objects
  */
-function populateRegionFilter(groups) {
+function populateRegionFilter(regions) {
     const regionSelect = document.getElementById('region-filter');
     if (!regionSelect) return;
 
-    // Collect unique regions from the groups
-    const regionMap = new Map();
-    for (const group of groups) {
-        if (group.region_id && group.region_name) {
-            regionMap.set(group.region_id, group.region_name);
-        }
+    const verified = isPostcardVerified();
+    const defaultLabel = verified ? 'Your areas and open groups' : 'All discoverable groups';
+
+    if (!regions || regions.length === 0) {
+        regionSelect.innerHTML = `<option value="">${defaultLabel}</option>`;
+        return;
     }
 
-    if (regionMap.size === 0) return;
-
-    const options = Array.from(regionMap.entries())
-        .sort((a, b) => a[1].localeCompare(b[1]))
-        .map(([id, name]) => `<option value="${escapeHtml(id)}">${escapeHtml(name)}</option>`)
+    // Sort regions by name and create options
+    const options = regions
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map(region => `<option value="${escapeHtml(region.id)}">${escapeHtml(region.name)}</option>`)
         .join('');
 
-    regionSelect.innerHTML = `<option value="">All groups</option>${options}`;
+    regionSelect.innerHTML = `<option value="">${defaultLabel}</option>${options}`;
 }
 
 /**
@@ -204,11 +213,14 @@ function filterBrowseGroups() {
 
     const selectedRegion = regionFilter?.value || '';
     const nameQuery = (nameSearch?.value || '').toLowerCase().trim();
+    const verified = isPostcardVerified();
 
     let filtered = allBrowseGroups;
 
     if (selectedRegion) {
-        filtered = filtered.filter(group => group.region_id === selectedRegion);
+        filtered = filtered.filter(group =>
+            (group.regions || []).some(r => r.id === selectedRegion)
+        );
     }
 
     if (nameQuery) {
@@ -225,9 +237,32 @@ function filterBrowseGroups() {
 
     if (filtered.length === 0) {
         listEl.style.display = 'none';
-        emptyEl.querySelector('.empty-state__title').textContent = 'No Groups Found';
-        emptyEl.querySelector('.empty-state__description').textContent =
-            'No groups match your filters. Try different keywords or region.';
+        const titleEl = emptyEl.querySelector('.empty-state__title');
+        const descEl = emptyEl.querySelector('.empty-state__description');
+
+        if (nameQuery) {
+            // Keep original text when search returned nothing
+            titleEl.textContent = 'No Groups Found';
+            descEl.textContent = 'No groups match your search. Try different keywords.';
+        } else if (selectedRegion) {
+            // No groups in selected region
+            if (verified) {
+                titleEl.textContent = 'No listed groups in this area yet.';
+                descEl.innerHTML = 'Groups appear here when organizers in this area create them.';
+            } else {
+                titleEl.textContent = 'No groups are open to unverified users yet.';
+                descEl.innerHTML = `<a href="/verify">Verify your address</a> to see more groups.`;
+            }
+        } else {
+            // No groups at all
+            if (verified) {
+                titleEl.textContent = 'No listed groups in your areas yet.';
+                descEl.innerHTML = `<a href="/groups/create">Start a group</a> to get the conversation going.`;
+            } else {
+                titleEl.textContent = 'No groups are open to unverified users yet.';
+                descEl.innerHTML = `<a href="/verify">Verify your address</a> to see more groups.`;
+            }
+        }
         emptyEl.style.display = '';
     } else {
         emptyEl.style.display = 'none';

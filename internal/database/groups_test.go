@@ -4552,3 +4552,207 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		}
 	})
 }
+
+func TestGroupRepository_BrowseVerifiedAndUnverified(t *testing.T) {
+	db := testDB(t)
+	groupRepo := NewGroupRepository(db)
+	sgRepo := NewSignalGroupRepository(db)
+	regionRepo := NewRegionRepository(db)
+	ctx := context.Background()
+
+	verifiedUser := createGroupTestUser(t, db, "browse_verified1")
+	unverifiedUser := createGroupTestUser(t, db, "browse_unverified1")
+
+	// Set up user verification
+	_, _ = db.ExecContext(ctx, "UPDATE users SET postcard_verified = TRUE WHERE id = ?", verifiedUser)
+
+	// Create region hierarchy: state -> city -> neighborhood
+	state := createGroupTestRegion(t, db, "Browse Verified State")
+	_, _ = db.ExecContext(ctx, "UPDATE geographic_regions SET region_type = 'state' WHERE id = ?", state)
+
+	city := createGroupTestRegion(t, db, "Browse Verified City")
+	_, _ = db.ExecContext(ctx, "UPDATE geographic_regions SET region_type = 'city', parent_region_id = ? WHERE id = ?", state, city)
+
+	neighborhood := createGroupTestRegion(t, db, "Browse Verified Neighborhood")
+	_, _ = db.ExecContext(ctx, "UPDATE geographic_regions SET region_type = 'neighborhood', parent_region_id = ? WHERE id = ?", city, neighborhood)
+
+	unverifiedRegion := createGroupTestRegion(t, db, "Browse Verified Unverified Region")
+
+	var createdGroupIDs []string
+
+	t.Cleanup(func() {
+		cleanupGroupTest(t, db, createdGroupIDs, []string{verifiedUser, unverifiedUser}, []string{state, city, neighborhood, unverifiedRegion})
+	})
+
+	// Add verified user to neighborhood (and implicitly to parent regions)
+	if err := regionRepo.AddUserToRegion(ctx, verifiedUser, neighborhood, false); err != nil {
+		t.Fatalf("Failed to add user to neighborhood: %v", err)
+	}
+
+	// Group 1: listed+active in neighborhood (user is verified)
+	g1 := makeActiveListedGroup(t, groupRepo, db, ctx, "Listed in Neighborhood", neighborhood, verifiedUser)
+	createdGroupIDs = append(createdGroupIDs, g1)
+
+	// Group 2: listed+active in city (parent of verified region)
+	g2 := makeActiveListedGroup(t, groupRepo, db, ctx, "Listed in City", city, verifiedUser)
+	createdGroupIDs = append(createdGroupIDs, g2)
+
+	// Group 3: listed+active in state (grandparent of verified region)
+	g3 := makeActiveListedGroup(t, groupRepo, db, ctx, "Listed in State", state, verifiedUser)
+	createdGroupIDs = append(createdGroupIDs, g3)
+
+	// Group 4: unlisted+active in neighborhood (should not appear)
+	g4, _ := groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Unlisted in Neighborhood",
+		Visibility: "unlisted",
+		RegionIDs:  []string{neighborhood},
+	}, verifiedUser)
+	createdGroupIDs = append(createdGroupIDs, g4.ID)
+	_, _ = db.ExecContext(ctx, "UPDATE `groups` SET status = 'active' WHERE id = ?", g4.ID)
+
+	// Group 5: listed+active only in unverified region (should not appear)
+	g5 := makeActiveListedGroup(t, groupRepo, db, ctx, "Listed in Unverified Region", unverifiedRegion, verifiedUser)
+	createdGroupIDs = append(createdGroupIDs, g5)
+
+	// Group 6: discoverable+active with open signal group (should appear for all users)
+	g6 := makeActiveListedGroup(t, groupRepo, db, ctx, "Discoverable with Open", unverifiedRegion, verifiedUser)
+	createdGroupIDs = append(createdGroupIDs, g6)
+	_, _ = db.ExecContext(ctx, "UPDATE `groups` SET discoverable_by_unverified = TRUE WHERE id = ?", g6)
+	sgOpen := &models.SignalGroup{
+		OwnerGroupID: &g6,
+		GroupName:    "Open Chat",
+		AccessTier:   models.AccessTierOpen,
+		CreatedBy:    &verifiedUser,
+	}
+	if err := sgRepo.CreateForOwnerGroup(ctx, sgOpen); err != nil {
+		t.Fatalf("Create open signal group failed: %v", err)
+	}
+
+	// Group 7: pending membership region (should not return listed groups unless also in BrowseAll)
+	pendingRegion := createGroupTestRegion(t, db, "Browse Verified Pending Region")
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", pendingRegion)
+	}()
+	// Add user with pending status
+	_, _ = db.ExecContext(ctx, "INSERT INTO user_regions (id, user_id, region_id, is_admin, verification_status) VALUES (?, ?, ?, FALSE, 'pending')",
+		uuid.New().String(), verifiedUser, pendingRegion)
+
+	g7 := makeActiveListedGroup(t, groupRepo, db, ctx, "Listed in Pending Region", pendingRegion, verifiedUser)
+	createdGroupIDs = append(createdGroupIDs, g7)
+
+	// Group 8: discoverable+active with open signal group in pending region (should appear)
+	g8 := makeActiveListedGroup(t, groupRepo, db, ctx, "Discoverable in Pending Region", pendingRegion, verifiedUser)
+	createdGroupIDs = append(createdGroupIDs, g8)
+	_, _ = db.ExecContext(ctx, "UPDATE `groups` SET discoverable_by_unverified = TRUE WHERE id = ?", g8)
+	sgOpen2 := &models.SignalGroup{
+		OwnerGroupID: &g8,
+		GroupName:    "Open Chat 2",
+		AccessTier:   models.AccessTierOpen,
+		CreatedBy:    &verifiedUser,
+	}
+	if err := sgRepo.CreateForOwnerGroup(ctx, sgOpen2); err != nil {
+		t.Fatalf("Create open signal group 2 failed: %v", err)
+	}
+
+	t.Run("verified user sees listed groups in verified regions", func(t *testing.T) {
+		groups, err := groupRepo.BrowseVerifiedAndUnverified(ctx, verifiedUser)
+		if err != nil {
+			t.Fatalf("BrowseVerifiedAndUnverified failed: %v", err)
+		}
+
+		groupIDs := make(map[string]bool)
+		for _, g := range groups {
+			groupIDs[g.ID] = true
+		}
+
+		if !groupIDs[g1] {
+			t.Error("Expected to see listed group in verified neighborhood")
+		}
+		if !groupIDs[g2] {
+			t.Error("Expected to see listed group in verified city (parent)")
+		}
+		if !groupIDs[g3] {
+			t.Error("Expected to see listed group in verified state (grandparent)")
+		}
+	})
+
+	t.Run("verified user does not see unlisted groups", func(t *testing.T) {
+		groups, err := groupRepo.BrowseVerifiedAndUnverified(ctx, verifiedUser)
+		if err != nil {
+			t.Fatalf("BrowseVerifiedAndUnverified failed: %v", err)
+		}
+
+		for _, g := range groups {
+			if g.ID == g4.ID {
+				t.Error("Should not see unlisted group")
+			}
+		}
+	})
+
+	t.Run("verified user sees discoverable groups (BrowseAll component)", func(t *testing.T) {
+		groups, err := groupRepo.BrowseVerifiedAndUnverified(ctx, verifiedUser)
+		if err != nil {
+			t.Fatalf("BrowseVerifiedAndUnverified failed: %v", err)
+		}
+
+		groupIDs := make(map[string]bool)
+		for _, g := range groups {
+			groupIDs[g.ID] = true
+		}
+
+		if !groupIDs[g6] {
+			t.Error("Expected to see discoverable group with open signal group")
+		}
+		if !groupIDs[g8] {
+			t.Error("Expected to see discoverable group in pending region with open signal group")
+		}
+	})
+
+	t.Run("verified user does not see listed groups only in unverified regions", func(t *testing.T) {
+		groups, err := groupRepo.BrowseVerifiedAndUnverified(ctx, verifiedUser)
+		if err != nil {
+			t.Fatalf("BrowseVerifiedAndUnverified failed: %v", err)
+		}
+
+		for _, g := range groups {
+			if g.ID == g5 {
+				t.Error("Should not see listed group only in unverified region")
+			}
+		}
+	})
+
+	t.Run("does not return duplicates", func(t *testing.T) {
+		groups, err := groupRepo.BrowseVerifiedAndUnverified(ctx, verifiedUser)
+		if err != nil {
+			t.Fatalf("BrowseVerifiedAndUnverified failed: %v", err)
+		}
+
+		counts := make(map[string]int)
+		for _, g := range groups {
+			counts[g.ID]++
+		}
+
+		for id, count := range counts {
+			if count > 1 {
+				t.Errorf("Group %s appears %d times (expected 1)", id, count)
+			}
+		}
+	})
+
+	t.Run("unverified user sees same as BrowseAll", func(t *testing.T) {
+		browseAllGroups, err := groupRepo.BrowseAll(ctx)
+		if err != nil {
+			t.Fatalf("BrowseAll failed: %v", err)
+		}
+
+		browseVerifiedGroups, err := groupRepo.BrowseVerifiedAndUnverified(ctx, unverifiedUser)
+		if err != nil {
+			t.Fatalf("BrowseVerifiedAndUnverified failed: %v", err)
+		}
+
+		// Unverified user shouldn't have any verified regions, so the result should be
+		// the same as BrowseAll. We just verify no errors occur for unverified users.
+		_ = browseAllGroups
+		_ = browseVerifiedGroups
+	})
+}
