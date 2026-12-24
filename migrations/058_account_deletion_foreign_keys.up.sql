@@ -17,7 +17,7 @@ SET @fk_name := (
     LIMIT 1
 );
 SET @drop_sql := IF(@fk_name IS NOT NULL,
-    CONCAT('ALTER TABLE geographic_regions DROP FOREIGN KEY `', @fk_name, '`, MODIFY COLUMN created_by CHAR(36) NULL, ADD CONSTRAINT fk_geographic_regions_created_by FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL'),
+    CONCAT('ALTER TABLE geographic_regions DROP FOREIGN KEY `', @fk_name, '`, MODIFY COLUMN created_by CHAR(36) NULL, ADD CONSTRAINT fk_geographic_regions_created_by_user FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL'),
     'DO 0');
 PREPARE stmt FROM @drop_sql;
 EXECUTE stmt;
@@ -37,7 +37,7 @@ SET @fk_name := (
     LIMIT 1
 );
 SET @drop_sql := IF(@fk_name IS NOT NULL,
-    CONCAT('ALTER TABLE encrypted_secrets DROP FOREIGN KEY `', @fk_name, '`, MODIFY COLUMN updated_by CHAR(36) NULL, ADD CONSTRAINT fk_encrypted_secrets_updated_by FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL'),
+    CONCAT('ALTER TABLE encrypted_secrets DROP FOREIGN KEY `', @fk_name, '`, MODIFY COLUMN updated_by CHAR(36) NULL, ADD CONSTRAINT fk_encrypted_secrets_updated_by_user FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL'),
     'DO 0');
 PREPARE stmt FROM @drop_sql;
 EXECUTE stmt;
@@ -57,7 +57,7 @@ SET @fk_name := (
     LIMIT 1
 );
 SET @drop_sql := IF(@fk_name IS NOT NULL,
-    CONCAT('ALTER TABLE secret_update_proposals DROP FOREIGN KEY `', @fk_name, '`, MODIFY COLUMN proposed_by CHAR(36) NULL, ADD CONSTRAINT fk_secret_update_proposals_proposed_by FOREIGN KEY (proposed_by) REFERENCES users(id) ON DELETE SET NULL'),
+    CONCAT('ALTER TABLE secret_update_proposals DROP FOREIGN KEY `', @fk_name, '`, MODIFY COLUMN proposed_by CHAR(36) NULL, ADD CONSTRAINT fk_secret_update_proposals_proposed_by_user FOREIGN KEY (proposed_by) REFERENCES users(id) ON DELETE SET NULL'),
     'DO 0');
 PREPARE stmt FROM @drop_sql;
 EXECUTE stmt;
@@ -77,7 +77,7 @@ SET @fk_name := (
     LIMIT 1
 );
 SET @drop_sql := IF(@fk_name IS NOT NULL,
-    CONCAT('ALTER TABLE meshtastic_channels DROP FOREIGN KEY `', @fk_name, '`, MODIFY COLUMN created_by CHAR(36) NULL, ADD CONSTRAINT fk_meshtastic_channels_created_by FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL'),
+    CONCAT('ALTER TABLE meshtastic_channels DROP FOREIGN KEY `', @fk_name, '`, MODIFY COLUMN created_by CHAR(36) NULL, ADD CONSTRAINT fk_meshtastic_channels_created_by_user FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL'),
     'DO 0');
 PREPARE stmt FROM @drop_sql;
 EXECUTE stmt;
@@ -97,7 +97,7 @@ SET @fk_name := (
     LIMIT 1
 );
 SET @drop_sql := IF(@fk_name IS NOT NULL,
-    CONCAT('ALTER TABLE deletion_proposals DROP FOREIGN KEY `', @fk_name, '`, MODIFY COLUMN proposed_by CHAR(36) NULL, ADD CONSTRAINT fk_deletion_proposals_proposed_by FOREIGN KEY (proposed_by) REFERENCES users(id) ON DELETE SET NULL'),
+    CONCAT('ALTER TABLE deletion_proposals DROP FOREIGN KEY `', @fk_name, '`, MODIFY COLUMN proposed_by CHAR(36) NULL, ADD CONSTRAINT fk_deletion_proposals_proposed_by_user FOREIGN KEY (proposed_by) REFERENCES users(id) ON DELETE SET NULL'),
     'DO 0');
 PREPARE stmt FROM @drop_sql;
 EXECUTE stmt;
