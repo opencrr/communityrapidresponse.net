@@ -143,7 +143,7 @@ func TestMigration058_UpDown(t *testing.T) {
 			null = "NOT NULL"
 		}
 		q := "CREATE TABLE " + scratch(c.table) + " (id CHAR(36) PRIMARY KEY, " + c.col + " CHAR(36) " + null +
-			", FOREIGN KEY (" + c.col + ") REFERENCES users(id)) ENGINE=InnoDB"
+			", FOREIGN KEY (" + c.col + ") REFERENCES users(id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
