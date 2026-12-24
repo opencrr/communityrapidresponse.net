@@ -215,8 +215,8 @@ export function getVerificationStatus() {
     } else if (postcardVerified && vouchVerified) {
         return {
             level: 'admin',
-            label: 'Admin',
-            description: 'Full admin access - postcard and vouch verified',
+            label: 'Address verified',
+            description: 'You\'ve verified an address. Join or start a group to use its chats.',
             canAdmin: true,
             canRead: true,
             isSuperuser: false,
@@ -224,8 +224,8 @@ export function getVerificationStatus() {
     } else if (vouchVerified) {
         return {
             level: 'vouched',
-            label: 'Vouch Verified',
-            description: 'Read-only access — verify your address to become an admin',
+            label: 'Not verified',
+            description: 'Verify your address to see and join groups in your area.',
             canAdmin: false,
             canRead: true,
             isSuperuser: false,
@@ -233,8 +233,8 @@ export function getVerificationStatus() {
     } else if (postcardVerified) {
         return {
             level: 'postcard',
-            label: 'Postcard Verified',
-            description: 'Address verified — get vouched by community members to access Signal groups',
+            label: 'Address verified',
+            description: 'You\'ve verified an address. Join or start a group to use its chats.',
             canAdmin: false,
             canRead: false,
             isSuperuser: false,
@@ -242,8 +242,8 @@ export function getVerificationStatus() {
     } else {
         return {
             level: 'unverified',
-            label: 'Unverified',
-            description: 'Enter your address and get vouched to access groups',
+            label: 'Not verified',
+            description: 'Verify your address to see and join groups in your area.',
             canAdmin: false,
             canRead: false,
             isSuperuser: false,

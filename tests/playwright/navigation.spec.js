@@ -4,8 +4,9 @@ import { login, apiLogin } from './helpers.js';
 test.describe('Navigation', () => {
     test('unauthenticated user sees login/register', async ({ page }) => {
         await page.goto('/');
-        await expect(page.getByRole('link', { name: 'Login' })).toBeVisible();
-        await expect(page.getByRole('link', { name: 'Register' })).toBeVisible();
+        const headerActions = page.locator('.header__actions');
+        await expect(headerActions.getByRole('link', { name: 'Log in' })).toBeVisible();
+        await expect(headerActions.getByRole('link', { name: 'Sign up' })).toBeVisible();
     });
 
     test('authenticated user sees My Groups, Discover, Connections, Schools, Profile', async ({ page }) => {

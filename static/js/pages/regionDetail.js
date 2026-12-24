@@ -171,7 +171,7 @@ function renderRegionDetail(container, region, childRegions, groups, meshtasticC
                     </div>
 
                     ${region.bootstrap_mode ? `
-                        <div class="privacy-notice" style="margin-top: var(--space-4); background: #dbeafe;">
+                        <div class="privacy-notice" style="margin-top: var(--space-4); background: var(--color-info-bg);">
                             <div class="privacy-notice__icon">&#x1F680;</div>
                             <div class="privacy-notice__text">
                                 <strong>Bootstrap Mode Active</strong>
