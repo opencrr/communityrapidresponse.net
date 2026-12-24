@@ -11,7 +11,14 @@ import { ApiError } from '../api/client.js';
 import toast from '../components/toast.js';
 import * as modal from '../components/modal.js';
 import { navigate } from '../app.js';
-import { rewrapBackup } from '../crypto/index.js';
+import { rewrapBackup, recoverEncryptionAfterPasswordReset, regenerateEncryptionKeysAfterReset } from '../crypto/index.js';
+import {
+    describeRecoveryOutcome,
+    describeRegenerationOutcome,
+    markRekeyPending,
+    isRekeyPending,
+    clearRekeyPending,
+} from '../crypto/recoveryOutcome.js';
 import { escapeHtml } from '../utils/html.js';
 
 /**
@@ -250,6 +257,39 @@ function renderSettingsSection() {
 
             <div class="profile-settings-item">
                 <div>
+                    <strong>Encryption Key Recovery</strong>
+                    <p class="profile-settings-desc">Use after a password reset to restore access to your encrypted links on this browser.</p>
+                </div>
+                <button type="button" class="btn btn--outline btn--sm" id="show-recovery-form-btn">Recover</button>
+            </div>
+            <div id="recovery-status" class="${isRekeyPending(getUser()?.id) ? '' : 'hidden'}" role="status">
+                ${renderPendingStatus()}
+            </div>
+            <div id="recovery-section" class="hidden profile-recovery">
+                <p class="profile-settings-desc">
+                    Enter your current password. It is used only in this browser to unlock your key backup and is not saved.
+                </p>
+                <form id="recovery-form">
+                    <div class="form-group">
+                        <label for="recovery-password" class="form-label form-label--required">Current Password</label>
+                        <input type="password" id="recovery-password" name="recovery_password" class="form-input" required autocomplete="current-password">
+                    </div>
+                    <div class="form-group">
+                        <label for="recovery-password-confirm" class="form-label form-label--required">Confirm Backup Password</label>
+                        <input type="password" id="recovery-password-confirm" name="recovery_password_confirm" class="form-input" required autocomplete="current-password">
+                        <p class="form-hint">Retype it to avoid locking your key backup with a typo.</p>
+                    </div>
+                    <div id="recovery-error" class="form-error hidden"></div>
+                    <div id="recovery-result" class="alert hidden" role="status"></div>
+                    <div class="profile-recovery__actions">
+                        <button type="submit" class="btn btn--primary btn--sm" id="recovery-btn">Recover Keys</button>
+                        <button type="button" class="btn btn--ghost btn--sm" id="cancel-recovery-btn">Cancel</button>
+                    </div>
+                </form>
+            </div>
+
+            <div class="profile-settings-item">
+                <div>
                     <strong>Multi-Factor Authentication</strong>
                     <p class="profile-settings-desc">Manage your MFA settings.</p>
                 </div>
@@ -267,6 +307,21 @@ function renderSettingsSection() {
             <button type="button" class="btn btn--danger btn--sm" id="delete-account-btn">
                 Delete My Account
             </button>
+        </div>
+    `;
+}
+
+/**
+ * Render the persistent pending-rekey status shown after accepted key regeneration
+ * @returns {string} HTML string
+ */
+function renderPendingStatus() {
+    return `
+        <div class="alert alert--warning">
+            <div class="alert__content">
+                <p><strong>Encrypted links pending.</strong> You regenerated your encryption keys. Links stay unavailable until another eligible member re-shares them with your new key. Check your groups to see which are still pending.</p>
+                <p><a href="/groups" data-link>Go to My Groups</a> &middot; <button type="button" class="btn btn--ghost btn--sm" id="dismiss-recovery-status-btn">Dismiss</button></p>
+            </div>
         </div>
     `;
 }
@@ -324,6 +379,8 @@ function bindEventHandlers() {
     if (passwordForm) {
         passwordForm.addEventListener('submit', handleChangePassword);
     }
+
+    bindRecoveryHandlers();
 
     // Delete account button
     const deleteButton = document.getElementById('delete-account-btn');
@@ -517,8 +574,165 @@ async function handleDeleteAccount() {
 }
 
 
+/**
+ * Transient recovery password, held only while a regeneration confirmation is open
+ */
+let pendingRecoveryPassword = '';
+
+function clearRecoveryFields() {
+    pendingRecoveryPassword = '';
+    document.getElementById('recovery-form')?.reset();
+}
+
+function showRecoveryResult(kind, message) {
+    const el = document.getElementById('recovery-result');
+    if (!el) return;
+    el.className = `alert alert--${kind === 'success' ? 'success' : kind === 'warning' ? 'warning' : 'info'}`;
+    el.textContent = message;
+}
+
+function showRecoveryError(message) {
+    const el = document.getElementById('recovery-error');
+    if (!el) return;
+    el.textContent = message;
+    el.classList.toggle('hidden', !message);
+}
+
+function bindRecoveryHandlers() {
+    const showBtn = document.getElementById('show-recovery-form-btn');
+    const section = document.getElementById('recovery-section');
+    const form = document.getElementById('recovery-form');
+    if (!showBtn || !section || !form) return;
+
+    showBtn.addEventListener('click', () => {
+        section.classList.remove('hidden');
+        showBtn.classList.add('hidden');
+        document.getElementById('recovery-password')?.focus();
+    });
+
+    document.getElementById('cancel-recovery-btn')?.addEventListener('click', () => {
+        clearRecoveryFields();
+        showRecoveryError('');
+        document.getElementById('recovery-result')?.classList.add('hidden');
+        section.classList.add('hidden');
+        showBtn.classList.remove('hidden');
+    });
+
+    document.getElementById('dismiss-recovery-status-btn')?.addEventListener('click', () => {
+        clearRekeyPending(getUser()?.id);
+        document.getElementById('recovery-status')?.classList.add('hidden');
+    });
+
+    form.addEventListener('submit', handleRecovery);
+}
+
+/**
+ * Handle the recovery form. Authentication is enforced by the server on the
+ * key endpoints; this form only drives the crypto helper with the password.
+ * @param {Event} event
+ */
+async function handleRecovery(event) {
+    event.preventDefault();
+    const form = event.target;
+    const button = document.getElementById('recovery-btn');
+    const password = form.recovery_password.value;
+    const confirm = form.recovery_password_confirm.value;
+
+    showRecoveryError('');
+    document.getElementById('recovery-result')?.classList.add('hidden');
+
+    if (password !== confirm) {
+        showRecoveryError('The two passwords do not match.');
+        return;
+    }
+
+    button.disabled = true;
+    button.classList.add('btn--loading');
+    let awaitingConfirmation = false;
+
+    try {
+        const outcome = describeRecoveryOutcome(await recoverEncryptionAfterPasswordReset(password));
+
+        if (outcome.kind === 'confirm-regeneration') {
+            awaitingConfirmation = true;
+            pendingRecoveryPassword = password;
+            form.reset();
+            confirmRegeneration();
+        } else if (outcome.kind === 'error') {
+            showRecoveryError(outcome.message);
+        } else {
+            showRecoveryResult(outcome.kind, outcome.message);
+        }
+    } catch (error) {
+        console.error('Recovery failed:', error);
+        showRecoveryError('Recovery did not complete. Your existing local keys were not changed. Please try again.');
+    } finally {
+        if (!awaitingConfirmation) clearRecoveryFields();
+        button.disabled = false;
+        button.classList.remove('btn--loading');
+    }
+}
+
+/**
+ * Ask for explicit consent before replacing keys with newly generated ones.
+ */
+function confirmRegeneration() {
+    modal.showModal({
+        title: 'Generate New Encryption Keys?',
+        closeOnBackdrop: false,
+        content: `
+            <p>Your key backup could not be unlocked with the password you entered, and this browser has no matching key.</p>
+            <p><strong>First check that the password is correct</strong> and try again if you are not sure. Only continue if you are sure.</p>
+            <p>Generating new keys replaces your old ones permanently. Your encrypted invite links can stay unavailable until another eligible member re-shares them with your new key. This may take a while and is not guaranteed.</p>
+        `,
+        onClose: () => {
+            // Password still held means the user dismissed without confirming
+            if (pendingRecoveryPassword) {
+                pendingRecoveryPassword = '';
+                showRecoveryResult('info', 'Nothing was changed. You can try again with your password.');
+            }
+        },
+        actions: [
+            {
+                label: 'Cancel',
+                type: 'secondary',
+            },
+            {
+                label: 'Generate New Keys',
+                type: 'danger',
+                onClick: async () => {
+                    const password = pendingRecoveryPassword;
+                    pendingRecoveryPassword = '';
+                    try {
+                        const outcome = describeRegenerationOutcome(await regenerateEncryptionKeysAfterReset(password));
+                        if (outcome.kind === 'error') {
+                            showRecoveryError(outcome.message);
+                            return;
+                        }
+                        markRekeyPending(getUser()?.id);
+                        const status = document.getElementById('recovery-status');
+                        if (status) {
+                            status.innerHTML = renderPendingStatus();
+                            status.classList.remove('hidden');
+                            document.getElementById('dismiss-recovery-status-btn')?.addEventListener('click', () => {
+                                clearRekeyPending(getUser()?.id);
+                                status.classList.add('hidden');
+                            });
+                        }
+                        showRecoveryResult(outcome.kind === 'warning' ? 'warning' : 'info', outcome.message);
+                    } catch (error) {
+                        console.error('Regeneration failed:', error);
+                        showRecoveryError('Key regeneration did not complete. Your existing local keys were not changed. You can try again.');
+                    }
+                },
+            },
+        ],
+    });
+}
+
 export function cleanup() {
-    // No cleanup needed
+    clearRecoveryFields();
+    modal.closeModal();
 }
 
 export default { render, cleanup };

@@ -7,7 +7,7 @@
     "test": "tests"
   },
   "scripts": {
-    "test": "node --test static/js/crypto/recovery.test.js",
+    "test": "node --test static/js/crypto/recovery.test.js static/js/crypto/recoveryOutcome.test.js",
     "test:e2e": "playwright test"
   },
   "repository": {

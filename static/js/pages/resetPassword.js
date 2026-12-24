@@ -102,7 +102,7 @@ function renderResetForm(container, token) {
                                 Your password has been updated. Please sign in with your new password.
                             </p>
                             <p style="color: var(--color-text-secondary); font-size: 0.9rem; margin-bottom: 1rem;">
-                                Your encrypted content and keys are handled separately. After signing in, you may need to recover your encryption keys if you don't have them locally.
+                                Your encrypted content and keys are handled separately. After signing in (and completing multi-factor authentication if prompted), open Profile and use Encryption Key Recovery with your new password to recover your encryption keys.
                             </p>
                             <a href="/login" class="btn btn--primary" data-link>Sign In</a>
                         </div>

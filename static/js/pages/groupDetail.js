@@ -6,6 +6,7 @@
 import { getGroup, listGroupMembers, listSignalGroups, getSignalGroupSecret, listMeshtasticChannels, listResources, listInviteLinks, leaveGroup, joinViaLink, createSignalGroup } from '../api/groups.js';
 import { isAuthenticated, getUser, isSuperuser } from '../utils/store.js';
 import { getPrivateKey, decryptSecret, encryptForMembers } from '../crypto/index.js';
+import { clearRekeyPending } from '../crypto/recoveryOutcome.js';
 import { getOwnerGroupPublicKeys, reportUndecryptable } from '../api/encryption.js';
 import { navigate } from '../app.js';
 import { escapeHtml, safeUrl } from '../utils/html.js';
@@ -291,6 +292,12 @@ async function loadSignalGroups(groupId, isAdmin) {
             }
             return { ...sg, _decryptedLink: link, _keyPending: keyPending };
         }));
+
+        // Reconcile the profile's post-regeneration pending marker with real link state
+        const restricted = decryptedGroups.filter(sg => sg.access_tier !== 'open');
+        if (restricted.length > 0 && restricted.every(sg => sg._decryptedLink && !sg._keyPending)) {
+            clearRekeyPending(getUser()?.id);
+        }
 
         const createBtn = isAdmin
             ? `<button class="btn btn--primary btn--sm" id="create-signal-group-btn" style="margin-bottom: var(--space-3);">+ Create Signal Group</button>`
