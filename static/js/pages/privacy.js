@@ -13,7 +13,7 @@ export async function render(container) {
             <div class="help-content">
                 <div class="page__header">
                     <h1 class="page__title">Privacy Policy</h1>
-                    <p class="page__effective-date">Effective: February 10, 2026</p>
+                    <p class="page__effective-date">Effective: December 24, 2026</p>
                 </div>
 
                 <section class="help-section">
