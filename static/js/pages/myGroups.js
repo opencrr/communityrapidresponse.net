@@ -10,6 +10,7 @@ import { isPostcardVerified } from '../utils/store.js';
 import toast from '../components/toast.js';
 import { getPrivateKey, unwrapDEK, wrapDEK, importPublicKey, decryptSecret, encryptForMembers } from '../crypto/index.js';
 import { escapeHtml } from '../utils/html.js';
+import { getConnectionName, formatMemberGroupsString } from '../utils/connectionDisplay.js';
 
 /**
  * Render the My Groups page
@@ -523,9 +524,8 @@ function renderConnectionsSection(connections) {
  * @returns {string} HTML string
  */
 function renderConnectionCard(connection) {
-    const memberGroups = connection.member_groups || [];
-    const connectionName = connection.name || memberGroups.map(g => g.name).join(' & ') || 'Connection';
-    const groupNames = memberGroups.map(g => escapeHtml(g.name)).join(' \u00b7 ');
+    const connectionName = getConnectionName(connection);
+    const groupNames = formatMemberGroupsString(connection.member_groups || []);
 
     return `
         <a href="/connections/${escapeHtml(encodeURIComponent(connection.id))}" class="connection-card" data-link>
