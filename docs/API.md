@@ -168,6 +168,17 @@ A Signal group belongs to exactly one of a region, a school, or a school distric
 | PUT    | `/api/v1/signal-groups/:id`                       | `full` | Update group metadata                |
 | POST   | `/api/v1/signal-groups/:id/secret-proposals`      | `full` | Propose a new invite link/secret     |
 
+#### Serving a wrapped DEK (encrypted chat secret)
+
+`GET /api/v1/signal-groups/:id/secret` and
+`GET /api/v1/connections/:id/signal-groups/:sgid/secret` return the caller's
+wrapped DEK for E2E-encrypted groups.
+
+| Status | Error code          | Meaning                                                                 |
+|--------|---------------------|-------------------------------------------------------------------------|
+| 409    | `key_pending`       | The caller's key row is a placeholder or a rekey is pending; retry later |
+| 403    | `superuser_no_key`  | The caller is a current superuser (checked in the database). Superusers hold no wrapped DEKs: promotion revokes them and none are issued afterward. Never returns `wrapped_dek` and never triggers a rekey prompt |
+
 ### Secret-Update Proposals (Invite Links, etc.)
 
 3-admin consensus, with end-to-end encrypted secret payloads finalized after
