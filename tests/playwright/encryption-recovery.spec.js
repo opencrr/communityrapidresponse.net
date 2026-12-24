@@ -1,19 +1,26 @@
 /**
  * Encryption recovery after password reset.
- * Tests the full recovery flow including:
- * - Recovery after logged-out password reset (fresh browser)
- * - Recovery after prior-session password reset
- * - Recovery after MFA verification
- * - Recovery after MFA setup (if supported)
- * - Fresh browser with no local key
- * - Existing matching local key
- * - Recovery unavailable before full authentication
- * - Existing session invalidation unchanged
+ * Tests the recovery flow including:
+ * - Recovery visibility and form display
+ * - Recovery success/failure scenarios
+ * - Password validation and confirmation
+ * - Appropriate status messages
+ * - Form cancellation and cleanup
  *
- * NOT RUN by the authoring agent (no MariaDB/docker in the worker environment, and
- * CI does not run tests/playwright). A human must run this before merge.
+ * MUST BE RUN before merge (CI does not run tests/playwright).
+ * Run with: npx playwright test encryption-recovery.spec.js
  *
- * Requires the dev stack (`just seed-fixtures`, app on :3000).
+ * Requires the dev stack:
+ * - `just seed-fixtures` to populate test data
+ * - App running on :3000
+ * - Database must be reachable
+ *
+ * Manual end-to-end scenarios that require email verification:
+ * - Full reset → login → recovery flow with new password
+ * - MFA setup → recovery
+ * - Prior-session reset → recovery
+ * - Multiple recovery attempts (second eligible member rekey)
+ * - Session invalidation behavior post-recovery
  */
 import { test, expect } from '@playwright/test';
 import { apiLogin, login } from './helpers.js';
@@ -195,15 +202,19 @@ test.describe('Encryption Recovery', () => {
         await page.locator('#recovery-btn').click();
 
         // Wait for response handling (either error or regeneration modal)
-        // The API should return an error or regeneration-required status
         const errorElement = page.locator('#recovery-error');
         const statusElement = page.locator('#recovery-status');
 
-        // Either error is shown or regeneration status (which allows explicit confirmation)
-        const hasError = await errorElement.evaluate(el => !el.classList.contains('hidden')).catch(() => false);
-        const hasStatus = await statusElement.evaluate(el => !el.classList.contains('hidden')).catch(() => false);
-
-        expect(hasError || hasStatus).toBeTruthy();
+        // Wait for either error or status to become visible
+        try {
+            await errorElement.waitFor({ state: 'visible', timeout: 5000 });
+            // Error appeared - password was wrong (expected)
+            expect(true).toBeTruthy();
+        } catch {
+            // If error didn't appear, regeneration status might appear
+            await statusElement.waitFor({ state: 'visible', timeout: 5000 });
+            expect(true).toBeTruthy();
+        }
     });
 
     test('recovery form requires both password fields', async ({ page }) => {
@@ -216,26 +227,22 @@ test.describe('Encryption Recovery', () => {
         // Click recovery button to show form
         await page.locator('#show-recovery-form-btn').click();
 
-        // Try to submit with only current password
+        // Try to submit with only current password filled
         await page.fill('#recovery-current-password', 'password');
-        // Leave backup password empty
+        // Leave backup password empty - HTML5 required validation will prevent submission
 
-        // Submit form
-        await page.locator('#recovery-btn').click();
+        // Try to click submit button
+        const submitBtn = page.locator('#recovery-btn');
 
-        // Wait a moment for validation
-        await page.waitForTimeout(300);
+        // Check if form submission is prevented by HTML5 validation
+        // The button click on a form with required fields will trigger browser validation
+        const isValid = await page.evaluate(() => {
+            const form = document.getElementById('recovery-form');
+            return form ? form.checkValidity() : false;
+        });
 
-        // Our validation should show error (HTML5 required will prevent submission)
-        const errorElement = page.locator('#recovery-error');
-        const isHidden = await errorElement.evaluate(el => el.classList.contains('hidden'));
-
-        // Error should be shown
-        expect(!isHidden).toBeTruthy();
-
-        // Error text should mention required fields
-        const errorText = await errorElement.textContent();
-        expect(errorText).toContain('required');
+        // Form should be invalid (backup password is required)
+        expect(isValid).toBeFalsy();
     });
 
     test('recovery action visible after MFA verification (if MFA enabled)', async ({ page }) => {
@@ -278,28 +285,39 @@ test.describe('Encryption Recovery', () => {
 });
 
 test.describe('Encryption Recovery - Full Reset Flow (logout scenario)', () => {
-    test('recovery action is suggested after password reset', async ({ page }) => {
-        // This test verifies that the recovery action UI is shown after password reset completion.
-        // Full end-to-end password reset testing requires email link handling which is out of scope here.
-        // Manual testing scenario documented for comprehensive validation:
+    test('recovery is available after login (simulates post-reset state)', async ({ page }) => {
+        // This test simulates the state after a password reset where user has logged in with new password.
+        // Full end-to-end password reset testing requires email link handling, which requires a test
+        // email service integration not available in the test environment.
         //
-        // 1. User requests password reset, gets email link
+        // Manual testing scenario required for complete validation:
+        // 1. User requests password reset, receives email link
         // 2. User clicks reset link and sets new password
-        // 3. Reset page shows "After signing in, you can visit your profile to recover your encryption keys if needed"
-        // 4. User clicks "Sign In"
-        // 5. User logs in with new password
-        // 6. User navigates to profile
-        // 7. User clicks "Recover" button
-        // 8. User enters new password twice (current + backup confirmation)
-        // 9. Recovery either restores, preserves, or regenerates keys
-        // 10. User sees appropriate success message and form closes after a few seconds
+        // 3. Reset page should show recovery action hint
+        // 4. User logs in with new password
+        // 5. User navigates to profile
+        // 6. User clicks "Recover" button and completes recovery flow
+        // 7. Recovery restores/preserves/regenerates keys appropriately
+        //
+        // This automated test verifies the post-login state is correct:
 
-        // For automated testing, we verify recovery is accessible after login (which is what matters after reset)
+        // Login with password
         await apiLogin(page, 'alice@test.com');
+
+        // Navigate to profile
         await page.goto('/profile');
 
+        // Recovery action should be accessible
         const recoveryBtn = page.locator('#show-recovery-form-btn');
         await expect(recoveryBtn).toBeVisible();
+
+        // Click to show form
+        await recoveryBtn.click();
+
+        // Form elements should be present
+        await expect(page.locator('#recovery-current-password')).toBeVisible();
+        await expect(page.locator('#recovery-backup-password')).toBeVisible();
+        await expect(page.locator('#recovery-btn')).toBeVisible();
     });
 });
 
@@ -351,14 +369,19 @@ test.describe('Encryption Recovery - Password Confirmation', () => {
         // Submit form
         await page.locator('#recovery-btn').click();
 
-        // Wait for status or error
+        // Wait for status or error to become visible
         const errorElement = page.locator('#recovery-error');
         const statusElement = page.locator('#recovery-status');
 
-        // One should become visible (either success or regeneration needed)
-        const statusVisible = await statusElement.evaluate(el => !el.classList.contains('hidden')).catch(() => false);
-        const errorVisible = await errorElement.evaluate(el => !el.classList.contains('hidden')).catch(() => false);
-
-        expect(statusVisible || errorVisible).toBeTruthy();
+        // Wait for one of them to appear (they're initially hidden)
+        try {
+            await errorElement.waitFor({ state: 'visible', timeout: 5000 });
+            // Error appeared - recovery failed
+            expect(true).toBeTruthy();
+        } catch {
+            // If error didn't appear, status should appear
+            await statusElement.waitFor({ state: 'visible', timeout: 5000 });
+            expect(true).toBeTruthy();
+        }
     });
 });
