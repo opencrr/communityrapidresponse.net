@@ -1299,11 +1299,11 @@ func TestGroupHandler_JoinViaLink_GraduationTrigger(t *testing.T) {
 	ctx := context.Background()
 	_, _ = suite.db.ExecContext(ctx, "INSERT INTO platform_config (config_key, config_value) VALUES ('group_founding_threshold', '3') ON DUPLICATE KEY UPDATE config_value = '3'")
 
-	admin := suite.createTestUser("grpjoin_grad_admin", models.TierVouched, false)
+	admin := suite.createTestUser("grpjoin_grad_admin", models.TierVouched, true)
 	admin.VouchVerified = true
-	member1 := suite.createTestUser("grpjoin_grad_m1", models.TierVouched, false)
+	member1 := suite.createTestUser("grpjoin_grad_m1", models.TierVouched, true)
 	member1.VouchVerified = true
-	member2 := suite.createTestUser("grpjoin_grad_m2", models.TierVouched, false)
+	member2 := suite.createTestUser("grpjoin_grad_m2", models.TierVouched, true)
 	member2.VouchVerified = true
 	region := suite.createTestRegion("GrpJoinGradRegion", models.RegionTypeCity, nil)
 

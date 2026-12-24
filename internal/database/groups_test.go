@@ -1452,6 +1452,14 @@ func TestGroupRepository_CheckAndGraduate(t *testing.T) {
 			t.Fatalf("AddMember 3 failed: %v", err)
 		}
 
+		// Mark all members as postcard_verified
+		for _, userID := range []string{creatorID, member2ID, member3ID} {
+			_, err := db.ExecContext(ctx, "UPDATE users SET postcard_verified = TRUE WHERE id = ?", userID)
+			if err != nil {
+				t.Fatalf("Failed to mark user postcard_verified: %v", err)
+			}
+		}
+
 		// Now at 3 members, threshold is 3
 		graduated, err := repo.CheckAndGraduate(ctx, group.ID)
 		if err != nil {

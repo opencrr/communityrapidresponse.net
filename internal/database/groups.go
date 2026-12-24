@@ -1502,31 +1502,38 @@ func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) 
 			}
 		}
 
-		// Get verified founding members
+		// Get all verified members (select both user_id and is_founding_member)
 		rows, err := tx.QueryContext(ctx, `
-			SELECT user_id FROM group_members gm
+			SELECT gm.user_id, gm.is_founding_member FROM group_members gm
 			JOIN users u ON gm.user_id = u.id
-			WHERE gm.group_id = ? AND gm.is_founding_member = TRUE AND u.postcard_verified = TRUE
+			WHERE gm.group_id = ? AND u.postcard_verified = TRUE
 		`, groupID)
 		if err != nil {
-			return fmt.Errorf("select verified founding members: %w", err)
+			return fmt.Errorf("select verified members: %w", err)
 		}
 		defer func() { _ = rows.Close() }()
 
-		var verifiedFoundingUserIDs []string
+		var verifiedMembers []struct {
+			userID           string
+			isFoundingMember bool
+		}
 		for rows.Next() {
-			var uid string
-			if err := rows.Scan(&uid); err != nil {
-				return fmt.Errorf("scan founding member: %w", err)
+			var userID string
+			var isFoundingMember bool
+			if err := rows.Scan(&userID, &isFoundingMember); err != nil {
+				return fmt.Errorf("scan verified member: %w", err)
 			}
-			verifiedFoundingUserIDs = append(verifiedFoundingUserIDs, uid)
+			verifiedMembers = append(verifiedMembers, struct {
+				userID           string
+				isFoundingMember bool
+			}{userID, isFoundingMember})
 		}
 		if err := rows.Err(); err != nil {
-			return fmt.Errorf("iterate founding members: %w", err)
+			return fmt.Errorf("iterate verified members: %w", err)
 		}
 
 		// Check if threshold is met
-		if len(verifiedFoundingUserIDs) < threshold {
+		if len(verifiedMembers) < threshold {
 			return nil
 		}
 
@@ -1559,11 +1566,13 @@ func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) 
 			return fmt.Errorf("promote verified founding members: %w", err)
 		}
 
-		// Insert membership placeholders for each promoted user
+		// Insert membership placeholders for each promoted user (founding members only)
 		secretRepo := NewEncryptedSecretRepository(r.db)
-		for _, userID := range verifiedFoundingUserIDs {
-			if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
-				return fmt.Errorf("insert membership placeholders for user %s: %w", userID, err)
+		for _, member := range verifiedMembers {
+			if member.isFoundingMember {
+				if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, member.userID, groupID); err != nil {
+					return fmt.Errorf("insert membership placeholders for user %s: %w", member.userID, err)
+				}
 			}
 		}
 
