@@ -2559,6 +2559,36 @@ All data stored by the system must be encrypted at rest to protect against unaut
    - Docker volumes must use encrypted storage
    - Documentation must include encryption setup instructions
 
+### Superuser Key Revocation
+
+Superusers hold no wrapped encrypted_secret_keys. When a user is promoted to
+superuser (by setting `is_superuser = TRUE` in the database), all
+encrypted_secret_keys rows held by that user are immediately revoked. This
+prevents any superuser from holding wrapped keys to any Signal group or
+connection secrets.
+
+**Guarantees**:
+- Key revocation is enforced automatically and immediately when `is_superuser`
+  is set, regardless of how the flag was set (direct database operation, CLI
+  recipe, or application endpoint).
+- Revocation is idempotent and runs periodically in the background to cover any
+  edge cases.
+- Superusers who already have plaintext decrypted in their browser or other
+  clients can continue using that plaintext; revocation only prevents them from
+  receiving wrapped keys and cannot recall already-decrypted material.
+
+**Non-Goals**:
+- Automatic re-encryption or rotation of secrets held by other users.
+- Changes to the superuser's own `user_encryption_keys` keypair.
+- Revocation of Open-tier plaintext links.
+
+**Implementation**: The database recipes (`just create-superuser`,
+`just promote-superuser`, etc.) delete wrapped keys immediately after setting
+the `is_superuser` flag. The application also runs `DeleteSuperuserKeys()`
+periodically as a background worker to catch any wrapped keys held by users who
+were promoted outside the application (e.g., via direct database modification or
+legacy tooling).
+
 ### Data Privacy
 
 1. **Zero Address Storage**
