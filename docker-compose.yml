@@ -75,9 +75,7 @@ services:
       - SECURE_COOKIES=false
       - MAPBOX_PUBLIC_TOKEN=${MAPBOX_PUBLIC_TOKEN:-}
       - MAPBOX_SECRET_TOKEN=${MAPBOX_SECRET_TOKEN:-}
-      # Mail provider: lob (recommended) or postgrid
-      - MAIL_PROVIDER=${MAIL_PROVIDER:-lob}
-      # Lob configuration (recommended - 90-day data retention)
+      # Lob configuration (address validation and postcard mailing)
       - LOB_API_KEY=${LOB_API_KEY:-}
       - LOB_BASE_URL=https://api.lob.com/v1
       - LOB_RETURN_NAME=${LOB_RETURN_NAME:-Community Rapid Response}
@@ -86,17 +84,6 @@ services:
       - LOB_RETURN_STATE=${LOB_RETURN_STATE:-}
       - LOB_RETURN_ZIP=${LOB_RETURN_ZIP:-}
       - LOB_RETURN_COUNTRY=${LOB_RETURN_COUNTRY:-US}
-      # Postgrid configuration (legacy - not recommended)
-      - POSTGRID_ADDVER_API_KEY=${POSTGRID_ADDVER_API_KEY:-}
-      - POSTGRID_ADDVER_BASE_URL=https://api.postgrid.com/v1
-      - POSTGRID_PRINT_API_KEY=${POSTGRID_PRINT_API_KEY:-}
-      - POSTGRID_PRINT_BASE_URL=https://api.postgrid.com/print-mail/v1
-      - POSTGRID_RETURN_NAME=${POSTGRID_RETURN_NAME:-Community Rapid Response}
-      - POSTGRID_RETURN_ADDRESS=${POSTGRID_RETURN_ADDRESS:-}
-      - POSTGRID_RETURN_CITY=${POSTGRID_RETURN_CITY:-}
-      - POSTGRID_RETURN_STATE=${POSTGRID_RETURN_STATE:-}
-      - POSTGRID_RETURN_ZIP=${POSTGRID_RETURN_ZIP:-}
-      - POSTGRID_RETURN_COUNTRY=${POSTGRID_RETURN_COUNTRY:-US}
       - CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:8080
       - MFA_REQUIRED=${MFA_REQUIRED:-true}
       - MFA_ENCRYPTION_KEY=${MFA_ENCRYPTION_KEY:-01234567890123456789012345678901}
@@ -218,9 +205,7 @@ services:
       - JWT_ISSUER=communityrapidresponse-test
       - MAPBOX_PUBLIC_TOKEN=${MAPBOX_PUBLIC_TOKEN:-}
       - MAPBOX_SECRET_TOKEN=${MAPBOX_SECRET_TOKEN:-}
-      # Mail provider: lob (recommended) or postgrid
-      - MAIL_PROVIDER=${MAIL_PROVIDER:-lob}
-      # Lob configuration (recommended - 90-day data retention)
+      # Lob configuration (address validation and postcard mailing)
       - LOB_API_KEY=${LOB_API_KEY:-}
       - LOB_BASE_URL=https://api.lob.com/v1
       - LOB_RETURN_NAME=${LOB_RETURN_NAME:-Community Rapid Response}
@@ -229,17 +214,6 @@ services:
       - LOB_RETURN_STATE=${LOB_RETURN_STATE:-}
       - LOB_RETURN_ZIP=${LOB_RETURN_ZIP:-}
       - LOB_RETURN_COUNTRY=${LOB_RETURN_COUNTRY:-US}
-      # Postgrid configuration (legacy - not recommended)
-      - POSTGRID_ADDVER_API_KEY=${POSTGRID_ADDVER_API_KEY:-}
-      - POSTGRID_ADDVER_BASE_URL=https://api.postgrid.com/v1
-      - POSTGRID_PRINT_API_KEY=${POSTGRID_PRINT_API_KEY:-}
-      - POSTGRID_PRINT_BASE_URL=https://api.postgrid.com/print-mail/v1
-      - POSTGRID_RETURN_NAME=${POSTGRID_RETURN_NAME:-Community Rapid Response}
-      - POSTGRID_RETURN_ADDRESS=${POSTGRID_RETURN_ADDRESS:-}
-      - POSTGRID_RETURN_CITY=${POSTGRID_RETURN_CITY:-}
-      - POSTGRID_RETURN_STATE=${POSTGRID_RETURN_STATE:-}
-      - POSTGRID_RETURN_ZIP=${POSTGRID_RETURN_ZIP:-}
-      - POSTGRID_RETURN_COUNTRY=${POSTGRID_RETURN_COUNTRY:-US}
       - CORS_ALLOWED_ORIGINS=http://localhost:3001,http://web-test
       - MFA_ENCRYPTION_KEY=test_mfa_key_32_characters_long!
       - MFA_ISSUER=Community Rapid Response Test

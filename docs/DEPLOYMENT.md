@@ -20,7 +20,7 @@ A standard deployment runs four things:
    `SERVER_HOST:SERVER_PORT` (defaults `0.0.0.0:8080`).
 3. **MariaDB 11.x** — with spatial extensions. The application schema is managed
    via [`migrations/`](../migrations/).
-4. **Outbound integrations** — Mapbox (geocoding/tiles), Postgrid or Lob
+4. **Outbound integrations** — Mapbox (geocoding/tiles), Lob or Lob
    (address validation + postcard mailing), SendGrid or SMTP (transactional
    email), Sentry (errors).
 
@@ -96,7 +96,7 @@ docker run --rm --env-file=prod.env communityrapidresponse:latest \
 
 ### Mail Provider (Address Validation + Postcards)
 
-Select via `MAIL_PROVIDER=lob` (recommended) or `MAIL_PROVIDER=postgrid` (legacy).
+Select via `MAIL_PROVIDER=lob` (recommended) or `MAIL_PROVIDER=Lob` (legacy).
 
 Lob:
 
@@ -105,16 +105,6 @@ Lob:
 | `LOB_API_KEY`         | yes      |                                      |
 | `LOB_BASE_URL`        | yes      | `https://api.lob.com/v1`             |
 | `LOB_RETURN_*`        | yes      | Name/address/city/state/zip/country  |
-
-Postgrid (legacy):
-
-| Variable                          | Required | Notes                                                 |
-|-----------------------------------|----------|-------------------------------------------------------|
-| `POSTGRID_ADDVER_API_KEY`         | yes      | Address verification                                  |
-| `POSTGRID_ADDVER_BASE_URL`        | yes      | `https://api.postgrid.com/v1`                         |
-| `POSTGRID_PRINT_API_KEY`          | yes      | Print + mail                                          |
-| `POSTGRID_PRINT_BASE_URL`         | yes      | `https://api.postgrid.com/print-mail/v1`              |
-| `POSTGRID_RETURN_*`               | yes      | Name/address/city/state/zip/country                   |
 
 ### Email
 

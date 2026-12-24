@@ -16,7 +16,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Database**: MariaDB with spatial extensions
 - **Frontend**: Standard HTML/CSS/JavaScript (progressive enhancement)
 - **Mapping**: Mapbox GL JS (map display), Mapbox Geocoding API (address lookup), Mapbox Draw (polygon creation)
-- **Address & Mail Service**: Postgrid API (address validation, PO Box/CMRA rejection, postcard delivery)
+- **Address & Mail Service**: Lob API (address validation, PO Box/CMRA rejection, postcard delivery)
 - **Hosting**: Cloud VPS
 
 ## Architecture
@@ -35,7 +35,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Region Access Control**: All region endpoints require authentication; users see only regions they belong to (direct or via parent hierarchy); superusers see all regions
 - **Sub-Region Containment**: Uses MariaDB `ST_Contains` for geographic containment (for regions with geometry) and parent_id traversal (for regions without geometry)
 - **Admin Boundary Restriction**: Admins can only create sub-regions within regions they already have admin access to (validated via `ST_Contains`)
-- **Zero Address Storage**: Addresses are NEVER stored in our database - processed in memory only, sent directly to Postgrid, then discarded
+- **Zero Address Storage**: Addresses are NEVER stored in our database - processed in memory only, sent directly to Lob, then discarded
 - **Consensus Governance**: 3-admin approval required for asset deletions and Signal group invite link updates
 - **Schools & School Districts**: Parallel organizational entity to regions. Schools sourced from NCES data, verified via school-scoped vouches (no postcard). Bootstrap mode applies when <3 admins (3 vouches required). Schools and districts can each have Signal groups.
 - **Three-Way XOR for Signal Groups**: `signal_groups.region_id` is nullable; each group belongs to exactly one of region/school/district (CHECK constraint enforced)
@@ -133,7 +133,7 @@ Key endpoint groups:
 ## Key Flows
 
 1. **Login with MFA**: User enters email/password → if MFA setup required: receive `mfa_setup` token → complete `/api/v1/mfa/setup` and `/api/v1/mfa/setup/complete` → receive full token. If MFA already enabled: receive `pending_mfa` token → verify TOTP via `/api/v1/mfa/verify` → receive full token.
-2. **Postcard Verification**: User enters address (UI shows "address never stored") → Postgrid validates (rejects PO Boxes/CMRA) → Mapbox geocodes + extracts full hierarchy (state/county/city/locality/neighborhood) → region hierarchy created (with OSM boundaries where available) → user assigned to most specific region (neighborhood > locality > city) → postcard sent via Postgrid → address discarded from memory (NEVER written to DB) → user enters code → user gains read-only access (admin access requires vouch verification too)
+2. **Postcard Verification**: User enters address (UI shows "address never stored") → Lob validates (rejects PO Boxes/CMRA) → Mapbox geocodes + extracts full hierarchy (state/county/city/locality/neighborhood) → region hierarchy created (with OSM boundaries where available) → user assigned to most specific region (neighborhood > locality > city) → postcard sent via Lob → address discarded from memory (NEVER written to DB) → user enters code → user gains read-only access (admin access requires vouch verification too)
 3. **Vouch Verification Request**: User enters address → Mapbox geocodes → pending `user_regions` entries created at all hierarchy levels (neighborhood through state) → user connects with verified neighbors (out-of-band) → 2 different fully verified users from same or shared ancestor region (up to city/county, NOT state) vouch via app → system validates (10/month limit, no circular patterns, ancestor-level matching) → verification cascades upward when threshold met → user gains vouch-verified status (read-only access, or admin access if already postcard-verified). Bootstrap mode still requires exact-region vouching.
 4. **Becoming an Admin**: User must complete BOTH postcard verification AND vouch verification → once both are complete, user gains full admin rights (create regions, manage groups, vouch for others)
 5. **Region Creation**: Admin (with both verifications) uses Mapbox Draw to create polygon → validated to ensure polygon is within a region where user has admin access (MariaDB `ST_Contains`) → type/parent hierarchy enforced (city→neighborhood→block) → stored in MariaDB
@@ -149,7 +149,7 @@ Key endpoint groups:
 
 **Zero Address Storage Policy:**
 - Addresses exist only in server memory during verification request
-- Address sent directly to Postgrid for mailing, then discarded
+- Address sent directly to Lob for mailing, then discarded
 - Database never contains street addresses, apartment numbers, or specific coordinates
 - UI explicitly communicates: "Your address is never stored in our system"
 - No geographic data retained from verification process

@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS verification_requests (
     region_id CHAR(36),
     verification_code VARCHAR(32) UNIQUE NOT NULL,
     status VARCHAR(50) NOT NULL DEFAULT 'pending',
-    postgrid_request_id VARCHAR(255) NOT NULL,
+    postcard_request_id VARCHAR(255) NOT NULL,
     boundary_type VARCHAR(50) NOT NULL,
     boundary_name VARCHAR(255) NOT NULL,
     boundary_state VARCHAR(100) NOT NULL,

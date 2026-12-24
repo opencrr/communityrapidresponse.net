@@ -127,6 +127,5 @@ type EmailServiceInterface interface {
 }
 
 // Ensure concrete types implement interfaces
-var _ PostgridServiceInterface = (*PostgridService)(nil)
-var _ PostgridServiceInterface = (*LobService)(nil) // LobService also implements this interface
+var _ PostgridServiceInterface = (*LobService)(nil)
 var _ MapboxServiceInterface = (*MapboxService)(nil)

@@ -224,8 +224,8 @@ Findings are classified by **category** and **priority**.
 | `internal/services/mapbox.go:852` | size | long-function | GetCountyForCoordinates: 88 lines (>80) |
 | `internal/services/mapbox.go:970` | size | long-function | getLocalityBoundaryWithURL: 129 lines (>80) |
 | `internal/services/mapbox.go:1102` | size | long-function | GetNeighborhoodBoundary: 147 lines (>80) |
-| `internal/services/postgrid.go:91` | size | long-function | ValidateAddress: 130 lines (>80) |
-| `internal/services/postgrid.go:224` | size | long-function | SendPostcard: 127 lines (>80) |
+| `internal/services/Lob.go:91` | size | long-function | ValidateAddress: 130 lines (>80) |
+| `internal/services/Lob.go:224` | size | long-function | SendPostcard: 127 lines (>80) |
 
 #### `tests`
 
@@ -475,9 +475,9 @@ Findings are classified by **category** and **priority**.
 | `internal/services/mapbox_test.go:248` | complexity | deep-nesting | TestMapboxService_GeocodeAddress_CountyFallback: brace depth 7 (>5) |
 | `internal/services/mapbox_test.go:310` | complexity | deep-nesting | TestMapboxService_GeocodeAddress_FullHierarchy: brace depth 7 (>5) |
 | `internal/services/notification_worker_test.go:1` | size | oversized-file | 793 lines (>500) |
-| `internal/services/postgrid_test.go:1` | size | oversized-file | 917 lines (>500) |
-| `internal/services/postgrid_test.go:322` | complexity | deep-nesting | TestPostgridService_ValidateAddress_Undeliverable: brace depth 6 (>5) |
-| `internal/services/postgrid_test.go:730` | complexity | deep-nesting | TestPostgridService_ValidateAddress_ErrorReasonExtraction: brace depth 6 (>5) |
+| `internal/services/Lob_test.go:1` | size | oversized-file | 917 lines (>500) |
+| `internal/services/Lob_test.go:322` | complexity | deep-nesting | TestLobService_ValidateAddress_Undeliverable: brace depth 6 (>5) |
+| `internal/services/Lob_test.go:730` | complexity | deep-nesting | TestLobService_ValidateAddress_ErrorReasonExtraction: brace depth 6 (>5) |
 | `internal/services/ratelimit_test.go:65` | size | long-function | TestDBRateLimiter_Allow: 97 lines (>80) |
 | `internal/services/ratelimit_test.go:283` | size | long-function | TestInMemoryRateLimiter_Allow: 96 lines (>80) |
 | `internal/services/sendgrid_test.go:209` | size | long-function | TestSendGridEmailService_Send_TrackingSettings: 96 lines (>80) |

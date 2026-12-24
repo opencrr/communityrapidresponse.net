@@ -198,14 +198,14 @@ handles them correctly. Listing them so reviewers can confirm coverage.
 | Weak crypto | Only AES-GCM, HMAC-SHA256, bcrypt-12 | `internal/services/mfa.go`, `internal/middleware/csrf.go`, `internal/handlers/auth.go` |
 | Hardcoded secrets | None in `*.go`; `.env.example` defaults rejected in prod | `internal/config/config.go:478-494` |
 | Path traversal | No user-controlled `filepath.Join` outside tests | n/a |
-| SSRF | All outbound HTTP targets fixed base URLs | `internal/services/{mapbox,lob,postgrid,nces}.go` |
+| SSRF | All outbound HTTP targets fixed base URLs | `internal/services/{mapbox,lob,Lob,nces}.go` |
 | Command injection | No `os/exec` usage | n/a |
 | Template/XSS | No `template.HTML/JS/URL/CSS/Attr` casts | n/a |
 | Auth/Authz | Every authenticated route wraps `r.authenticated`; superuser endpoints re-check DB | `internal/handlers/router.go`, `internal/handlers/admin.go:44` |
 | JWT footguns | Signing method enforced; token-type checks; cache-backed revocation | `internal/middleware/auth.go:117-122,192-226` |
 | Cookie footguns | `HttpOnly`, `Secure` (dynamic), `SameSite=Strict/Lax` | `internal/handlers/auth.go:408`, `internal/middleware/csrf.go:154` |
 | InsecureSkipVerify | Zero matches | grep |
-| HTTP client timeouts | All outbound clients set `Timeout: 30s` | `internal/services/{mapbox,lob,postgrid,sendgrid,nces}.go` |
+| HTTP client timeouts | All outbound clients set `Timeout: 30s` | `internal/services/{mapbox,lob,Lob,sendgrid,nces}.go` |
 | Context misuse | Handlers consistently use `r.Context()`; `context.Background()` only in startup and worker bootstrap | `cmd/server/main.go`, `internal/database/database.go:34` |
 | Concurrency | `sync.Mutex` always behind pointer receivers | `internal/services/ratelimit.go:179` |
 | Open redirects | No `http.Redirect` in handler paths | grep |

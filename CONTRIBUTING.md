@@ -13,7 +13,7 @@ high-level architecture, see [README.md](README.md) and [DESIGN.md](DESIGN.md).
 
 Optional but recommended:
 - [air](https://github.com/air-verse/air) for hot reload (`just dev-local` will install it on demand)
-- A Mapbox account and a Postgrid/Lob account for end-to-end verification flows
+- A Mapbox account and a Lob account for end-to-end verification flows
 
 ## Local Setup
 
@@ -84,7 +84,7 @@ under `internal/handlers/*_test.go`, `internal/services/*_test.go`, or `tests/`.
   - `internal/handlers`      — HTTP handlers and routing
   - `internal/middleware`    — auth, rate-limit, CORS, CSRF, security headers
   - `internal/models`        — domain types
-  - `internal/services`      — external integrations (Mapbox, Postgrid/Lob, SendGrid, SMTP, MFA)
+  - `internal/services`      — external integrations (Mapbox, Lob, SendGrid, SMTP, MFA)
   - `internal/logging`, `internal/sentry` — observability
 - Match the existing error style — handlers should produce structured JSON errors via the
   shared helpers in `internal/handlers/helpers.go`.

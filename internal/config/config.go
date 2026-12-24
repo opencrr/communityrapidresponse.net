@@ -33,13 +33,6 @@ func (e Environment) IsValid() bool {
 	}
 }
 
-// MailProvider represents the mailing service provider type
-type MailProvider string
-
-const (
-	MailProviderPostgrid MailProvider = "postgrid" // Postgrid API (indefinite data retention)
-	MailProviderLob      MailProvider = "lob"      // Lob API (90-day data retention, auto-delete)
-)
 
 // Config holds all application configuration
 type Config struct {
@@ -48,10 +41,8 @@ type Config struct {
 	Database     DatabaseConfig
 	JWT          JWTConfig
 	MFA          MFAConfig
-	Mapbox       MapboxConfig
-	MailProvider MailProvider // Which mailing service to use: "postgrid" or "lob"
-	Postgrid     PostgridConfig
-	Lob          LobConfig
+	Mapbox MapboxConfig
+	Lob    LobConfig
 	Email        EmailConfig
 	RateLimit    RateLimitConfig
 	Consensus    ConsensusConfig
@@ -180,27 +171,6 @@ type MapboxConfig struct {
 	SecretToken string
 }
 
-// PostgridConfig holds Postgrid API configuration
-// Postgrid has two separate APIs with different base URLs and API keys:
-// - Address Verification: https://api.postgrid.com/v1/addver/...
-// - Print & Mail: https://api.postgrid.com/print-mail/v1/...
-// NOTE: Postgrid retains address data indefinitely for compliance purposes
-type PostgridConfig struct {
-	// Address Verification API
-	AddressVerificationAPIKey  string
-	AddressVerificationBaseURL string
-	// Print & Mail API
-	PrintMailAPIKey  string
-	PrintMailBaseURL string
-	// Return address for postcards
-	ReturnName    string
-	ReturnLine1   string
-	ReturnCity    string
-	ReturnState   string
-	ReturnZip     string
-	ReturnCountry string
-}
-
 // LobConfig holds Lob API configuration
 // Lob uses a single API with Basic Auth for both address verification and postcards
 // PRIVACY ADVANTAGE: Lob auto-deletes address data after 90 days
@@ -281,19 +251,6 @@ func Load() *Config {
 		Mapbox: MapboxConfig{
 			PublicToken: getEnv("MAPBOX_PUBLIC_TOKEN", ""),
 			SecretToken: getEnv("MAPBOX_SECRET_TOKEN", ""),
-		},
-		MailProvider: MailProvider(getEnv("MAIL_PROVIDER", "lob")), // Default to Lob for better privacy (90-day data retention)
-		Postgrid: PostgridConfig{
-			AddressVerificationAPIKey:  getEnv("POSTGRID_ADDVER_API_KEY", ""),
-			AddressVerificationBaseURL: getEnv("POSTGRID_ADDVER_BASE_URL", "https://api.postgrid.com/v1"),
-			PrintMailAPIKey:            getEnv("POSTGRID_PRINT_API_KEY", ""),
-			PrintMailBaseURL:           getEnv("POSTGRID_PRINT_BASE_URL", "https://api.postgrid.com/print-mail/v1"),
-			ReturnName:                 getEnv("POSTGRID_RETURN_NAME", "Community Rapid Response"),
-			ReturnLine1:                getEnv("POSTGRID_RETURN_ADDRESS", ""),
-			ReturnCity:                 getEnv("POSTGRID_RETURN_CITY", ""),
-			ReturnState:                getEnv("POSTGRID_RETURN_STATE", ""),
-			ReturnZip:                  getEnv("POSTGRID_RETURN_ZIP", ""),
-			ReturnCountry:              getEnv("POSTGRID_RETURN_COUNTRY", "US"),
 		},
 		Lob: LobConfig{
 			APIKey:        getEnv("LOB_API_KEY", ""),
@@ -383,21 +340,6 @@ func (b EmailBackend) String() string {
 	return string(b)
 }
 
-// IsValid returns whether the mail provider is a valid option
-func (p MailProvider) IsValid() bool {
-	switch p {
-	case MailProviderPostgrid, MailProviderLob:
-		return true
-	default:
-		return false
-	}
-}
-
-// String returns the string representation of the mail provider
-func (p MailProvider) String() string {
-	return string(p)
-}
-
 // Validate checks that the configuration is valid for the current environment.
 // It collects all errors and returns them joined so operators see every issue at once.
 func (c *Config) Validate() error {
@@ -445,11 +387,6 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Sprintf("EMAIL_BACKEND %q is not valid (must be mock, sendgrid, or smtp)", string(c.Email.Backend)))
 	}
 
-	// Mail provider must be valid
-	if !c.MailProvider.IsValid() {
-		errs = append(errs, fmt.Sprintf("MAIL_PROVIDER %q is not valid (must be lob or postgrid)", string(c.MailProvider)))
-	}
-
 	// Notification retention must be at least 2 days (rate limit window uses 24 hours)
 	if c.Notification.RetentionDays < 2 {
 		errs = append(errs, fmt.Sprintf("EMAIL_NOTIFICATION_RETENTION_DAYS must be at least 2 (got %d)", c.Notification.RetentionDays))
@@ -483,21 +420,11 @@ func (c *Config) Validate() error {
 			}
 		}
 
-		// Mail provider API key
-		switch c.MailProvider {
-		case MailProviderLob:
-			if c.Lob.APIKey == "" {
-				errs = append(errs, "LOB_API_KEY is required in production/staging")
-			} else if c.Env == EnvProduction && strings.HasPrefix(c.Lob.APIKey, "test_") {
-				errs = append(errs, "LOB_API_KEY cannot be a test key (test_*) in production")
-			}
-		case MailProviderPostgrid:
-			if c.Postgrid.AddressVerificationAPIKey == "" {
-				errs = append(errs, "POSTGRID_ADDVER_API_KEY is required in production/staging")
-			}
-			if c.Postgrid.PrintMailAPIKey == "" {
-				errs = append(errs, "POSTGRID_PRINT_API_KEY is required in production/staging")
-			}
+		// Lob API key validation
+		if c.Lob.APIKey == "" {
+			errs = append(errs, "LOB_API_KEY is required in production/staging")
+		} else if c.Env == EnvProduction && strings.HasPrefix(c.Lob.APIKey, "test_") {
+			errs = append(errs, "LOB_API_KEY cannot be a test key (test_*) in production")
 		}
 
 		// Reject known .env.example default values

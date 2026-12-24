@@ -53,7 +53,7 @@ State
 - **Backend**: Go (net/http standard library)
 - **Database**: MariaDB with spatial extensions
 - **Mapping**: Mapbox GL JS (geocoding, polygon drawing)
-- **Address Validation & Mail**: Postgrid API
+- **Address Validation & Mail**: Lob API
 - **Authentication**: JWT tokens
 - **Containerization**: Docker & Docker Compose
 
@@ -138,7 +138,7 @@ RATE_LIMIT_IP_WINDOW_SECS=60
 CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:8080
 ```
 
-See `.env.example` for complete configuration options including SMTP settings and Postgrid (legacy) support.
+See `.env.example` for complete configuration options including SMTP settings.
 
 ## Development
 
@@ -379,7 +379,7 @@ curl -X POST http://localhost:8080/api/v1/mfa/verify \
     ┌────┴────┬──────────────┐
     ▼         ▼              ▼
 ┌─────────┐ ┌──────────┐ ┌──────────┐
-│ MariaDB │ │Postgrid  │ │  Signal  │
+│ MariaDB │ │   Lob    │ │  Signal  │
 │(Spatial)│ │   API    │ │ (Groups) │
 └─────────┘ └──────────┘ └──────────┘
 ```
@@ -392,7 +392,7 @@ curl -X POST http://localhost:8080/api/v1/mfa/verify \
 |--------|------------|
 | City/county name | Street address |
 | Region membership | Apartment/unit number |
-| Postgrid tracking ID | GPS coordinates |
+| Lob tracking ID | GPS coordinates |
 | Verification code (temporary) | Specific location |
 
 ### Security Features
@@ -443,7 +443,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ## Acknowledgments
 
 - [Mapbox](https://www.mapbox.com/) for geocoding and mapping services
-- [Postgrid](https://www.postgrid.com/) for address validation and mail services
+- [Lob](https://www.lob.com/) for address validation and mail services
 - [Signal](https://signal.org/) for secure messaging
 
 ---

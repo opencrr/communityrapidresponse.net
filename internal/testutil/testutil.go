@@ -48,12 +48,6 @@ func TestConfig() *config.Config {
 			PublicToken: "test_public_token",
 			SecretToken: "test_secret_token",
 		},
-		Postgrid: config.PostgridConfig{
-			AddressVerificationAPIKey:  "", // Empty for mock mode
-			AddressVerificationBaseURL: "https://api.postgrid.com/v1",
-			PrintMailAPIKey:            "", // Empty for mock mode
-			PrintMailBaseURL:           "https://api.postgrid.com/print-mail/v1",
-		},
 	}
 }
 
