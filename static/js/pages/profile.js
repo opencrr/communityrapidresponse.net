@@ -626,6 +626,12 @@ async function handleRecoverySubmit(event) {
         return;
     }
 
+    if (currentPassword !== backupPassword) {
+        errorElement.textContent = 'Passwords do not match. Please re-enter your password to confirm.';
+        errorElement.classList.remove('hidden');
+        return;
+    }
+
     submitButton.disabled = true;
     submitButton.classList.add('btn--loading');
 
@@ -633,12 +639,21 @@ async function handleRecoverySubmit(event) {
         const result = await recoverEncryptionAfterPasswordReset(currentPassword);
 
         if (result.status === 'restored') {
-            statusElement.innerHTML = `
-                <div style="background: var(--color-success-bg, #d4edda); border: 1px solid var(--color-success-border, #28a745); border-radius: 6px; padding: 1rem; color: var(--color-success, #155724);">
-                    <strong>Encryption keys restored</strong>
-                    <p style="margin: 0.5rem 0 0 0;">Your server backup was successfully decrypted and restored to your local storage.</p>
-                </div>
-            `;
+            if (result.partial && !result.localStored) {
+                statusElement.innerHTML = `
+                    <div class="recovery-status-partial">
+                        <strong>Server backup decrypted</strong>
+                        <p style="margin: 0.5rem 0 0 0;">Your server backup was successfully decrypted, but could not be saved to local storage. Your server backup remains secure.</p>
+                    </div>
+                `;
+            } else {
+                statusElement.innerHTML = `
+                    <div class="recovery-status-success">
+                        <strong>Encryption keys restored</strong>
+                        <p style="margin: 0.5rem 0 0 0;">Your server backup was successfully decrypted and restored to your local storage.</p>
+                    </div>
+                `;
+            }
             statusElement.classList.remove('hidden');
             form.reset();
             setTimeout(() => {
@@ -649,12 +664,21 @@ async function handleRecoverySubmit(event) {
                 statusElement.classList.add('hidden');
             }, 3000);
         } else if (result.status === 'preserved') {
-            statusElement.innerHTML = `
-                <div style="background: var(--color-success-bg, #d4edda); border: 1px solid var(--color-success-border, #28a745); border-radius: 6px; padding: 1rem; color: var(--color-success, #155724);">
-                    <strong>Encryption keys preserved</strong>
-                    <p style="margin: 0.5rem 0 0 0;">Your local encryption key matches your account and has been updated with your new password.</p>
-                </div>
-            `;
+            if (result.partial && !result.localStored) {
+                statusElement.innerHTML = `
+                    <div class="recovery-status-partial">
+                        <strong>Encryption keys partially updated</strong>
+                        <p style="margin: 0.5rem 0 0 0;">Your local encryption key was updated on the server but could not be saved locally. Your server backup is secure.</p>
+                    </div>
+                `;
+            } else {
+                statusElement.innerHTML = `
+                    <div class="recovery-status-success">
+                        <strong>Encryption keys preserved</strong>
+                        <p style="margin: 0.5rem 0 0 0;">Your local encryption key matches your account and has been updated with your new password.</p>
+                    </div>
+                `;
+            }
             statusElement.classList.remove('hidden');
             form.reset();
             setTimeout(() => {
@@ -670,27 +694,32 @@ async function handleRecoverySubmit(event) {
                 const regenerateResult = await regenerateEncryptionKeysAfterReset(currentPassword);
                 if (regenerateResult.status === 'rekey-pending') {
                     statusElement.innerHTML = `
-                        <div style="background: var(--color-info-bg, #d1ecf1); border: 1px solid var(--color-info-border, #17a2b8); border-radius: 6px; padding: 1rem; color: var(--color-info, #0c5460);">
+                        <div class="recovery-status-pending">
                             <strong>New encryption keys generated</strong>
-                            <p style="margin: 0.5rem 0 0 0;">Your encryption keys have been regenerated. Access to encrypted links will be restored as other members rekey their copies.</p>
+                            <p style="margin: 0.5rem 0 0 0;">Your encryption keys have been regenerated. Encrypted links can remain unavailable until eligible group members rekey their copies.</p>
+                            <p style="margin: 0.5rem 0 0 0; font-size: var(--font-size-sm);">Check your profile for pending rekey status.</p>
                         </div>
                     `;
                     statusElement.classList.remove('hidden');
                     form.reset();
-                    setTimeout(() => {
-                        const recoverySection = document.getElementById('recovery-section');
-                        const showRecoveryBtn = document.getElementById('show-recovery-form-btn');
-                        if (recoverySection) recoverySection.classList.add('hidden');
-                        if (showRecoveryBtn) showRecoveryBtn.classList.remove('hidden');
-                        statusElement.classList.add('hidden');
-                    }, 5000);
+                    // Status persists until user dismisses it or navigates away
                 } else {
                     errorElement.textContent = regenerateResult.message || 'Failed to regenerate encryption keys.';
                     errorElement.classList.remove('hidden');
                 }
+            } else {
+                statusElement.innerHTML = `
+                    <div class="recovery-status-info">
+                        <p style="margin: 0;">Nothing was changed. You can try recovery again or check your password and try once more.</p>
+                    </div>
+                `;
+                statusElement.classList.remove('hidden');
+                setTimeout(() => {
+                    statusElement.classList.add('hidden');
+                }, 3000);
             }
         } else if (result.status === 'failure') {
-            errorElement.textContent = result.message || 'Failed to recover encryption keys.';
+            errorElement.textContent = result.message || 'Failed to recover encryption keys. Please check your password and try again.';
             errorElement.classList.remove('hidden');
         }
     } catch (error) {
@@ -727,8 +756,9 @@ function showRegenerationConfirmation() {
                 This may happen if your password was reset or your encryption keys were lost.
             </p>
             <p style="margin-bottom: 1rem;">
-                You can generate new encryption keys, but encrypted links shared before this
-                point may remain unavailable until other members rekey their copies.
+                If you're sure your password is correct, you can generate new encryption keys.
+                However, encrypted links shared before this point may remain unavailable until
+                other eligible members rekey their copies.
             </p>
             <p style="font-weight: 500;">
                 Do you want to generate new encryption keys?

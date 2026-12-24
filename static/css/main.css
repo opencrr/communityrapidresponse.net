@@ -3941,3 +3941,66 @@ ul, ol {
     font-size: var(--font-size-sm);
     margin-bottom: var(--space-3);
 }
+
+.recovery-status-success {
+    background: var(--color-success-bg, #d4edda);
+    border: 1px solid var(--color-success-border, #28a745);
+    border-radius: var(--radius-md);
+    padding: var(--space-3);
+    color: var(--color-success, #155724);
+}
+
+.recovery-status-success strong {
+    display: block;
+    margin-bottom: var(--space-1);
+}
+
+.recovery-status-success p {
+    margin: var(--space-2) 0 0;
+}
+
+.recovery-status-partial {
+    background: #fff3cd;
+    border: 1px solid #ffc107;
+    border-radius: var(--radius-md);
+    padding: var(--space-3);
+    color: #664d03;
+}
+
+.recovery-status-partial strong {
+    display: block;
+    margin-bottom: var(--space-1);
+}
+
+.recovery-status-partial p {
+    margin: var(--space-2) 0 0;
+}
+
+.recovery-status-pending {
+    background: #d1ecf1;
+    border: 1px solid #17a2b8;
+    border-radius: var(--radius-md);
+    padding: var(--space-3);
+    color: #0c5460;
+}
+
+.recovery-status-pending strong {
+    display: block;
+    margin-bottom: var(--space-1);
+}
+
+.recovery-status-pending p {
+    margin: var(--space-2) 0 0;
+}
+
+.recovery-status-info {
+    background: #e7f3ff;
+    border: 1px solid #b3d9ff;
+    border-radius: var(--radius-md);
+    padding: var(--space-3);
+    color: #004085;
+}
+
+.recovery-status-info p {
+    margin: 0;
+}
