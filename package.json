@@ -7,7 +7,7 @@
     "test": "tests"
   },
   "scripts": {
-    "test": "node --test static/js/crypto/recovery.test.js",
+    "test": "node --test $(find static/js -name '*.test.js' -not -path '*/vendor/*' -not -path '*/dist/*')",
     "test:e2e": "playwright test"
   },
   "repository": {
