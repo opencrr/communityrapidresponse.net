@@ -5171,14 +5171,17 @@ func TestGroupHandler_GetSignalGroupSecret_SuperuserBypass(t *testing.T) {
 	rec := httptest.NewRecorder()
 	suite.handler.GetSignalGroupSecret(rec, httpReq)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("Expected 200 for superuser bypass, got %d: %s", rec.Code, rec.Body.String())
+	// Superusers hold no wrapped DEKs; a leftover row must not be served
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403 for superuser, got %d: %s", rec.Code, rec.Body.String())
 	}
-
-	var result models.EncryptedSecretResponse
-	_ = json.NewDecoder(rec.Body).Decode(&result)
-	if result.SecretID != secret.ID {
-		t.Errorf("Expected SecretID %s, got %s", secret.ID, result.SecretID)
+	if strings.Contains(rec.Body.String(), "wrapped_dek") || strings.Contains(rec.Body.String(), "test_wrapped_dek_for_superuser") {
+		t.Errorf("Response must not contain a wrapped DEK: %s", rec.Body.String())
+	}
+	var errResp ErrorResponse
+	_ = json.NewDecoder(rec.Body).Decode(&errResp)
+	if errResp.Error != ErrCodeSuperuserNoKey {
+		t.Errorf("Expected error %q, got %q", ErrCodeSuperuserNoKey, errResp.Error)
 	}
 }
 

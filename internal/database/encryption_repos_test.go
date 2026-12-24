@@ -4389,3 +4389,198 @@ func TestEncryptedSecretRepository_GroupRotation_ConnectionScoped(t *testing.T) 
 		t.Errorf("expected new payload 'connscope_new_payload', got '%s'", s.EncryptedPayload)
 	}
 }
+
+func TestEncryptedSecretRepository_DeleteSuperuserKeys(t *testing.T) {
+	db := testDB(t)
+	secretRepo := NewEncryptedSecretRepository(db)
+	ctx := context.Background()
+
+	promoted := encCreateUser(t, db, "delsu_promoted")
+	other := encCreateUser(t, db, "delsu_other")
+	region := encCreateRegion(t, db, other.ID, "DelSu Region")
+	group := encCreateSignalGroup(t, db, region.ID, other.ID)
+
+	var secretIDs []string
+	defer func() {
+		for _, id := range secretIDs {
+			_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id = ?", id)
+			_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id = ?", id)
+		}
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", promoted.ID, other.ID)
+	}()
+
+	// A region group secret (wrapped row) and a real connection-scoped secret (placeholder row)
+	connID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, `INSERT INTO connections (id, name, created_at) VALUES (?, ?, NOW())`, connID, "DelSu Connection"); err != nil {
+		t.Fatalf("Failed to create connection: %v", err)
+	}
+	connGroup := &models.SignalGroup{
+		ConnectionID: &connID,
+		GroupName:    "DelSu Conn SG",
+		AccessTier:   models.AccessTierMember,
+		CreatedBy:    &other.ID,
+	}
+	if err := NewSignalGroupRepository(db).Create(ctx, connGroup); err != nil {
+		t.Fatalf("Failed to create connection signal group: %v", err)
+	}
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", connGroup.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM connections WHERE id = ?", connID)
+	}()
+	for i, gid := range []string{group.ID, connGroup.ID} {
+		secret := &models.EncryptedSecret{
+			SecretType:       models.SecretTypeSignalInvite,
+			SignalGroupID:    strPtr(gid),
+			EncryptedPayload: "payload",
+			EncryptionIV:     "iv_test",
+			UpdatedBy:        other.ID,
+		}
+		keys := []models.WrappedKeyEntry{
+			{UserID: other.ID, WrappedDEK: "dek_other"},
+			{UserID: promoted.ID, WrappedDEK: fmt.Sprintf("dek_promoted_%d", i)},
+		}
+		if i == 1 {
+			keys[1].WrappedDEK = "" // placeholder row
+		}
+		if err := secretRepo.Create(ctx, secret, keys); err != nil {
+			t.Fatalf("Failed to create secret: %v", err)
+		}
+		secretIDs = append(secretIDs, secret.ID)
+	}
+
+	// Nothing deleted while the user is ordinary
+	// Drain any superuser rows left by other tests so counts below are exact
+	if _, err := secretRepo.DeleteSuperuserKeys(ctx); err != nil {
+		t.Fatalf("DeleteSuperuserKeys failed: %v", err)
+	}
+	var before int
+	_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM encrypted_secret_keys WHERE user_id = ?", promoted.ID).Scan(&before)
+	if before != 2 {
+		t.Fatalf("expected 2 rows for ordinary member, got %d", before)
+	}
+
+	if _, err := db.ExecContext(ctx, "UPDATE users SET is_superuser = TRUE WHERE id = ?", promoted.ID); err != nil {
+		t.Fatalf("Failed to promote: %v", err)
+	}
+
+	n, err := secretRepo.DeleteSuperuserKeys(ctx)
+	if err != nil {
+		t.Fatalf("DeleteSuperuserKeys failed: %v", err)
+	}
+	if n < 2 {
+		t.Errorf("expected at least 2 deleted rows, got %d", n)
+	}
+
+	var promotedRows, otherRows int
+	_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM encrypted_secret_keys WHERE user_id = ?", promoted.ID).Scan(&promotedRows)
+	_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM encrypted_secret_keys WHERE user_id = ?", other.ID).Scan(&otherRows)
+	if promotedRows != 0 {
+		t.Errorf("expected promoted user's rows gone, got %d", promotedRows)
+	}
+	if otherRows != 2 {
+		t.Errorf("expected other member's 2 rows untouched, got %d", otherRows)
+	}
+
+	// Deleted rows are not re-advertised as pending rekeys
+	pending, err := secretRepo.GetPendingRekeys(ctx, other.ID)
+	if err != nil {
+		t.Fatalf("GetPendingRekeys failed: %v", err)
+	}
+	for _, p := range pending {
+		if p.TargetUserID == promoted.ID {
+			t.Errorf("deleted superuser row re-advertised as pending rekey")
+		}
+	}
+
+	// Deleted rows are not re-advertised as pending group rotations
+	rotations, err := secretRepo.GetPendingGroupRotations(ctx, other.ID)
+	if err != nil {
+		t.Fatalf("GetPendingGroupRotations failed: %v", err)
+	}
+	for _, rot := range rotations {
+		for _, rec := range rot.Recipients {
+			if rec.UserID == promoted.ID {
+				t.Errorf("deleted superuser row re-advertised as group rotation recipient")
+			}
+		}
+	}
+
+	// Second run is a no-op for this user and deletes nothing. The count is
+	// asserted globally: a concurrent test promoting a user with key rows
+	// between the two runs could in theory flake it, which is accepted.
+	n, err = secretRepo.DeleteSuperuserKeys(ctx)
+	if err != nil {
+		t.Fatalf("second DeleteSuperuserKeys failed: %v", err)
+	}
+	var again int
+	_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM encrypted_secret_keys WHERE user_id = ?", promoted.ID).Scan(&again)
+	if again != 0 {
+		t.Errorf("rows reappeared: %d", again)
+	}
+	if n != 0 {
+		t.Errorf("expected second run to delete 0 rows, got %d", n)
+	}
+}
+
+func TestEncryptedSecretRepository_SuperuserKeyRevocationWorker_StartsAndStops(t *testing.T) {
+	db := testDB(t)
+	secretRepo := NewEncryptedSecretRepository(db)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	su := encCreateUser(t, db, "revworker_su")
+	other := encCreateUser(t, db, "revworker_other")
+	region := encCreateRegion(t, db, other.ID, "RevWorker Region")
+	group := encCreateSignalGroup(t, db, region.ID, other.ID)
+	secret := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(group.ID),
+		EncryptedPayload: "payload",
+		EncryptionIV:     "iv_test",
+		UpdatedBy:        other.ID,
+	}
+	keys := []models.WrappedKeyEntry{
+		{UserID: other.ID, WrappedDEK: "dek_other"},
+		{UserID: su.ID, WrappedDEK: "dek_su"},
+	}
+	if err := secretRepo.Create(ctx, secret, keys); err != nil {
+		t.Fatalf("Failed to create secret: %v", err)
+	}
+	defer func() {
+		bg := context.Background()
+		_, _ = db.ExecContext(bg, "DELETE FROM encrypted_secret_keys WHERE secret_id = ?", secret.ID)
+		_, _ = db.ExecContext(bg, "DELETE FROM encrypted_secrets WHERE id = ?", secret.ID)
+		_, _ = db.ExecContext(bg, "DELETE FROM signal_groups WHERE id = ?", group.ID)
+		_, _ = db.ExecContext(bg, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(bg, "DELETE FROM audit_log WHERE action = ? AND user_id IS NULL AND created_at > NOW() - INTERVAL 1 MINUTE", models.AuditActionSuperuserKeysRevoked)
+		_, _ = db.ExecContext(bg, "DELETE FROM users WHERE id IN (?, ?)", su.ID, other.ID)
+	}()
+	if _, err := db.ExecContext(ctx, "UPDATE users SET is_superuser = TRUE WHERE id = ?", su.ID); err != nil {
+		t.Fatalf("Failed to promote: %v", err)
+	}
+
+	done := secretRepo.StartSuperuserKeyRevocationWorker(ctx, time.Hour, NewAuditRepository(db))
+
+	// The startup run must delete the superuser's row
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var n int
+		_ = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM encrypted_secret_keys WHERE user_id = ?", su.ID).Scan(&n)
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("worker startup run did not revoke superuser key (rows=%d)", n)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not stop after context cancellation")
+	}
+}
