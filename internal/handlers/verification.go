@@ -491,6 +491,24 @@ func (h *VerificationHandler) VerifyCode(w http.ResponseWriter, r *http.Request)
 			writeServerError(w, r, txErr, "Failed to verify code", "verification", "confirm_verification")
 			return
 		}
+
+		// Check and graduate provisional groups after verification
+		graduationCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancel()
+		groupRepo := database.NewGroupRepository(h.db)
+		userGroups, err := groupRepo.GetUserGroups(graduationCtx, claims.UserID)
+		if err != nil {
+			slog.WarnContext(r.Context(), "failed to get user groups for graduation check", "error", err)
+		} else {
+			for _, group := range userGroups {
+				if group.Status == models.GroupStatusProvisional {
+					_, err := groupRepo.CheckAndGraduate(graduationCtx, group.ID)
+					if err != nil {
+						slog.WarnContext(r.Context(), "failed to check and graduate group", "group_id", group.ID, "error", err)
+					}
+				}
+			}
+		}
 	} else {
 		// Fallback for when db is not available (e.g., tests)
 		var err error

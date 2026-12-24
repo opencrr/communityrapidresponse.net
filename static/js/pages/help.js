@@ -106,8 +106,7 @@ export async function render(container) {
                         <p>
                             You need <strong>address verification</strong> first (see the
                             Verification tab). Then use the "Create Group" button. Your group
-                            starts in a <strong>provisional state</strong> until enough members
-                            join (default: 3). All founding members become co-admins.
+                            starts in a <strong>provisional state</strong> until enough members with a verified address join (3 by default). When it becomes active, every founding member with a verified address becomes a co-admin.
                         </p>
                     </section>
 
@@ -116,8 +115,7 @@ export async function render(container) {
                         <p>
                             A new group that hasn't reached its founding threshold yet.
                             Provisional groups are unlisted and can't create signal chats.
-                            Share invite links to recruit your first members. Once the threshold
-                            is met, the group graduates to active status.
+                            Share invite links to recruit your first members. Once enough members have verified their address, the group graduates to active status.
                         </p>
                     </section>
 
