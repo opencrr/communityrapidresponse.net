@@ -1461,6 +1461,7 @@ func (r *GroupRepository) AcceptInvitation(ctx context.Context, invitationID, us
 // with verified members and graduates it to active status, promoting verified
 // founding members to admin. Returns true if the group was graduated, false if no action was taken.
 func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) (bool, error) {
+	graduated := false
 	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
 		// Lock and read the group
 		var status string
@@ -1555,6 +1556,9 @@ func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) 
 			return nil
 		}
 
+		// Mark that graduation happened
+		graduated = true
+
 		// Promote verified founding members to admin
 		_, err = tx.ExecContext(ctx, `
 			UPDATE group_members SET is_admin = TRUE
@@ -1579,25 +1583,15 @@ func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) 
 		return nil
 	})
 
-	if err == nil {
-		// If no error and transaction completed, we need to check if graduation happened
-		// by checking group status
-		group, err := r.GetByID(ctx, groupID)
-		if err != nil {
+	if err != nil {
+		// If we got an error, it could be because the group wasn't found or threshold not met
+		if errors.Is(err, ErrGroupNotFound) {
 			return false, err
 		}
-		return group.Status == models.GroupStatusActive && group.GraduatedAt != nil, nil
-	}
-
-	// If we got an error, it could be because the group wasn't found or threshold not met
-	if errors.Is(err, ErrGroupNotFound) {
-		return false, err
-	}
-	if err != nil {
 		return false, err
 	}
 
-	return false, nil
+	return graduated, nil
 }
 
 // =============================================================================
