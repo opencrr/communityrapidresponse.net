@@ -37,11 +37,11 @@ func TestUserRepository_Delete_OrphansReferencedRows(t *testing.T) {
 	// Create a signal group
 	groupID := "del-test-group-" + user.ID[:8]
 	if _, err := db.ExecContext(ctx,
-		"INSERT INTO `groups` (id, name, created_by) VALUES (?, 'Test Group', ?)",
-		groupID, user.ID); err != nil {
-		t.Fatalf("Insert group: %v", err)
+		"INSERT INTO signal_groups (id, name, region_id) VALUES (?, 'Test Group', ?)",
+		groupID, regionID); err != nil {
+		t.Fatalf("Insert signal_group: %v", err)
 	}
-	t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM `groups` WHERE id = ?", groupID) })
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", groupID) })
 
 	// Create an encrypted secret with the user as updater
 	secretID := "del-test-secret-" + user.ID[:8]
@@ -129,9 +129,9 @@ func TestForeignKeyDeleteRules(t *testing.T) {
 
 	// Query REFERENTIAL_CONSTRAINTS to find any foreign keys to users(id) with DELETE_RULE not CASCADE or SET NULL
 	query := `
-		SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, DELETE_RULE
+		SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, DELETE_RULE
 		FROM information_schema.REFERENTIAL_CONSTRAINTS
-		WHERE TABLE_SCHEMA = DATABASE()
+		WHERE CONSTRAINT_SCHEMA = DATABASE()
 			AND REFERENCED_TABLE_NAME = 'users'
 			AND DELETE_RULE NOT IN ('CASCADE', 'SET NULL')
 		ORDER BY TABLE_NAME, COLUMN_NAME
@@ -145,8 +145,8 @@ func TestForeignKeyDeleteRules(t *testing.T) {
 
 	var violations []string
 	for rows.Next() {
-		var schema, table, column, refTable, deleteRule string
-		if err := rows.Scan(&schema, &table, &column, &refTable, &deleteRule); err != nil {
+		var table, column, refTable, deleteRule string
+		if err := rows.Scan(&table, &column, &refTable, &deleteRule); err != nil {
 			t.Fatalf("Scan row: %v", err)
 		}
 		violations = append(violations, table+"."+column+" (DELETE_RULE="+deleteRule+")")
