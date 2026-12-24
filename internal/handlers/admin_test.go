@@ -373,15 +373,15 @@ func TestAdminHandler_VouchedEndpoints405(t *testing.T) {
 	// Add a pending user_region entry for grant user
 	fixedTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	_, _ = suite.db.ExecContext(context.Background(), `
-		INSERT INTO user_regions (user_id, region_id, verification_status, is_admin, verified_at)
-		VALUES (?, ?, 'pending', FALSE, ?)
-	`, grantUser.ID, grantRegionID, fixedTime)
+		INSERT INTO user_regions (id, user_id, region_id, verification_status, is_admin, verified_at)
+		VALUES (?, ?, ?, 'pending', FALSE, ?)
+	`, uuid.New().String(), grantUser.ID, grantRegionID, fixedTime)
 
 	// Add a verified user_region entry with is_admin false
 	_, _ = suite.db.ExecContext(context.Background(), `
-		INSERT INTO user_regions (user_id, region_id, verification_status, is_admin, verified_at)
-		VALUES (?, ?, 'verified', FALSE, ?)
-	`, grantUser.ID, grantRegionID, fixedTime)
+		INSERT INTO user_regions (id, user_id, region_id, verification_status, is_admin, verified_at)
+		VALUES (?, ?, ?, 'verified', FALSE, ?)
+	`, uuid.New().String(), grantUser.ID, grantRegionID, fixedTime)
 
 	// User for revoke test: vouch_verified true, non-zero verification_tier, verified region with admin
 	revokeUser := suite.createTestUser("vouch405_revoke", false, false)
@@ -393,9 +393,9 @@ func TestAdminHandler_VouchedEndpoints405(t *testing.T) {
 
 	// Add a verified user_region entry with is_admin true
 	_, _ = suite.db.ExecContext(context.Background(), `
-		INSERT INTO user_regions (user_id, region_id, verification_status, is_admin, verified_at)
-		VALUES (?, ?, 'verified', TRUE, ?)
-	`, revokeUser.ID, revokeRegionID, fixedTime)
+		INSERT INTO user_regions (id, user_id, region_id, verification_status, is_admin, verified_at)
+		VALUES (?, ?, ?, 'verified', TRUE, ?)
+	`, uuid.New().String(), revokeUser.ID, revokeRegionID, fixedTime)
 
 	defer func() {
 		suite.cleanup(superuser.ID, grantUser.ID, revokeUser.ID)
