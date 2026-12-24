@@ -18,7 +18,7 @@ type EncryptedSecret struct {
 	MeshtasticChannelID *string    `json:"meshtastic_channel_id,omitempty" db:"meshtastic_channel_id"`
 	EncryptedPayload    string     `json:"encrypted_payload" db:"encrypted_payload"`
 	EncryptionIV        string     `json:"encryption_iv" db:"encryption_iv"`
-	UpdatedBy           string     `json:"updated_by" db:"updated_by"`
+	UpdatedBy           *string    `json:"updated_by,omitempty" db:"updated_by"`
 	UpdatedAt           time.Time  `json:"updated_at" db:"updated_at"`
 }
 
@@ -44,7 +44,7 @@ type SecretUpdateProposal struct {
 	RegionID          *string        `json:"region_id,omitempty" db:"region_id"`
 	SchoolID          *string        `json:"school_id,omitempty" db:"school_id"`
 	DistrictID        *string        `json:"district_id,omitempty" db:"district_id"`
-	ProposedBy        string         `json:"proposed_by" db:"proposed_by"`
+	ProposedBy        *string        `json:"proposed_by,omitempty" db:"proposed_by"`
 	EncryptedPayload  string         `json:"encrypted_payload" db:"encrypted_payload"`
 	EncryptionIV      string         `json:"encryption_iv" db:"encryption_iv"`
 	Reason            *string        `json:"reason,omitempty" db:"reason"`
@@ -136,7 +136,7 @@ type SecretProposalSummary struct {
 	SecretType        string    `json:"secret_type"`
 	ScopeName         string    `json:"scope_name"`
 	GroupName         string    `json:"group_name"`
-	ProposedBy        string    `json:"proposed_by"`
+	ProposedBy        *string   `json:"proposed_by,omitempty"`
 	Reason            *string   `json:"reason,omitempty"`
 	Votes             int       `json:"votes"`
 	VotesNeeded       int       `json:"votes_needed"`
@@ -152,7 +152,7 @@ type SecretProposalDetailResponse struct {
 	SecretType        string             `json:"secret_type"`
 	ScopeName         string             `json:"scope_name"`
 	GroupName         string             `json:"group_name"`
-	ProposedBy        ProposalUser       `json:"proposed_by"`
+	ProposedBy        *ProposalUser      `json:"proposed_by,omitempty"`
 	EncryptedPayload  string             `json:"encrypted_payload,omitempty"`
 	EncryptionIV      string             `json:"encryption_iv,omitempty"`
 	WrappedDEK        string             `json:"wrapped_dek,omitempty"`

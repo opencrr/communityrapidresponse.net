@@ -3404,7 +3404,7 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion_IntegrationDB(t *test
 		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "payload",
 		EncryptionIV:     "iv_test",
-		UpdatedBy:        caller.ID,
+		UpdatedBy:        strPtr(caller.ID),
 	}
 	if err := secretRepo.Create(ctx, secret, []models.WrappedKeyEntry{
 		{UserID: caller.ID, WrappedDEK: "dek_caller"},

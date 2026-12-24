@@ -3452,7 +3452,7 @@ func TestGroupRepository_RemoveMemberRevokesKeys(t *testing.T) {
 		SignalGroupID:    &sg.ID,
 		EncryptedPayload: "rmk_payload",
 		EncryptionIV:     "rmk_iv_12345678",
-		UpdatedBy:        user1,
+		UpdatedBy:        strPtr(user1),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1, WrappedDEK: "dek_rmk_u1"},
@@ -3570,7 +3570,7 @@ func TestGroupRepository_BlockAndRemoveMemberRevokesKeys(t *testing.T) {
 		SignalGroupID:    &sg.ID,
 		EncryptedPayload: "bark_payload",
 		EncryptionIV:     "bark_iv_1234567",
-		UpdatedBy:        user1,
+		UpdatedBy:        strPtr(user1),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1, WrappedDEK: "dek_bark_u1"},
@@ -3923,7 +3923,7 @@ func TestGroupRepository_RemoveMemberRevokesConnectionChatKeys(t *testing.T) {
 		SignalGroupID:    &sigGroupID,
 		EncryptedPayload: "rcc_payload",
 		EncryptionIV:     "rcc_iv_12345678",
-		UpdatedBy:        user1,
+		UpdatedBy:        strPtr(user1),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1, WrappedDEK: "dek_rcc_u1"},
@@ -3983,7 +3983,7 @@ func TestGroupRepository_RemoveMemberRevokesConnectionChatKeys(t *testing.T) {
 		SignalGroupID:    &sigGroupID,
 		EncryptedPayload: "rcc_payload_2",
 		EncryptionIV:     "rcc_iv_87654321",
-		UpdatedBy:        user1,
+		UpdatedBy:        strPtr(user1),
 	}
 	wrappedKeys2 := []models.WrappedKeyEntry{
 		{UserID: user1, WrappedDEK: "dek_rcc_u1_v2"},
@@ -4100,7 +4100,7 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		SignalGroupID:    &sgMember.ID,
 		EncryptedPayload: "member_payload",
 		EncryptionIV:     "member_iv_12345",
-		UpdatedBy:        user1,
+		UpdatedBy:        strPtr(user1),
 	}
 	if err := secretRepo.Create(ctx, secretMember, []models.WrappedKeyEntry{{UserID: user1, WrappedDEK: "dek_u1_mem"}}); err != nil {
 		t.Fatalf("Create member secret failed: %v", err)
@@ -4111,7 +4111,7 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		SignalGroupID:    &sgTrusted.ID,
 		EncryptedPayload: "trusted_payload",
 		EncryptionIV:     "trusted_iv_12345",
-		UpdatedBy:        user1,
+		UpdatedBy:        strPtr(user1),
 	}
 	if err := secretRepo.Create(ctx, secretTrusted, []models.WrappedKeyEntry{{UserID: user1, WrappedDEK: "dek_u1_trust"}}); err != nil {
 		t.Fatalf("Create trusted secret failed: %v", err)
@@ -4131,7 +4131,7 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		SignalGroupID:    &sgAdmin.ID,
 		EncryptedPayload: "admin_payload",
 		EncryptionIV:     "admin_iv_123456",
-		UpdatedBy:        user1,
+		UpdatedBy:        strPtr(user1),
 	}
 	if err := secretRepo.Create(ctx, secretAdmin, []models.WrappedKeyEntry{{UserID: user1, WrappedDEK: "dek_u1_admin"}}); err != nil {
 		t.Fatalf("Create admin secret failed: %v", err)

@@ -97,7 +97,7 @@ func encCreateSecret(t *testing.T, db *DB, groupID, userID string) *models.Encry
 		SignalGroupID:    strPtr(groupID),
 		EncryptedPayload: "encrypted_payload_test",
 		EncryptionIV:     "test_iv_12345678",
-		UpdatedBy:        userID,
+		UpdatedBy:        strPtr(userID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: userID, WrappedDEK: "wrapped_dek_for_" + userID},
@@ -575,7 +575,7 @@ func TestEncryptedSecretRepository_CreateAndGetBySignalGroupID(t *testing.T) {
 			SignalGroupID:    strPtr(group.ID),
 			EncryptedPayload: "payload_test",
 			EncryptionIV:     "iv_test_12345678",
-			UpdatedBy:        user.ID,
+			UpdatedBy:        strPtr(user.ID),
 		}
 		wrappedKeys := []models.WrappedKeyEntry{
 			{UserID: user.ID, WrappedDEK: "wrapped_dek_1"},
@@ -689,8 +689,12 @@ func TestEncryptedSecretRepository_UpdatePayloadAndKeys(t *testing.T) {
 		if retrieved.EncryptedPayload != "new_payload" {
 			t.Errorf("Expected 'new_payload', got '%s'", retrieved.EncryptedPayload)
 		}
-		if retrieved.UpdatedBy != user2.ID {
-			t.Errorf("Expected updated_by '%s', got '%s'", user2.ID, retrieved.UpdatedBy)
+		if retrieved.UpdatedBy == nil || *retrieved.UpdatedBy != user2.ID {
+			var got string
+			if retrieved.UpdatedBy != nil {
+				got = *retrieved.UpdatedBy
+			}
+			t.Errorf("Expected updated_by '%s', got '%s'", user2.ID, got)
 		}
 
 		// Verify new keys
@@ -744,7 +748,7 @@ func TestEncryptedSecretRepository_FlagRekeyAndGetPendingRekeys(t *testing.T) {
 		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "rekey_payload",
 		EncryptionIV:     "rekey_iv_1234567",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "dek_user1"},
@@ -835,7 +839,7 @@ func TestEncryptedSecretRepository_GetPendingRekeys_GroupAndConnectionOwned(t *t
 		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "group_payload",
 		EncryptionIV:     "group_iv_1234567",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	groupWrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "group_dek_user1"},
@@ -851,7 +855,7 @@ func TestEncryptedSecretRepository_GetPendingRekeys_GroupAndConnectionOwned(t *t
 		SignalGroupID:    strPtr(connGroup.ID),
 		EncryptedPayload: "conn_payload",
 		EncryptionIV:     "conn_iv_1234567",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	connWrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "conn_dek_user1"},
@@ -937,7 +941,7 @@ func TestEncryptedSecretRepository_GetPendingRekeys_MeshtasticSecrets(t *testing
 		MeshtasticChannelID: strPtr(channel.ID),
 		EncryptedPayload:    "mesh_payload",
 		EncryptionIV:        "mesh_iv_1234567",
-		UpdatedBy:           user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	meshWrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "mesh_dek_user1"},
@@ -1010,7 +1014,7 @@ func TestEncryptedSecretRepository_SubmitRekey(t *testing.T) {
 		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "payload",
 		EncryptionIV:     "iv_test_12345678",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "dek_u1"},
@@ -1070,7 +1074,7 @@ func TestEncryptedSecretRepository_GetUsersWithSharedSecrets(t *testing.T) {
 		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "shared_payload",
 		EncryptionIV:     "shared_iv_123456",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "dek1"},
@@ -1126,7 +1130,7 @@ func TestEncryptedSecretRepository_GetByMeshtasticChannelID(t *testing.T) {
 		MeshtasticChannelID: strPtr(channel.ID),
 		EncryptedPayload:    "mesh_payload",
 		EncryptionIV:        "mesh_iv_12345678",
-		UpdatedBy:           user.ID,
+		UpdatedBy:        strPtr(user.ID),
 	}
 	_ = secretRepo.Create(ctx, secret, []models.WrappedKeyEntry{
 		{UserID: user.ID, WrappedDEK: "mesh_dek"},
@@ -1321,7 +1325,7 @@ func TestSecretUpdateProposalRepository_CreateAndGetByID(t *testing.T) {
 		proposal := &models.SecretUpdateProposal{
 			EncryptedSecretID: secret.ID,
 			RegionID:          strPtr(region.ID),
-			ProposedBy:        user.ID,
+			ProposedBy:        strPtr(user.ID),
 			EncryptedPayload:  "new_encrypted_payload",
 			EncryptionIV:      "new_iv_12345678901",
 			Reason:            &reason,
@@ -1386,7 +1390,7 @@ func TestSecretUpdateProposalRepository_VoteAndCount(t *testing.T) {
 	proposal := &models.SecretUpdateProposal{
 		EncryptedSecretID: secret.ID,
 		RegionID:          strPtr(region.ID),
-		ProposedBy:        user1.ID,
+		ProposedBy:        strPtr(user1.ID),
 		EncryptedPayload:  "vote_payload",
 		EncryptionIV:      "vote_iv_12345678",
 	}
@@ -1466,7 +1470,7 @@ func TestSecretUpdateProposalRepository_UpdateStatus(t *testing.T) {
 	proposal := &models.SecretUpdateProposal{
 		EncryptedSecretID: secret.ID,
 		RegionID:          strPtr(region.ID),
-		ProposedBy:        user.ID,
+		ProposedBy:        strPtr(user.ID),
 		EncryptedPayload:  "status_payload",
 		EncryptionIV:      "status_iv_123456",
 	}
@@ -1518,7 +1522,7 @@ func TestSecretUpdateProposalRepository_MarkFinalized(t *testing.T) {
 	proposal := &models.SecretUpdateProposal{
 		EncryptedSecretID: secret.ID,
 		RegionID:          strPtr(region.ID),
-		ProposedBy:        user.ID,
+		ProposedBy:        strPtr(user.ID),
 		EncryptedPayload:  "final_payload",
 		EncryptionIV:      "final_iv_1234567",
 	}
@@ -1568,7 +1572,7 @@ func TestSecretUpdateProposalRepository_GetWrappedDEK(t *testing.T) {
 	proposal := &models.SecretUpdateProposal{
 		EncryptedSecretID: secret.ID,
 		RegionID:          strPtr(region.ID),
-		ProposedBy:        user.ID,
+		ProposedBy:        strPtr(user.ID),
 		EncryptedPayload:  "dek_payload",
 		EncryptionIV:      "dek_iv_123456789",
 	}
@@ -1635,7 +1639,7 @@ func TestSecretUpdateProposalRepository_GetPendingBySecretForUpdate(t *testing.T
 		proposal := &models.SecretUpdateProposal{
 			EncryptedSecretID: secret.ID,
 			RegionID:          strPtr(region.ID),
-			ProposedBy:        user.ID,
+			ProposedBy:        strPtr(user.ID),
 			EncryptedPayload:  "pending_payload",
 			EncryptionIV:      "pending_iv_12345",
 		}
@@ -1740,7 +1744,7 @@ func TestSecretUpdateProposalRepository_GetByIDWithVotes(t *testing.T) {
 	proposal := &models.SecretUpdateProposal{
 		EncryptedSecretID: secret.ID,
 		RegionID:          strPtr(region.ID),
-		ProposedBy:        user1.ID,
+		ProposedBy:        strPtr(user1.ID),
 		EncryptedPayload:  "detail_payload",
 		EncryptionIV:      "detail_iv_12345",
 		Reason:            &reason,
@@ -1815,7 +1819,7 @@ func TestSecretUpdateProposalRepository_List(t *testing.T) {
 		p := &models.SecretUpdateProposal{
 			EncryptedSecretID: secret.ID,
 			RegionID:          strPtr(region.ID),
-			ProposedBy:        user.ID,
+			ProposedBy:        strPtr(user.ID),
 			EncryptedPayload:  "list_payload",
 			EncryptionIV:      "list_iv_12345678",
 		}
@@ -1888,7 +1892,7 @@ func TestSecretUpdateProposalRepository_UpdateStatusTx(t *testing.T) {
 	proposal := &models.SecretUpdateProposal{
 		EncryptedSecretID: secret.ID,
 		RegionID:          strPtr(region.ID),
-		ProposedBy:        user.ID,
+		ProposedBy:        strPtr(user.ID),
 		EncryptedPayload:  "tx_payload",
 		EncryptionIV:      "tx_iv_1234567890",
 	}
@@ -1937,7 +1941,7 @@ func TestSecretUpdateProposalRepository_GetByIDForUpdate(t *testing.T) {
 	proposal := &models.SecretUpdateProposal{
 		EncryptedSecretID: secret.ID,
 		RegionID:          strPtr(region.ID),
-		ProposedBy:        user.ID,
+		ProposedBy:        strPtr(user.ID),
 		EncryptedPayload:  "forupd_payload",
 		EncryptionIV:      "forupd_iv_12345",
 	}
@@ -2003,7 +2007,7 @@ func TestEncryptedSecretRepository_RevokeConnectionSecretKeysForGroup(t *testing
 		SignalGroupID:    strPtr(sigGroupID),
 		EncryptedPayload: "revoke_payload",
 		EncryptionIV:     "revoke_iv_123456",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "dek_u1"},
@@ -2085,7 +2089,7 @@ func TestEncryptedSecretRepository_RevokeGroupSecretKeysForUser(t *testing.T) {
 		SignalGroupID:    &sg.ID,
 		EncryptedPayload: "rg_revoke_payload",
 		EncryptionIV:     "rg_revoke_iv_1234",
-		UpdatedBy:        user1ID,
+		UpdatedBy:        strPtr(user1ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1ID, WrappedDEK: "dek_rg_u1"},
@@ -2186,7 +2190,7 @@ func TestEncryptedSecretRepository_GetPendingGroupRotationsAndSubmit(t *testing.
 		SignalGroupID:    &sg.ID,
 		EncryptedPayload: "pgr_old_payload",
 		EncryptionIV:     "pgr_old_iv_12345",
-		UpdatedBy:        user1ID,
+		UpdatedBy:        strPtr(user1ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1ID, WrappedDEK: "dek_pgr_u1"},
@@ -2652,7 +2656,7 @@ func TestRevokeGroupSecretKeysForUser_ConnectionChat(t *testing.T) {
 		SignalGroupID:    strPtr(sigGroupID),
 		EncryptedPayload: "conn_revoke_payload",
 		EncryptionIV:     "conn_revoke_iv_123456",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "dek_u1"},
@@ -2721,7 +2725,7 @@ func TestRevokeGroupSecretKeysForUser_ConnectionChat(t *testing.T) {
 		SignalGroupID:    strPtr(sigGroupID),
 		EncryptedPayload: "conn_revoke_payload_2",
 		EncryptionIV:     "conn_revoke_iv_123457",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	wrappedKeys2 := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "dek_u1_v2"},
@@ -2786,7 +2790,7 @@ func TestFlagRekeyForCaller(t *testing.T) {
 		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "payload",
 		EncryptionIV:     "iv",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "dek_u1"},
@@ -2864,7 +2868,7 @@ func TestFlagRekeyForCaller_Idempotent(t *testing.T) {
 		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "payload",
 		EncryptionIV:     "iv",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "dek_u1"},
@@ -2926,7 +2930,7 @@ func TestFlagRekeyForCaller_AppearsInPendingRekeys(t *testing.T) {
 		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "payload",
 		EncryptionIV:     "iv",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "dek_u1"},
@@ -3036,7 +3040,7 @@ func TestInsertMembershipPlaceholders(t *testing.T) {
 		SignalGroupID:    strPtr(sgMember.ID),
 		EncryptedPayload: "member_payload",
 		EncryptionIV:     "member_iv",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	if err := secretRepo.Create(ctx, secretMember, []models.WrappedKeyEntry{{UserID: user1.ID, WrappedDEK: "dek_u1"}}); err != nil {
 		t.Fatalf("Failed to create member secret: %v", err)
@@ -3047,7 +3051,7 @@ func TestInsertMembershipPlaceholders(t *testing.T) {
 		SignalGroupID:    strPtr(sgTrusted.ID),
 		EncryptedPayload: "trusted_payload",
 		EncryptionIV:     "trusted_iv",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	if err := secretRepo.Create(ctx, secretTrusted, []models.WrappedKeyEntry{{UserID: user1.ID, WrappedDEK: "dek_u1"}}); err != nil {
 		t.Fatalf("Failed to create trusted secret: %v", err)
@@ -3250,7 +3254,7 @@ func TestInsertMembershipPlaceholders_SuperuserExclusion(t *testing.T) {
 		SignalGroupID:    strPtr(sgMember.ID),
 		EncryptedPayload: "payload",
 		EncryptionIV:     "iv_test",
-		UpdatedBy:        ordinaryUser.ID,
+		UpdatedBy:        strPtr(ordinaryUser.ID),
 	}
 	if err := secretRepo.Create(ctx, secret, []models.WrappedKeyEntry{{UserID: ordinaryUser.ID, WrappedDEK: "dek_u1"}}); err != nil {
 		t.Fatalf("Failed to create secret: %v", err)
@@ -3369,7 +3373,7 @@ func TestGetPendingRekeys_SuperuserExclusion(t *testing.T) {
 		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "payload",
 		EncryptionIV:     "iv_test",
-		UpdatedBy:        ordinary1.ID,
+		UpdatedBy:        strPtr(ordinary1.ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: ordinary1.ID, WrappedDEK: "dek_u1"},
@@ -3457,7 +3461,7 @@ func TestSubmitRekey_SuperuserExclusion(t *testing.T) {
 		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "payload",
 		EncryptionIV:     "iv_test",
-		UpdatedBy:        ordinary.ID,
+		UpdatedBy:        strPtr(ordinary.ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: ordinary.ID, WrappedDEK: "dek_ord"},
@@ -3551,7 +3555,7 @@ func TestSubmitRekey_PromotionRace(t *testing.T) {
 		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "payload",
 		EncryptionIV:     "iv_test_123456789",
-		UpdatedBy:        caller.ID,
+		UpdatedBy:        strPtr(caller.ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: caller.ID, WrappedDEK: "dek_caller"},
@@ -3680,7 +3684,7 @@ func TestInsertMembershipPlaceholders_RealCallPath(t *testing.T) {
 		SignalGroupID:    strPtr(sg.ID),
 		EncryptedPayload: "payload",
 		EncryptionIV:     "iv_test",
-		UpdatedBy:        creator.ID,
+		UpdatedBy:        strPtr(creator.ID),
 	}
 	if err := secretRepo.Create(ctx, secret, []models.WrappedKeyEntry{{UserID: creator.ID, WrappedDEK: "dek_creator"}}); err != nil {
 		t.Fatalf("Failed to create secret: %v", err)
@@ -3774,7 +3778,7 @@ func TestEncryptedSecretRepository_GroupRotation_ExcludesSuperusers(t *testing.T
 		SignalGroupID:    &sg.ID,
 		EncryptedPayload: "grot_old_payload",
 		EncryptionIV:     "grot_old_iv_12345",
-		UpdatedBy:        ordinaryUser,
+		UpdatedBy:        strPtr(ordinaryUser),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: ordinaryUser, WrappedDEK: "dek_grot_ord"},
@@ -3883,7 +3887,7 @@ func TestEncryptedSecretRepository_GroupRotation_ExcludesSuperusers(t *testing.T
 			SignalGroupID:    &sg.ID,
 			EncryptedPayload: "grot_payload2",
 			EncryptionIV:     "grot_iv2_123456",
-			UpdatedBy:        ordinaryUser,
+			UpdatedBy:        strPtr(ordinaryUser),
 		}
 		wrappedKeys2 := []models.WrappedKeyEntry{
 			{UserID: ordinaryUser, WrappedDEK: "dek_grot_ord2"},
@@ -3990,7 +3994,7 @@ func TestEncryptedSecretRepository_GroupRotation_LegacySuperuserRows(t *testing.
 		SignalGroupID:    &sg.ID,
 		EncryptedPayload: "legacy_payload",
 		EncryptionIV:     "legacy_iv_123456",
-		UpdatedBy:        ordinaryUser,
+		UpdatedBy:        strPtr(ordinaryUser),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: ordinaryUser, WrappedDEK: "dek_legacy_ord"},
@@ -4119,7 +4123,7 @@ func TestEncryptedSecretRepository_GroupRotation_NoEmptyRecipientGuarantee(t *te
 		SignalGroupID:    &sg.ID,
 		EncryptedPayload: "noep_payload",
 		EncryptionIV:     "noep_iv_123456",
-		UpdatedBy:        ordinaryUser,
+		UpdatedBy:        strPtr(ordinaryUser),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: ordinaryUser, WrappedDEK: "dek_noep_ord"},
@@ -4265,7 +4269,7 @@ func TestEncryptedSecretRepository_GroupRotation_ConnectionScoped(t *testing.T) 
 		SignalGroupID:    &sg.ID,
 		EncryptedPayload: "connscope_payload",
 		EncryptionIV:     "connscope_iv_1234",
-		UpdatedBy:        ordinaryUser,
+		UpdatedBy:        strPtr(ordinaryUser),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: ordinaryUser, WrappedDEK: "dek_connscope_ord"},
@@ -4435,7 +4439,7 @@ func TestEncryptedSecretRepository_DeleteSuperuserKeys(t *testing.T) {
 			SignalGroupID:    strPtr(gid),
 			EncryptedPayload: "payload",
 			EncryptionIV:     "iv_test",
-			UpdatedBy:        other.ID,
+			UpdatedBy:        strPtr(other.ID),
 		}
 		keys := []models.WrappedKeyEntry{
 			{UserID: other.ID, WrappedDEK: "dek_other"},
@@ -4539,7 +4543,7 @@ func TestEncryptedSecretRepository_SuperuserKeyRevocationWorker_StartsAndStops(t
 		SignalGroupID:    strPtr(group.ID),
 		EncryptedPayload: "payload",
 		EncryptionIV:     "iv_test",
-		UpdatedBy:        other.ID,
+		UpdatedBy:        strPtr(other.ID),
 	}
 	keys := []models.WrappedKeyEntry{
 		{UserID: other.ID, WrappedDEK: "dek_other"},

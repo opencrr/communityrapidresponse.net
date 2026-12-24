@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+func ptrString(s string) *string {
+	return &s
+}
+
 func TestVerificationTier(t *testing.T) {
 	tests := []struct {
 		tier     VerificationTier
@@ -571,7 +575,7 @@ func TestEncryptedSecretJSON(t *testing.T) {
 		SignalGroupID:    &groupID,
 		EncryptedPayload: "base64-encrypted-data",
 		EncryptionIV:     "base64-iv",
-		UpdatedBy:        "user-123",
+		UpdatedBy:        ptrString("user-123"),
 		UpdatedAt:        time.Now().UTC(),
 	}
 
@@ -616,7 +620,7 @@ func TestEncryptedSecretJSON_MeshtasticChannel(t *testing.T) {
 		MeshtasticChannelID: &channelID,
 		EncryptedPayload:    "channel-encrypted-data",
 		EncryptionIV:        "channel-iv",
-		UpdatedBy:           "user-456",
+		UpdatedBy:           ptrString("user-456"),
 		UpdatedAt:           time.Now().UTC(),
 	}
 
@@ -666,7 +670,7 @@ func TestSecretUpdateProposalJSON(t *testing.T) {
 		ID:                "proposal-1",
 		EncryptedSecretID: "secret-1",
 		RegionID:          &regionID,
-		ProposedBy:        "user-123",
+		ProposedBy:        ptrString("user-123"),
 		EncryptedPayload:  "new-encrypted-data",
 		EncryptionIV:      "new-iv",
 		Reason:            &reason,
@@ -1193,7 +1197,7 @@ func TestSecretProposalDetailResponseJSON(t *testing.T) {
 		SecretType:        "signal_invite",
 		ScopeName:         "Region One",
 		GroupName:         "Group One",
-		ProposedBy: ProposalUser{
+		ProposedBy: &ProposalUser{
 			ID:       "user-1",
 			Username: "adminuser",
 		},

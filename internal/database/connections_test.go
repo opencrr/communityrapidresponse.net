@@ -1571,7 +1571,7 @@ func TestConnectionRepository_LeaveConnection_RevokesSecrets(t *testing.T) {
 		SignalGroupID:    &sigGroupID,
 		EncryptedPayload: "secret_payload",
 		EncryptionIV:     "secret_iv_123456",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "dek_u1"},
@@ -1742,7 +1742,7 @@ func TestGroupRepository_BlockGroup_RevokesSecrets(t *testing.T) {
 		SignalGroupID:    &sigGroupID,
 		EncryptedPayload: "block_payload",
 		EncryptionIV:     "block_iv_123456",
-		UpdatedBy:        user1.ID,
+		UpdatedBy:        strPtr(user1.ID),
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: user1.ID, WrappedDEK: "dek_u1"},

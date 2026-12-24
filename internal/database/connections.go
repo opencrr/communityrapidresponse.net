@@ -1618,7 +1618,7 @@ func (r *ConnectionRepository) createConnectionSignalGroup(ctx context.Context, 
 			SignalGroupID:    &signalGroupID,
 			EncryptedPayload: *req.EncryptedPayload,
 			EncryptionIV:     *req.EncryptionIV,
-			UpdatedBy:        proposerUserID,
+			UpdatedBy:        &proposerUserID,
 		}
 		if createErr := secretRepo.CreateTx(ctx, tx, secret, req.WrappedKeys); createErr != nil {
 			return fmt.Errorf("create encrypted secret: %w", createErr)

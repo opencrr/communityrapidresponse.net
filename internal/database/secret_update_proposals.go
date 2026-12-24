@@ -200,12 +200,14 @@ func (r *SecretUpdateProposalRepository) GetByIDWithVotes(ctx context.Context, i
 	`
 
 	var reason sql.NullString
+	var proposedByID sql.NullString
+	var proposedByUsername sql.NullString
 	proposal := &models.SecretProposalDetailResponse{}
 
 	err := r.db.QueryRowContext(ctx, query, id).Scan(
 		&proposal.ID, &proposal.EncryptedSecretID, &proposal.SecretType,
 		&proposal.ScopeName, &proposal.GroupName,
-		&proposal.ProposedBy.ID, &proposal.ProposedBy.Username,
+		&proposedByID, &proposedByUsername,
 		&proposal.EncryptedPayload, &proposal.EncryptionIV, &reason,
 		&proposal.Status, &proposal.CreatedAt, &proposal.ExpiresAt,
 		&proposal.ResolvedAt, &proposal.FinalizedAt,
@@ -215,6 +217,13 @@ func (r *SecretUpdateProposalRepository) GetByIDWithVotes(ctx context.Context, i
 	}
 	if err != nil {
 		return nil, err
+	}
+
+	if proposedByID.Valid {
+		proposal.ProposedBy = &models.ProposalUser{
+			ID:       proposedByID.String,
+			Username: proposedByUsername.String,
+		}
 	}
 
 	if reason.Valid {
@@ -337,7 +346,9 @@ func (r *SecretUpdateProposalRepository) List(ctx context.Context, userID string
 		); err != nil {
 			return nil, err
 		}
-		p.ProposedBy = proposedBy.String
+		if proposedBy.Valid {
+			p.ProposedBy = &proposedBy.String
+		}
 		proposals = append(proposals, p)
 	}
 	return proposals, rows.Err()

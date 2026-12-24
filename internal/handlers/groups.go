@@ -1401,7 +1401,7 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 				SignalGroupID:    &signalGroup.ID,
 				EncryptedPayload: *req.EncryptedPayload,
 				EncryptionIV:     *req.EncryptionIV,
-				UpdatedBy:        claims.UserID,
+				UpdatedBy:        &claims.UserID,
 			}
 			if createErr := secretRepo.CreateTx(r.Context(), tx, secret, req.WrappedKeys); createErr != nil {
 				return createErr

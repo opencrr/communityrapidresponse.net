@@ -1323,7 +1323,7 @@ func (s *ConnectionTestSuite) createConnectionWithEncryptedSignalChat(connID, gr
 		SignalGroupID:    &sg.ID,
 		EncryptedPayload: "test_payload_encrypted",
 		EncryptionIV:     "test_iv",
-		UpdatedBy:        creatorID,
+		UpdatedBy:        &creatorID,
 	}
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: creatorID, WrappedDEK: "test_wrapped_dek_for_creator"},
