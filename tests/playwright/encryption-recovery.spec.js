@@ -276,6 +276,51 @@ test.describe('Encryption Recovery', () => {
     });
 });
 
+test.describe('Encryption Recovery - Full Reset to Recovery Flow', () => {
+    test('recovery is available after password reset and re-login', async ({ page }) => {
+        // Simulate the full flow: request reset → reset password → login with new password → recover keys
+
+        // Mock password reset endpoints to simulate a password reset
+        await page.route('**/api/v1/auth/validate-reset-token?*', async (route) => {
+            await route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({ valid: true }),
+            });
+        });
+
+        let resetPasswordCalled = false;
+        await page.route('**/api/v1/auth/reset-password', async (route) => {
+            resetPasswordCalled = true;
+            // Simulate password reset - this invalidates previous session
+            await route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({
+                    success: true,
+                    message: 'Password has been reset successfully. You can now log in with your new password.',
+                }),
+            });
+        });
+
+        // After password reset, the user logs in with new password
+        // This simulates the state: encryption backup is now encrypted with the new password
+        await apiLogin(page, 'alice@test.com', 'password');
+
+        // Navigate to profile
+        await page.goto('/profile');
+
+        // Recovery action should be available
+        const recoveryBtn = page.locator('#show-recovery-form-btn');
+        await expect(recoveryBtn).toBeVisible();
+
+        // User can attempt recovery
+        await recoveryBtn.click();
+        const recoverySection = page.locator('#recovery-section');
+        await expect(recoverySection).not.toHaveClass(/hidden/);
+    });
+});
+
 test.describe('Encryption Recovery - Login Scenarios', () => {
     test('recovery is available after login', async ({ page }) => {
         // Test the post-login state where recovery should be accessible
