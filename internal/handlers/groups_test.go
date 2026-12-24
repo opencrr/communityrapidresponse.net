@@ -3148,9 +3148,10 @@ func TestGroupHandler_Browse_VerifiedUserWithoutRegionID(t *testing.T) {
 		t.Fatalf("Failed to create signal group: %v", err)
 	}
 
-	// Verified user (not in the region)
+	// Verified user in the region
 	verifiedUser := suite.createTestUser("grpbrowse_verified", models.TierPostcard, false)
 	verifiedUser.PostcardVerified = true
+	_ = suite.regionRepo.AddUserToRegion(ctx, verifiedUser.ID, region.ID, false)
 
 	defer suite.cleanup([]string{admin.ID, verifiedUser.ID}, []string{region.ID}, []string{verifiedGroup.ID, discoverableGroup.ID})
 
@@ -3176,13 +3177,20 @@ func TestGroupHandler_Browse_VerifiedUserWithoutRegionID(t *testing.T) {
 		t.Fatal("Expected groups array in response")
 	}
 
-	// Discoverable group should appear (via BrowseAll)
+	// Listed group should appear (verified user is in the region)
+	foundListed := false
 	foundDiscoverable := false
 	for _, g := range groups {
 		gMap := g.(map[string]interface{})
+		if gMap["name"] == "Listed in Verified Region" {
+			foundListed = true
+		}
 		if gMap["name"] == "Discoverable Group" {
 			foundDiscoverable = true
 		}
+	}
+	if !foundListed {
+		t.Error("Expected listed group in verified region for verified user in that region")
 	}
 	if !foundDiscoverable {
 		t.Error("Expected discoverable group in BrowseAll results for verified user")

@@ -4660,6 +4660,20 @@ func TestGroupRepository_BrowseVerifiedAndUnverified(t *testing.T) {
 		t.Fatalf("Create open signal group 2 failed: %v", err)
 	}
 
+	// Group 9: discoverable+listed in verified region (qualifies through both UNION arms)
+	g9 := makeActiveListedGroup(t, groupRepo, db, ctx, "Discoverable and Listed in Neighborhood", neighborhood, verifiedUser)
+	createdGroupIDs = append(createdGroupIDs, g9)
+	_, _ = db.ExecContext(ctx, "UPDATE `groups` SET discoverable_by_unverified = TRUE WHERE id = ?", g9)
+	sgOpen3 := &models.SignalGroup{
+		OwnerGroupID: &g9,
+		GroupName:    "Open Chat 3",
+		AccessTier:   models.AccessTierOpen,
+		CreatedBy:    &verifiedUser,
+	}
+	if err := sgRepo.CreateForOwnerGroup(ctx, sgOpen3); err != nil {
+		t.Fatalf("Create open signal group 3 failed: %v", err)
+	}
+
 	t.Run("verified user sees listed groups in verified regions", func(t *testing.T) {
 		groups, err := groupRepo.BrowseVerifiedAndUnverified(ctx, verifiedUser)
 		if err != nil {
@@ -4780,6 +4794,12 @@ func TestGroupRepository_BrowseVerifiedAndUnverified(t *testing.T) {
 		counts := make(map[string]int)
 		for _, g := range groups {
 			counts[g.ID]++
+		}
+
+		// g9 qualifies through both UNION arms (listed in verified region + discoverable with open)
+		// It should appear exactly once
+		if counts[g9] != 1 {
+			t.Errorf("Group g9 (qualifies through both UNION arms) appears %d times (expected 1)", counts[g9])
 		}
 
 		for id, count := range counts {
