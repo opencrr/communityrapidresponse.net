@@ -109,10 +109,12 @@ func (r *EncryptedSecretRepository) GetByID(ctx context.Context, id string) (*mo
 	`
 
 	secret := &models.EncryptedSecret{}
+	var updatedBy sql.NullString // NULL once the updating user's account is deleted
 	err := r.db.QueryRowContext(ctx, query, id).Scan(
 		&secret.ID, &secret.SecretType, &secret.SignalGroupID, &secret.MeshtasticChannelID,
-		&secret.EncryptedPayload, &secret.EncryptionIV, &secret.UpdatedBy, &secret.UpdatedAt,
+		&secret.EncryptedPayload, &secret.EncryptionIV, &updatedBy, &secret.UpdatedAt,
 	)
+	secret.UpdatedBy = updatedBy.String
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrEncryptedSecretNotFound
 	}
@@ -132,10 +134,12 @@ func (r *EncryptedSecretRepository) GetBySignalGroupID(ctx context.Context, grou
 	`
 
 	secret := &models.EncryptedSecret{}
+	var updatedBy sql.NullString // NULL once the updating user's account is deleted
 	err := r.db.QueryRowContext(ctx, query, groupID).Scan(
 		&secret.ID, &secret.SecretType, &secret.SignalGroupID, &secret.MeshtasticChannelID,
-		&secret.EncryptedPayload, &secret.EncryptionIV, &secret.UpdatedBy, &secret.UpdatedAt,
+		&secret.EncryptedPayload, &secret.EncryptionIV, &updatedBy, &secret.UpdatedAt,
 	)
+	secret.UpdatedBy = updatedBy.String
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrEncryptedSecretNotFound
 	}
@@ -155,10 +159,12 @@ func (r *EncryptedSecretRepository) GetByMeshtasticChannelID(ctx context.Context
 	`
 
 	secret := &models.EncryptedSecret{}
+	var updatedBy sql.NullString // NULL once the updating user's account is deleted
 	err := r.db.QueryRowContext(ctx, query, channelID).Scan(
 		&secret.ID, &secret.SecretType, &secret.SignalGroupID, &secret.MeshtasticChannelID,
-		&secret.EncryptedPayload, &secret.EncryptionIV, &secret.UpdatedBy, &secret.UpdatedAt,
+		&secret.EncryptedPayload, &secret.EncryptionIV, &updatedBy, &secret.UpdatedAt,
 	)
+	secret.UpdatedBy = updatedBy.String
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrEncryptedSecretNotFound
 	}
