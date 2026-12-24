@@ -5,12 +5,15 @@
 
 -- geographic_regions.created_by
 SET @fk_name := (
-    SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS
-    WHERE TABLE_SCHEMA = DATABASE()
-      AND TABLE_NAME = 'geographic_regions'
-      AND COLUMN_NAME = 'created_by'
-      AND REFERENCED_TABLE_NAME = 'users'
-      AND DELETE_RULE <> 'SET NULL'
+    SELECT k.CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE k
+    INNER JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+        ON k.CONSTRAINT_SCHEMA = r.CONSTRAINT_SCHEMA
+        AND k.CONSTRAINT_NAME = r.CONSTRAINT_NAME
+    WHERE k.TABLE_SCHEMA = DATABASE()
+      AND k.TABLE_NAME = 'geographic_regions'
+      AND k.COLUMN_NAME = 'created_by'
+      AND r.REFERENCED_TABLE_NAME = 'users'
+      AND r.DELETE_RULE <> 'SET NULL'
     LIMIT 1
 );
 SET @drop_sql := IF(@fk_name IS NOT NULL,
@@ -22,12 +25,15 @@ DEALLOCATE PREPARE stmt;
 
 -- encrypted_secrets.updated_by
 SET @fk_name := (
-    SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS
-    WHERE TABLE_SCHEMA = DATABASE()
-      AND TABLE_NAME = 'encrypted_secrets'
-      AND COLUMN_NAME = 'updated_by'
-      AND REFERENCED_TABLE_NAME = 'users'
-      AND DELETE_RULE <> 'SET NULL'
+    SELECT k.CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE k
+    INNER JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+        ON k.CONSTRAINT_SCHEMA = r.CONSTRAINT_SCHEMA
+        AND k.CONSTRAINT_NAME = r.CONSTRAINT_NAME
+    WHERE k.TABLE_SCHEMA = DATABASE()
+      AND k.TABLE_NAME = 'encrypted_secrets'
+      AND k.COLUMN_NAME = 'updated_by'
+      AND r.REFERENCED_TABLE_NAME = 'users'
+      AND r.DELETE_RULE <> 'SET NULL'
     LIMIT 1
 );
 SET @drop_sql := IF(@fk_name IS NOT NULL,
@@ -39,12 +45,15 @@ DEALLOCATE PREPARE stmt;
 
 -- secret_update_proposals.proposed_by
 SET @fk_name := (
-    SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS
-    WHERE TABLE_SCHEMA = DATABASE()
-      AND TABLE_NAME = 'secret_update_proposals'
-      AND COLUMN_NAME = 'proposed_by'
-      AND REFERENCED_TABLE_NAME = 'users'
-      AND DELETE_RULE <> 'SET NULL'
+    SELECT k.CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE k
+    INNER JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+        ON k.CONSTRAINT_SCHEMA = r.CONSTRAINT_SCHEMA
+        AND k.CONSTRAINT_NAME = r.CONSTRAINT_NAME
+    WHERE k.TABLE_SCHEMA = DATABASE()
+      AND k.TABLE_NAME = 'secret_update_proposals'
+      AND k.COLUMN_NAME = 'proposed_by'
+      AND r.REFERENCED_TABLE_NAME = 'users'
+      AND r.DELETE_RULE <> 'SET NULL'
     LIMIT 1
 );
 SET @drop_sql := IF(@fk_name IS NOT NULL,
@@ -56,12 +65,15 @@ DEALLOCATE PREPARE stmt;
 
 -- meshtastic_channels.created_by
 SET @fk_name := (
-    SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS
-    WHERE TABLE_SCHEMA = DATABASE()
-      AND TABLE_NAME = 'meshtastic_channels'
-      AND COLUMN_NAME = 'created_by'
-      AND REFERENCED_TABLE_NAME = 'users'
-      AND DELETE_RULE <> 'SET NULL'
+    SELECT k.CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE k
+    INNER JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+        ON k.CONSTRAINT_SCHEMA = r.CONSTRAINT_SCHEMA
+        AND k.CONSTRAINT_NAME = r.CONSTRAINT_NAME
+    WHERE k.TABLE_SCHEMA = DATABASE()
+      AND k.TABLE_NAME = 'meshtastic_channels'
+      AND k.COLUMN_NAME = 'created_by'
+      AND r.REFERENCED_TABLE_NAME = 'users'
+      AND r.DELETE_RULE <> 'SET NULL'
     LIMIT 1
 );
 SET @drop_sql := IF(@fk_name IS NOT NULL,
@@ -73,12 +85,15 @@ DEALLOCATE PREPARE stmt;
 
 -- deletion_proposals.proposed_by
 SET @fk_name := (
-    SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS
-    WHERE TABLE_SCHEMA = DATABASE()
-      AND TABLE_NAME = 'deletion_proposals'
-      AND COLUMN_NAME = 'proposed_by'
-      AND REFERENCED_TABLE_NAME = 'users'
-      AND DELETE_RULE <> 'SET NULL'
+    SELECT k.CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE k
+    INNER JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+        ON k.CONSTRAINT_SCHEMA = r.CONSTRAINT_SCHEMA
+        AND k.CONSTRAINT_NAME = r.CONSTRAINT_NAME
+    WHERE k.TABLE_SCHEMA = DATABASE()
+      AND k.TABLE_NAME = 'deletion_proposals'
+      AND k.COLUMN_NAME = 'proposed_by'
+      AND r.REFERENCED_TABLE_NAME = 'users'
+      AND r.DELETE_RULE <> 'SET NULL'
     LIMIT 1
 );
 SET @drop_sql := IF(@fk_name IS NOT NULL,
