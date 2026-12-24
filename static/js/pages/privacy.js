@@ -38,8 +38,9 @@ export async function render(container) {
                         <li><strong>Hashed password</strong> &mdash; securely hashed with bcrypt (cost factor 12); we never store your plaintext password</li>
                         <li><strong>Verification status</strong> &mdash; whether you have completed postcard and/or vouch verification</li>
                         <li><strong>Encrypted MFA secrets</strong> &mdash; if you enable two-factor authentication, your TOTP secret is encrypted with AES-256-GCM before storage</li>
-                        <li><strong>Community and school memberships</strong> &mdash; which regions, schools, and districts you belong to</li>
-                        <li><strong>Audit logs</strong> &mdash; records of administrative actions, retained for 90 days</li>
+                        <li><strong>Group, area and school memberships</strong> &mdash; which groups and schools you belong to, and the areas you verified</li>
+                        <li><strong>Security and audit logs</strong> &mdash; records of account, security and administrative actions, including IP address and browser details, retained for 90 days</li>
+                        <li><strong>Encryption keys</strong> &mdash; your public key, and a backup of your private key encrypted with a key derived from your password</li>
                     </ul>
 
                     <div class="help-highlight">
@@ -47,8 +48,7 @@ export async function render(container) {
                         <p>
                             When you verify your address, it exists in our server's memory only long enough to
                             validate it and send you a postcard. Your address is <strong>never written to our
-                            database</strong>. Once the postcard mailing request is sent, your address is gone from
-                            our system entirely. Even our administrators cannot retrieve it.
+                            database</strong>. We do not keep your street address after the request is processed, but we do store the area it is in. The services listed under Third-Party Services may keep what we send them.
                         </p>
                     </div>
                 </section>
@@ -70,7 +70,7 @@ export async function render(container) {
                         <li><strong>Authenticate your account</strong> &mdash; verify your identity when you log in</li>
                         <li><strong>Process verifications</strong> &mdash; handle postcard and vouch verification workflows</li>
                         <li><strong>Send email notifications</strong> &mdash; notify you of governance actions, invite link changes, and account events (sensitive information like invite links is never included in emails)</li>
-                        <li><strong>Enforce governance</strong> &mdash; support consensus-based admin actions such as blocklisting and deletion proposals</li>
+                        <li><strong>Run groups</strong> &mdash; apply each group's access rules, bans and admin actions</li>
                         <li><strong>Rate limiting</strong> &mdash; prevent abuse of verification, vouching, and reporting features</li>
                     </ul>
                 </section>
@@ -92,7 +92,8 @@ export async function render(container) {
                     <p>We use a limited number of third-party services to operate the platform:</p>
                     <ul class="help-list">
                         <li><strong>Lob</strong> &mdash; sends verification postcards on our behalf. Lob retains address data for up to 90 days per their retention policy. We do not control Lob's retention.</li>
-                        <li><strong>Mapbox</strong> &mdash; provides geocoding (address-to-coordinates conversion) and map display. Mapbox processes addresses during geocoding requests.</li>
+                        <li><strong>Mapbox</strong> &mdash; provides maps and finds the area for an address. For address lookup it receives your street, city, state and ZIP code, but not the separate apartment or unit field.</li>
+                        <li><strong>OpenStreetMap (Nominatim)</strong> &mdash; provides area boundaries. When an area is new to the platform, it may receive place names from your address, such as city and state, but not your street.</li>
                         <li><strong>Sentry</strong> &mdash; captures application errors to help us fix bugs. We configure Sentry to minimize personally identifiable information in error reports.</li>
                     </ul>
                     <p>
