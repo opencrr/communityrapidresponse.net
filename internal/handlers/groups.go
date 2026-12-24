@@ -1520,7 +1520,7 @@ func (h *GroupHandler) ListSignalGroups(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// GetSignalGroupSecret handles GET /api/v1/signal-groups/:id/secret
+// GetSignalGroupSecret handles GET /api/v1/groups/:id/signal-groups/:sgid/secret
 // Serves encrypted_payload + caller's wrapped_dek for restricted-tier chats, tier-gated
 func (h *GroupHandler) GetSignalGroupSecret(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetUserFromContext(r.Context())

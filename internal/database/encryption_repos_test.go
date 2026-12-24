@@ -4561,7 +4561,7 @@ func TestEncryptedSecretRepository_SuperuserKeyRevocationWorker_StartsAndStops(t
 		t.Fatalf("Failed to promote: %v", err)
 	}
 
-	secretRepo.StartSuperuserKeyRevocationWorker(ctx, time.Hour, NewAuditRepository(db))
+	done := secretRepo.StartSuperuserKeyRevocationWorker(ctx, time.Hour, NewAuditRepository(db))
 
 	// The startup run must delete the superuser's row
 	deadline := time.Now().Add(5 * time.Second)
@@ -4578,5 +4578,9 @@ func TestEncryptedSecretRepository_SuperuserKeyRevocationWorker_StartsAndStops(t
 	}
 
 	cancel()
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not stop after context cancellation")
+	}
 }

@@ -170,7 +170,7 @@ A Signal group belongs to exactly one of a region, a school, or a school distric
 
 #### Serving a wrapped DEK (encrypted chat secret)
 
-`GET /api/v1/signal-groups/:id/secret` and
+`GET /api/v1/groups/:id/signal-groups/:sgid/secret` and
 `GET /api/v1/connections/:id/signal-groups/:sgid/secret` return the caller's
 wrapped DEK for E2E-encrypted groups.
 

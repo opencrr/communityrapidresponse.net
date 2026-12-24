@@ -1027,8 +1027,9 @@ func (r *EncryptedSecretRepository) DeleteSuperuserKeys(ctx context.Context) (in
 }
 
 // StartSuperuserKeyRevocationWorker revokes superuser-held keys once at startup
-// and then every interval until ctx is cancelled.
-func (r *EncryptedSecretRepository) StartSuperuserKeyRevocationWorker(ctx context.Context, interval time.Duration, auditRepo *AuditRepository) {
+// and then every interval until ctx is cancelled. The returned channel is closed
+// once the worker goroutine has exited.
+func (r *EncryptedSecretRepository) StartSuperuserKeyRevocationWorker(ctx context.Context, interval time.Duration, auditRepo *AuditRepository) <-chan struct{} {
 	if interval <= 0 {
 		interval = time.Hour
 	}
@@ -1059,7 +1060,9 @@ func (r *EncryptedSecretRepository) StartSuperuserKeyRevocationWorker(ctx contex
 		appSentry.CheckIn(monitorSlug, gosentry.CheckInStatusOK, checkInID, monitorConfig)
 	}
 
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
@@ -1077,4 +1080,5 @@ func (r *EncryptedSecretRepository) StartSuperuserKeyRevocationWorker(ctx contex
 	}()
 
 	slog.Info("superuser key revocation worker started", "interval", interval)
+	return done
 }
