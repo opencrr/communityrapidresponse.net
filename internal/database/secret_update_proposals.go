@@ -186,7 +186,7 @@ func (r *SecretUpdateProposalRepository) GetByIDWithVotes(ctx context.Context, i
 		SELECT p.id, p.encrypted_secret_id, es.secret_type,
 			COALESCE(gr.name, s.name, sd.name, '') AS scope_name,
 			COALESCE(sg.group_name, '') AS group_name,
-			p.proposed_by, COALESCE(u.username, '') AS username,
+			COALESCE(p.proposed_by, ''), COALESCE(u.username, '') AS username,
 			p.encrypted_payload, p.encryption_iv, p.reason,
 			p.status, p.created_at, p.expires_at, p.resolved_at, p.finalized_at
 		FROM secret_update_proposals p
@@ -403,10 +403,11 @@ func (r *SecretUpdateProposalRepository) StartExpirationWorker(ctx context.Conte
 // scanProposal scans a single proposal row
 func (r *SecretUpdateProposalRepository) scanProposal(row *sql.Row) (*models.SecretUpdateProposal, error) {
 	proposal := &models.SecretUpdateProposal{}
+	var proposedBy sql.NullString // NULL once the proposer's account is deleted
 	err := row.Scan(
 		&proposal.ID, &proposal.EncryptedSecretID,
 		&proposal.RegionID, &proposal.SchoolID, &proposal.DistrictID,
-		&proposal.ProposedBy, &proposal.EncryptedPayload, &proposal.EncryptionIV,
+		&proposedBy, &proposal.EncryptedPayload, &proposal.EncryptionIV,
 		&proposal.Reason, &proposal.Status,
 		&proposal.CreatedAt, &proposal.ExpiresAt, &proposal.ResolvedAt, &proposal.FinalizedAt,
 	)
@@ -416,5 +417,6 @@ func (r *SecretUpdateProposalRepository) scanProposal(row *sql.Row) (*models.Sec
 	if err != nil {
 		return nil, err
 	}
+	proposal.ProposedBy = proposedBy.String
 	return proposal, nil
 }
