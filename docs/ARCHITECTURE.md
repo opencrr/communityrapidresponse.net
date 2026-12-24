@@ -17,7 +17,7 @@ see [CLAUDE.md](../CLAUDE.md).
 | Driver       | `github.com/go-sql-driver/mysql`                    |
 | Frontend     | Server-rendered HTML + vanilla JS (progressive enhancement) |
 | Mapping      | Mapbox GL JS, Mapbox Geocoding/Tile APIs, Mapbox Draw |
-| Address & mail | Lob or Lob (selected via `MAIL_PROVIDER`)    |
+| Address & mail | Lob (address validation and postcard delivery) |
 | Email        | SendGrid, SMTP, or mock (selected via `EMAIL_BACKEND`) |
 | Observability| Sentry (`github.com/getsentry/sentry-go`), structured logs |
 | Build/Dev    | Docker Compose, [`justfile`](../justfile), `air` for hot reload |

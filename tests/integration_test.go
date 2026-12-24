@@ -502,7 +502,7 @@ func TestIntegration_VerificationFlow_ServiceFailure(t *testing.T) {
 
 	// Configure mock to fail
 	suite.mockMail.ShouldFail = true
-	suite.mockMail.FailError = fmt.Errorf("postgrid service unavailable")
+	suite.mockMail.FailError = fmt.Errorf("mail service unavailable")
 
 	// Register user, make vouch-verified, then re-login for updated token
 	userID, _ := suite.registerUser("failuser", "fail@test.com", "securepassword123")

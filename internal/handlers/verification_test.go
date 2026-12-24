@@ -150,7 +150,7 @@ func (s *verificationTestSuite) createVerificationRequest(userID, regionID strin
 
 	query := `
 		INSERT INTO verification_requests (id, user_id, region_id, verification_code, status,
-			postgrid_request_id, boundary_type, boundary_name, boundary_state, created_at, expires_at)
+			postcard_request_id, boundary_type, boundary_name, boundary_state, created_at, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 	_, err := s.db.ExecContext(context.Background(), query,
@@ -942,7 +942,7 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 
 		query := `
 			INSERT INTO verification_requests (id, user_id, region_id, verification_code, status,
-				postgrid_request_id, boundary_type, boundary_name, boundary_state, created_at, expires_at)
+				postcard_request_id, boundary_type, boundary_name, boundary_state, created_at, expires_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`
 		_, _ = suite.db.ExecContext(context.Background(), query,
@@ -2184,7 +2184,7 @@ func TestVerificationHandler_GetStatus_VouchVerifiedUser(t *testing.T) {
 // =============================================================================
 
 // =============================================================================
-// Full Integration Flow Test - traces data through Postgrid + Mapbox mocks
+// Full Integration Flow Test - traces data through mail service + Mapbox mocks
 // =============================================================================
 
 func TestVerificationHandler_FullFlow_ServiceInteraction(t *testing.T) {

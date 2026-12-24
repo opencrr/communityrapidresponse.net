@@ -33,7 +33,6 @@ func (e Environment) IsValid() bool {
 	}
 }
 
-
 // Config holds all application configuration
 type Config struct {
 	Env          Environment

@@ -119,8 +119,7 @@ SENDGRID_API_KEY=    # Required if EMAIL_BACKEND=sendgrid
 MAPBOX_PUBLIC_TOKEN=your_mapbox_public_token
 MAPBOX_SECRET_TOKEN=your_mapbox_secret_token
 
-# Address Verification & Postcard Mailing (Lob recommended)
-MAIL_PROVIDER=lob
+# Address Verification & Postcard Mailing (Lob)
 LOB_API_KEY=your_lob_api_key
 LOB_BASE_URL=https://api.lob.com/v1
 LOB_RETURN_NAME=Community Rapid Response

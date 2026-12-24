@@ -162,7 +162,7 @@ func TestVerificationRequestNoAddress(t *testing.T) {
 		UserID:            "user-id",
 		VerificationCode:  "ABC123",
 		Status:            VerificationStatusPending,
-		PostcardRequestID: "postgrid-id",
+		PostcardRequestID: "postcard-id",
 		BoundaryType:      "city",
 		BoundaryName:      "San Francisco",
 		BoundaryState:     "California",
@@ -180,9 +180,9 @@ func TestVerificationRequestNoAddress(t *testing.T) {
 		t.Error("Verification code should not be in JSON output")
 	}
 
-	// Postgrid request ID should not be in JSON
-	if contains(string(data), "postgrid-id") {
-		t.Error("Postgrid request ID should not be in JSON output")
+	// Postcard request ID should not be in JSON
+	if contains(string(data), "postcard-id") {
+		t.Error("Postcard request ID should not be in JSON output")
 	}
 
 	// Status should be present

@@ -6,7 +6,7 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
 
-// PostgridServiceInterface defines the interface for Postgrid operations
+// PostgridServiceInterface defines the interface for mail service operations
 type PostgridServiceInterface interface {
 	// ValidateAddress validates an address
 	// NOTE: Address is processed in memory only and NEVER stored

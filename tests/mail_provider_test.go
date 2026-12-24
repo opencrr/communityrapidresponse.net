@@ -73,7 +73,7 @@ func SetupMailProviderTest(t *testing.T) *MailProviderTestSuite {
 	}
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
-	// Create mock services - works for both Lob and Postgrid since they implement same interface
+	// Create mock services - works for all mail providers that implement the MailServiceInterface
 	mockMail := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 

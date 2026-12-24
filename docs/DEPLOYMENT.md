@@ -20,7 +20,7 @@ A standard deployment runs four things:
    `SERVER_HOST:SERVER_PORT` (defaults `0.0.0.0:8080`).
 3. **MariaDB 11.x** — with spatial extensions. The application schema is managed
    via [`migrations/`](../migrations/).
-4. **Outbound integrations** — Mapbox (geocoding/tiles), Lob or Lob
+4. **Outbound integrations** — Mapbox (geocoding/tiles), Lob
    (address validation + postcard mailing), SendGrid or SMTP (transactional
    email), Sentry (errors).
 
@@ -96,7 +96,7 @@ docker run --rm --env-file=prod.env communityrapidresponse:latest \
 
 ### Mail Provider (Address Validation + Postcards)
 
-Select via `MAIL_PROVIDER=lob` (recommended) or `MAIL_PROVIDER=Lob` (legacy).
+Lob is used for address validation and postcard delivery.
 
 Lob:
 

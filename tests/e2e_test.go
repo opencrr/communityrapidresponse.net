@@ -1136,8 +1136,8 @@ func TestE2E_VerificationCodeLockout(t *testing.T) {
 
 		_, err := suite.db.ExecContext(context.Background(), `
 			INSERT INTO verification_requests (id, user_id, verification_code, status, region_id,
-				postgrid_request_id, boundary_type, boundary_name, boundary_state, created_at, expires_at)
-			VALUES (?, ?, ?, 'mailed', ?, 'test-postgrid', 'city', 'Test City', 'NY', NOW(), DATE_ADD(NOW(), INTERVAL 30 DAY))
+				postcard_request_id, boundary_type, boundary_name, boundary_state, created_at, expires_at)
+			VALUES (?, ?, ?, 'mailed', ?, 'test-postcard', 'city', 'Test City', 'NY', NOW(), DATE_ADD(NOW(), INTERVAL 30 DAY))
 		`, reqID, userAID, verificationCode, regionID)
 		if err != nil {
 			t.Fatalf("Failed to create verification request: %v", err)
@@ -1198,8 +1198,8 @@ func TestE2E_VerificationCodeLockout(t *testing.T) {
 
 		_, err := suite.db.ExecContext(context.Background(), `
 			INSERT INTO verification_requests (id, user_id, verification_code, status, region_id,
-				postgrid_request_id, boundary_type, boundary_name, boundary_state, created_at, expires_at)
-			VALUES (?, ?, ?, 'mailed', ?, 'test-postgrid', 'city', 'Test City', 'NY', NOW(), DATE_ADD(NOW(), INTERVAL 30 DAY))
+				postcard_request_id, boundary_type, boundary_name, boundary_state, created_at, expires_at)
+			VALUES (?, ?, ?, 'mailed', ?, 'test-postcard', 'city', 'Test City', 'NY', NOW(), DATE_ADD(NOW(), INTERVAL 30 DAY))
 		`, reqID, userAID, verificationCode, regionID)
 		if err != nil {
 			t.Fatalf("Failed to create verification request: %v", err)

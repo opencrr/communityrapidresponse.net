@@ -35,7 +35,7 @@ func (r *VerificationRepository) CreateVerificationRequest(ctx context.Context, 
 
 	query := `
 		INSERT INTO verification_requests
-		(id, user_id, region_id, verification_code, status, postgrid_request_id,
+		(id, user_id, region_id, verification_code, status, postcard_request_id,
 		 boundary_type, boundary_name, boundary_state, postcard_ref, created_at, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
@@ -61,7 +61,7 @@ func (r *VerificationRepository) CreateVerificationRequest(ctx context.Context, 
 // GetByCode retrieves a verification request by code
 func (r *VerificationRepository) GetByCode(ctx context.Context, code string) (*models.VerificationRequest, error) {
 	query := `
-		SELECT id, user_id, region_id, verification_code, status, postgrid_request_id,
+		SELECT id, user_id, region_id, verification_code, status, postcard_request_id,
 			boundary_type, boundary_name, boundary_state, postcard_ref, created_at, expires_at, verified_at,
 			failed_verification_attempts
 		FROM verification_requests
@@ -99,7 +99,7 @@ func (r *VerificationRepository) GetByCode(ctx context.Context, code string) (*m
 // GetPendingByUserID retrieves pending verification requests for a user
 func (r *VerificationRepository) GetPendingByUserID(ctx context.Context, userID string) ([]models.VerificationRequest, error) {
 	query := `
-		SELECT id, user_id, region_id, verification_code, status, postgrid_request_id,
+		SELECT id, user_id, region_id, verification_code, status, postcard_request_id,
 			boundary_type, boundary_name, boundary_state, postcard_ref, created_at, expires_at, verified_at,
 			failed_verification_attempts
 		FROM verification_requests
@@ -144,7 +144,7 @@ func (r *VerificationRepository) GetPendingByUserID(ctx context.Context, userID 
 
 // UpdatePostcardRequestID updates the postcard_request_id after a postcard is sent
 func (r *VerificationRepository) UpdatePostcardRequestID(ctx context.Context, id string, postcardRequestID string) error {
-	query := `UPDATE verification_requests SET postgrid_request_id = ? WHERE id = ?`
+	query := `UPDATE verification_requests SET postcard_request_id = ? WHERE id = ?`
 	_, err := r.db.ExecContext(ctx, query, postcardRequestID, id)
 	return err
 }
@@ -201,7 +201,7 @@ func (r *VerificationRepository) ExpireOldRequests(ctx context.Context) (int64, 
 // GetByCodeForUpdate locks and retrieves a verification request by code within a transaction
 func (r *VerificationRepository) GetByCodeForUpdate(ctx context.Context, tx *sql.Tx, code string) (*models.VerificationRequest, error) {
 	query := `
-		SELECT id, user_id, region_id, verification_code, status, postgrid_request_id,
+		SELECT id, user_id, region_id, verification_code, status, postcard_request_id,
 			boundary_type, boundary_name, boundary_state, postcard_ref, created_at, expires_at, verified_at,
 			failed_verification_attempts
 		FROM verification_requests
@@ -265,7 +265,7 @@ func (r *VerificationRepository) CreateVerificationRequestTx(ctx context.Context
 
 	query := `
 		INSERT INTO verification_requests
-		(id, user_id, region_id, verification_code, status, postgrid_request_id,
+		(id, user_id, region_id, verification_code, status, postcard_request_id,
 		 boundary_type, boundary_name, boundary_state, postcard_ref, created_at, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`

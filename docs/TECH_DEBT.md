@@ -224,8 +224,8 @@ Findings are classified by **category** and **priority**.
 | `internal/services/mapbox.go:852` | size | long-function | GetCountyForCoordinates: 88 lines (>80) |
 | `internal/services/mapbox.go:970` | size | long-function | getLocalityBoundaryWithURL: 129 lines (>80) |
 | `internal/services/mapbox.go:1102` | size | long-function | GetNeighborhoodBoundary: 147 lines (>80) |
-| `internal/services/Lob.go:91` | size | long-function | ValidateAddress: 130 lines (>80) |
-| `internal/services/Lob.go:224` | size | long-function | SendPostcard: 127 lines (>80) |
+| `internal/services/lob.go:91` | size | long-function | ValidateAddress: 130 lines (>80) |
+| `internal/services/lob.go:224` | size | long-function | SendPostcard: 127 lines (>80) |
 
 #### `tests`
 
