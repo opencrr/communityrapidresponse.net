@@ -74,7 +74,7 @@ func SetupAuthRateLimitE2ETest(t *testing.T) *AuthRateLimitTestSuite {
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
 	// Create mock services
-	mockPostgrid := mocks.NewMockPostgridService()
+	mockPostgrid := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 
 	// Create auth handler WITH full constructor (needed for lockout, which uses auditRepo + db)

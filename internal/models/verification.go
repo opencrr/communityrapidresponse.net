@@ -22,7 +22,7 @@ type VerificationRequest struct {
 	RegionID                   *string            `json:"region_id,omitempty" db:"region_id"`
 	VerificationCode           string             `json:"-" db:"verification_code"` // Never expose in API
 	Status                     VerificationStatus `json:"status" db:"status"`
-	PostgridRequestID          string             `json:"-" db:"postgrid_request_id"`
+	PostcardRequestID          string             `json:"-" db:"postgrid_request_id"`
 	BoundaryType               string             `json:"boundary_type" db:"boundary_type"`
 	BoundaryName               string             `json:"boundary_name" db:"boundary_name"`
 	BoundaryState              string             `json:"boundary_state" db:"boundary_state"`

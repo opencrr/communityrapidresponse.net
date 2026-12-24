@@ -28,7 +28,7 @@ type MailProviderTestSuite struct {
 	regionRepo   *database.RegionRepository
 	verifyRepo   *database.VerificationRepository
 	jwtAuth    *middleware.JWTAuth
-	mockMail   *mocks.MockPostgridService
+	mockMail   *mocks.MockMailService
 	mockMapbox *mocks.MockMapboxService
 }
 
@@ -74,7 +74,7 @@ func SetupMailProviderTest(t *testing.T) *MailProviderTestSuite {
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
 	// Create mock services - works for both Lob and Postgrid since they implement same interface
-	mockMail := mocks.NewMockPostgridService()
+	mockMail := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 
 	emailCfg := &config.EmailConfig{Backend: config.EmailBackendMock, Enabled: false}

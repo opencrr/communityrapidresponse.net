@@ -41,8 +41,8 @@ type Config struct {
 	Database     DatabaseConfig
 	JWT          JWTConfig
 	MFA          MFAConfig
-	Mapbox MapboxConfig
-	Lob    LobConfig
+	Mapbox       MapboxConfig
+	Lob          LobConfig
 	Email        EmailConfig
 	RateLimit    RateLimitConfig
 	Consensus    ConsensusConfig

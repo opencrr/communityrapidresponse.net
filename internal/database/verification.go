@@ -46,7 +46,7 @@ func (r *VerificationRepository) CreateVerificationRequest(ctx context.Context, 
 		req.RegionID,
 		req.VerificationCode,
 		req.Status,
-		req.PostgridRequestID,
+		req.PostcardRequestID,
 		req.BoundaryType,
 		req.BoundaryName,
 		req.BoundaryState,
@@ -75,7 +75,7 @@ func (r *VerificationRepository) GetByCode(ctx context.Context, code string) (*m
 		&req.RegionID,
 		&req.VerificationCode,
 		&req.Status,
-		&req.PostgridRequestID,
+		&req.PostcardRequestID,
 		&req.BoundaryType,
 		&req.BoundaryName,
 		&req.BoundaryState,
@@ -121,7 +121,7 @@ func (r *VerificationRepository) GetPendingByUserID(ctx context.Context, userID 
 			&req.RegionID,
 			&req.VerificationCode,
 			&req.Status,
-			&req.PostgridRequestID,
+			&req.PostcardRequestID,
 			&req.BoundaryType,
 			&req.BoundaryName,
 			&req.BoundaryState,
@@ -142,10 +142,10 @@ func (r *VerificationRepository) GetPendingByUserID(ctx context.Context, userID 
 	return requests, nil
 }
 
-// UpdatePostgridRequestID sets the postgrid_request_id after a postcard is sent
-func (r *VerificationRepository) UpdatePostgridRequestID(ctx context.Context, id string, postgridRequestID string) error {
+// UpdatePostcardRequestID updates the postcard_request_id after a postcard is sent
+func (r *VerificationRepository) UpdatePostcardRequestID(ctx context.Context, id string, postcardRequestID string) error {
 	query := `UPDATE verification_requests SET postgrid_request_id = ? WHERE id = ?`
-	_, err := r.db.ExecContext(ctx, query, postgridRequestID, id)
+	_, err := r.db.ExecContext(ctx, query, postcardRequestID, id)
 	return err
 }
 
@@ -216,7 +216,7 @@ func (r *VerificationRepository) GetByCodeForUpdate(ctx context.Context, tx *sql
 		&req.RegionID,
 		&req.VerificationCode,
 		&req.Status,
-		&req.PostgridRequestID,
+		&req.PostcardRequestID,
 		&req.BoundaryType,
 		&req.BoundaryName,
 		&req.BoundaryState,
@@ -276,7 +276,7 @@ func (r *VerificationRepository) CreateVerificationRequestTx(ctx context.Context
 		req.RegionID,
 		req.VerificationCode,
 		req.Status,
-		req.PostgridRequestID,
+		req.PostcardRequestID,
 		req.BoundaryType,
 		req.BoundaryName,
 		req.BoundaryState,

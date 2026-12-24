@@ -133,7 +133,7 @@ func SetupEmailVerificationTest(t *testing.T, emailEnabled bool) *EmailVerificat
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
 	// Create mock services for testing
-	mockPostgrid := mocks.NewMockPostgridService()
+	mockPostgrid := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 	testEmailService := NewTestEmailService(emailEnabled)
 

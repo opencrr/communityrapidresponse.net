@@ -162,7 +162,7 @@ func TestVerificationRequestNoAddress(t *testing.T) {
 		UserID:            "user-id",
 		VerificationCode:  "ABC123",
 		Status:            VerificationStatusPending,
-		PostgridRequestID: "postgrid-id",
+		PostcardRequestID: "postgrid-id",
 		BoundaryType:      "city",
 		BoundaryName:      "San Francisco",
 		BoundaryState:     "California",

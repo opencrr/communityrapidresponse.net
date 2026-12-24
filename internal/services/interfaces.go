@@ -8,12 +8,12 @@ import (
 
 // PostgridServiceInterface defines the interface for Postgrid operations
 type PostgridServiceInterface interface {
-	// ValidateAddress validates an address using Postgrid
+	// ValidateAddress validates an address
 	// NOTE: Address is processed in memory only and NEVER stored
 	ValidateAddress(ctx context.Context, address *models.Address) (*AddressValidationResult, error)
 
 	// SendPostcard sends a verification postcard to the given address
-	// NOTE: Address is sent to Postgrid but not stored by us
+	// NOTE: Address is processed in memory only and not stored by us
 	SendPostcard(ctx context.Context, address *models.Address, verificationCode, postcardRef string) (string, error)
 }
 

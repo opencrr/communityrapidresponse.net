@@ -72,7 +72,7 @@ func SetupAPIContractTest(t *testing.T) *APIContractTestSuite {
 	}
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
-	mockPostgrid := mocks.NewMockPostgridService()
+	mockPostgrid := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 
 	emailCfg := &config.EmailConfig{Backend: config.EmailBackendMock, Enabled: false}

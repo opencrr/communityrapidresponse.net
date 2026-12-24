@@ -27,7 +27,7 @@ type verificationTestSuite struct {
 	userRepo         *database.UserRepository
 	regionRepo       *database.RegionRepository
 	verificationRepo *database.VerificationRepository
-	postgridService  *mocks.MockPostgridService
+	mailService  *mocks.MockMailService
 	mapboxService    *mocks.MockMapboxService
 	handler          *VerificationHandler
 }
@@ -37,7 +37,7 @@ func setupVerificationTestSuite(t *testing.T) *verificationTestSuite {
 	userRepo := database.NewUserRepository(db)
 	regionRepo := database.NewRegionRepository(db)
 	verificationRepo := database.NewVerificationRepository(db)
-	postgridService := mocks.NewMockPostgridService()
+	mailService := mocks.NewMockMailService()
 	mapboxService := mocks.NewMockMapboxService()
 
 	handler := NewVerificationHandler(
@@ -45,7 +45,7 @@ func setupVerificationTestSuite(t *testing.T) *verificationTestSuite {
 		verificationRepo,
 		userRepo,
 		regionRepo,
-		postgridService,
+		mailService,
 		mapboxService,
 		nil,
 	)
@@ -56,7 +56,7 @@ func setupVerificationTestSuite(t *testing.T) *verificationTestSuite {
 		userRepo:         userRepo,
 		regionRepo:       regionRepo,
 		verificationRepo: verificationRepo,
-		postgridService:  postgridService,
+		mailService:  mailService,
 		mapboxService:    mapboxService,
 		handler:          handler,
 	}
@@ -69,7 +69,7 @@ func setupVerificationTestSuiteWithDB(t *testing.T) *verificationTestSuite {
 	userRepo := database.NewUserRepository(db)
 	regionRepo := database.NewRegionRepository(db)
 	verificationRepo := database.NewVerificationRepository(db)
-	postgridService := mocks.NewMockPostgridService()
+	mailService := mocks.NewMockMailService()
 	mapboxService := mocks.NewMockMapboxService()
 
 	handler := NewVerificationHandler(
@@ -77,7 +77,7 @@ func setupVerificationTestSuiteWithDB(t *testing.T) *verificationTestSuite {
 		verificationRepo,
 		userRepo,
 		regionRepo,
-		postgridService,
+		mailService,
 		mapboxService,
 		nil,
 	)
@@ -88,7 +88,7 @@ func setupVerificationTestSuiteWithDB(t *testing.T) *verificationTestSuite {
 		userRepo:         userRepo,
 		regionRepo:       regionRepo,
 		verificationRepo: verificationRepo,
-		postgridService:  postgridService,
+		mailService:  mailService,
 		mapboxService:    mapboxService,
 		handler:          handler,
 	}
@@ -140,7 +140,7 @@ func (s *verificationTestSuite) createVerificationRequest(userID, regionID strin
 		RegionID:          &regionID,
 		VerificationCode:  code,
 		Status:            status,
-		PostgridRequestID: fmt.Sprintf("mock_postcard_%s", code),
+		PostcardRequestID: fmt.Sprintf("mock_postcard_%s", code),
 		BoundaryType:      "city",
 		BoundaryName:      "San Francisco",
 		BoundaryState:     "California",
@@ -155,7 +155,7 @@ func (s *verificationTestSuite) createVerificationRequest(userID, regionID strin
 	`
 	_, err := s.db.ExecContext(context.Background(), query,
 		req.ID, req.UserID, req.RegionID, req.VerificationCode, req.Status,
-		req.PostgridRequestID, req.BoundaryType, req.BoundaryName, req.BoundaryState, req.CreatedAt, req.ExpiresAt)
+		req.PostcardRequestID, req.BoundaryType, req.BoundaryName, req.BoundaryState, req.CreatedAt, req.ExpiresAt)
 	if err != nil {
 		s.t.Fatalf("Failed to create verification request: %v", err)
 	}
@@ -245,7 +245,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 	defer suite.cleanupRegions(region.ID)
 
 	t.Run("user without vouch or postcard verification can request postcard", func(t *testing.T) {
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		suite.mapboxService.Reset()
 
 		body := map[string]interface{}{
@@ -286,7 +286,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 	})
 
 	t.Run("successful postcard verification request", func(t *testing.T) {
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		suite.mapboxService.Reset()
 
 		body := map[string]interface{}{
@@ -334,11 +334,11 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 		}
 
 		// Verify mock services were called
-		if len(suite.postgridService.ValidateAddressCalls) != 1 {
-			t.Errorf("Expected 1 ValidateAddress call, got %d", len(suite.postgridService.ValidateAddressCalls))
+		if len(suite.mailService.ValidateAddressCalls) != 1 {
+			t.Errorf("Expected 1 ValidateAddress call, got %d", len(suite.mailService.ValidateAddressCalls))
 		}
-		if len(suite.postgridService.SendPostcardCalls) != 1 {
-			t.Errorf("Expected 1 SendPostcard call, got %d", len(suite.postgridService.SendPostcardCalls))
+		if len(suite.mailService.SendPostcardCalls) != 1 {
+			t.Errorf("Expected 1 SendPostcard call, got %d", len(suite.mailService.SendPostcardCalls))
 		}
 		if len(suite.mapboxService.GeocodeAddressCalls) != 1 {
 			t.Errorf("Expected 1 GeocodeAddress call, got %d", len(suite.mapboxService.GeocodeAddressCalls))
@@ -400,7 +400,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 	})
 
 	t.Run("PO Box address is rejected", func(t *testing.T) {
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 
 		body := map[string]interface{}{
 			"address": map[string]string{
@@ -439,8 +439,8 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 	})
 
 	t.Run("CMRA address is rejected", func(t *testing.T) {
-		suite.postgridService.Reset()
-		suite.postgridService.DefaultIsCMRA = true
+		suite.mailService.Reset()
+		suite.mailService.DefaultIsCMRA = true
 
 		body := map[string]interface{}{
 			"address": map[string]string{
@@ -477,12 +477,12 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 			t.Errorf("Expected error 'cmra_not_allowed', got %v", resp["error"])
 		}
 
-		suite.postgridService.DefaultIsCMRA = false
+		suite.mailService.DefaultIsCMRA = false
 	})
 
 	t.Run("non-deliverable address is rejected", func(t *testing.T) {
-		suite.postgridService.Reset()
-		suite.postgridService.DefaultDeliverable = false
+		suite.mailService.Reset()
+		suite.mailService.DefaultDeliverable = false
 
 		body := map[string]interface{}{
 			"address": map[string]string{
@@ -519,7 +519,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 			t.Errorf("Expected error 'invalid_address', got %v", resp["error"])
 		}
 
-		suite.postgridService.DefaultDeliverable = true
+		suite.mailService.DefaultDeliverable = true
 	})
 
 	t.Run("rate limit enforced", func(t *testing.T) {
@@ -531,7 +531,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 			suite.createVerificationRequest(rateLimitUser.ID, region.ID, fmt.Sprintf("code%d", i), models.VerificationStatusMailed)
 		}
 
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		body := map[string]interface{}{
 			"region_id": region.ID,
 			"address": map[string]string{
@@ -563,8 +563,8 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 		}
 
 		// Verify SendPostcard was NOT called (rate limit should reject before sending)
-		if len(suite.postgridService.SendPostcardCalls) != 0 {
-			t.Errorf("Expected 0 SendPostcard calls when rate limited, got %d", len(suite.postgridService.SendPostcardCalls))
+		if len(suite.mailService.SendPostcardCalls) != 0 {
+			t.Errorf("Expected 0 SendPostcard calls when rate limited, got %d", len(suite.mailService.SendPostcardCalls))
 		}
 
 		// Clean up
@@ -578,7 +578,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 			suite.verificationRepo,
 			suite.userRepo,
 			suite.regionRepo,
-			suite.postgridService,
+			suite.mailService,
 			suite.mapboxService,
 			nil,
 		)
@@ -591,7 +591,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 			suite.createVerificationRequest(rateLimitUser.ID, region.ID, fmt.Sprintf("locked_code%d", i), models.VerificationStatusMailed)
 		}
 
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		body := map[string]interface{}{
 			"region_id": region.ID,
 			"address": map[string]string{
@@ -623,17 +623,17 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 		}
 
 		// Verify SendPostcard was NOT called (locked rate limit should reject before sending)
-		if len(suite.postgridService.SendPostcardCalls) != 0 {
-			t.Errorf("Expected 0 SendPostcard calls when rate limited, got %d", len(suite.postgridService.SendPostcardCalls))
+		if len(suite.mailService.SendPostcardCalls) != 0 {
+			t.Errorf("Expected 0 SendPostcard calls when rate limited, got %d", len(suite.mailService.SendPostcardCalls))
 		}
 
 		// Clean up
 		_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE user_id = ?", rateLimitUser.ID)
 	})
 
-	t.Run("postgrid service failure handled", func(t *testing.T) {
-		suite.postgridService.Reset()
-		suite.postgridService.ShouldFail = true
+	t.Run("mail service failure handled", func(t *testing.T) {
+		suite.mailService.Reset()
+		suite.mailService.ShouldFail = true
 
 		body := map[string]interface{}{
 			"region_id": region.ID,
@@ -665,7 +665,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 			t.Errorf("Expected status 502, got %d: %s", rec.Code, rec.Body.String())
 		}
 
-		suite.postgridService.ShouldFail = false
+		suite.mailService.ShouldFail = false
 	})
 
 	t.Run("send postcard failure cleans up reserved row", func(t *testing.T) {
@@ -675,7 +675,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 			suite.verificationRepo,
 			suite.userRepo,
 			suite.regionRepo,
-			suite.postgridService,
+			suite.mailService,
 			suite.mapboxService,
 			nil,
 		)
@@ -683,10 +683,10 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 		sendFailUser := suite.createTestUser("verif_sendfail", models.TierUnverified)
 		defer suite.cleanup(sendFailUser.ID)
 
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		// Only fail SendPostcard, not ValidateAddress
-		defer func() { suite.postgridService.SendPostcardFunc = nil }()
-		suite.postgridService.SendPostcardFunc = func(ctx context.Context, address *models.Address, verificationCode, postcardRef string) (string, error) {
+		defer func() { suite.mailService.SendPostcardFunc = nil }()
+		suite.mailService.SendPostcardFunc = func(ctx context.Context, address *models.Address, verificationCode, postcardRef string) (string, error) {
 			return "", fmt.Errorf("mock send postcard error")
 		}
 
@@ -736,7 +736,7 @@ func TestVerificationHandler_RequestPostcardVerification(t *testing.T) {
 	})
 
 	t.Run("address outside region rejected", func(t *testing.T) {
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		suite.mapboxService.Reset()
 		// Set mock coordinates that are outside the test region
 		suite.mapboxService.DefaultLatitude = 40.7128 // New York
@@ -932,7 +932,7 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 			RegionID:          &region.ID,
 			VerificationCode:  verificationCode,
 			Status:            models.VerificationStatusMailed,
-			PostgridRequestID: fmt.Sprintf("mock_postcard_%s", verificationCode),
+			PostcardRequestID: fmt.Sprintf("mock_postcard_%s", verificationCode),
 			BoundaryType:      "city",
 			BoundaryName:      "San Francisco",
 			BoundaryState:     "California",
@@ -947,7 +947,7 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 		`
 		_, _ = suite.db.ExecContext(context.Background(), query,
 			verReq.ID, verReq.UserID, verReq.RegionID, verReq.VerificationCode, verReq.Status,
-			verReq.PostgridRequestID, verReq.BoundaryType, verReq.BoundaryName, verReq.BoundaryState, verReq.CreatedAt, verReq.ExpiresAt)
+			verReq.PostcardRequestID, verReq.BoundaryType, verReq.BoundaryName, verReq.BoundaryState, verReq.CreatedAt, verReq.ExpiresAt)
 		defer func() {
 			_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID)
 		}()
@@ -1184,7 +1184,7 @@ func TestVerificationHandler_PostcardVerification_RegionAssignment(t *testing.T)
 		defer cleanupHierarchy()
 
 		// Reset mock services and set coordinates that fall within all three test regions
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		suite.mapboxService.Reset()
 		// Set mock coordinates to 40.0, -117.0 (within our test city polygon in Nevada area)
 		suite.mapboxService.DefaultLatitude = 40.0
@@ -1233,10 +1233,10 @@ func TestVerificationHandler_PostcardVerification_RegionAssignment(t *testing.T)
 		}
 
 		// Get the verification code from the mock postcard service
-		if len(suite.postgridService.SendPostcardCalls) == 0 {
+		if len(suite.mailService.SendPostcardCalls) == 0 {
 			t.Fatal("Expected SendPostcard to be called")
 		}
-		verificationCode := suite.postgridService.SendPostcardCalls[0].VerificationCode
+		verificationCode := suite.mailService.SendPostcardCalls[0].VerificationCode
 
 		// Step 2: Verify the code
 		verifyBody := map[string]interface{}{
@@ -1356,7 +1356,7 @@ func TestVerificationHandler_PostcardVerification_RegionAssignment(t *testing.T)
 		city := suite.createTestRegionWithCustomGeometry("SpecifiedCity", models.RegionTypeCity, nil, user.ID, cityGeoJSON)
 		defer suite.cleanupRegions(city.ID)
 
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		suite.mapboxService.Reset()
 		// Set coordinates within the test city polygon
 		suite.mapboxService.DefaultLatitude = 35.0
@@ -1406,7 +1406,7 @@ func TestVerificationHandler_PostcardVerification_RegionAssignment(t *testing.T)
 		}
 
 		// Verify and check user is added to specified region
-		verificationCode := suite.postgridService.SendPostcardCalls[0].VerificationCode
+		verificationCode := suite.mailService.SendPostcardCalls[0].VerificationCode
 
 		verifyBody := map[string]interface{}{
 			"verification_code": verificationCode,
@@ -1462,7 +1462,7 @@ func TestVerificationHandler_PostcardVerification_RegionAssignment(t *testing.T)
 
 		// Note: No city region is created - coordinates 44.0, -115.0 are only in state/county
 
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		suite.mapboxService.Reset()
 		// Set coordinates within the state/county but no city
 		suite.mapboxService.DefaultLatitude = 44.0
@@ -1852,7 +1852,7 @@ func TestVerificationHandler_PostcardVerification_CountyNameDuplication(t *testi
 
 		// Set up the mock to return the same county name for different coordinates
 		// but associate each with the correct state
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		suite.mapboxService.Reset()
 
 		// For the first verification request (40.0, -117.0)
@@ -1892,7 +1892,7 @@ func TestVerificationHandler_PostcardVerification_CountyNameDuplication(t *testi
 		}
 
 		// Verify the postcard was sent
-		if len(suite.postgridService.SendPostcardCalls) == 0 {
+		if len(suite.mailService.SendPostcardCalls) == 0 {
 			t.Fatal("Expected SendPostcard to be called for first request")
 		}
 
@@ -2006,7 +2006,7 @@ func TestVerificationHandler_RequestPostcardVerification_MapboxFailure(t *testin
 	defer suite.cleanup(user.ID)
 
 	t.Run("mapbox service failure returns 502", func(t *testing.T) {
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		suite.mapboxService.Reset()
 		suite.mapboxService.ShouldFail = true
 
@@ -2073,8 +2073,8 @@ func TestVerificationHandler_RequestPostcardVerification_CommercialAddress(t *te
 	defer suite.cleanup(user.ID)
 
 	t.Run("commercial address is rejected", func(t *testing.T) {
-		suite.postgridService.Reset()
-		suite.postgridService.DefaultIsCommercial = true
+		suite.mailService.Reset()
+		suite.mailService.DefaultIsCommercial = true
 
 		body := map[string]interface{}{
 			"address": map[string]string{
@@ -2111,7 +2111,7 @@ func TestVerificationHandler_RequestPostcardVerification_CommercialAddress(t *te
 			t.Errorf("Expected error 'commercial_not_allowed', got %v", resp["error"])
 		}
 
-		suite.postgridService.DefaultIsCommercial = false
+		suite.mailService.DefaultIsCommercial = false
 	})
 }
 
@@ -2211,7 +2211,7 @@ func TestVerificationHandler_FullFlow_ServiceInteraction(t *testing.T) {
 	defer suite.cleanupRegions(region.ID)
 
 	t.Run("custom mocks trace exact address through service chain", func(t *testing.T) {
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		suite.mapboxService.Reset()
 
 		// Track which address was validated and sent
@@ -2220,7 +2220,7 @@ func TestVerificationHandler_FullFlow_ServiceInteraction(t *testing.T) {
 		var sentVerificationCode string
 		var geocodedAddress *models.Address
 
-		suite.postgridService.ValidateAddressFunc = func(ctx context.Context, address *models.Address) (*services.AddressValidationResult, error) {
+		suite.mailService.ValidateAddressFunc = func(ctx context.Context, address *models.Address) (*services.AddressValidationResult, error) {
 			validatedAddress = address
 			return &services.AddressValidationResult{
 				IsDeliverable:       true,
@@ -2233,7 +2233,7 @@ func TestVerificationHandler_FullFlow_ServiceInteraction(t *testing.T) {
 			}, nil
 		}
 
-		suite.postgridService.SendPostcardFunc = func(ctx context.Context, address *models.Address, verificationCode, postcardRef string) (string, error) {
+		suite.mailService.SendPostcardFunc = func(ctx context.Context, address *models.Address, verificationCode, postcardRef string) (string, error) {
 			sentAddress = address
 			sentVerificationCode = verificationCode
 			return "postcard_flow_test_001", nil
@@ -2321,20 +2321,20 @@ func TestVerificationHandler_FullFlow_ServiceInteraction(t *testing.T) {
 		_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE user_id = ?", user.ID)
 
 		// Reset custom functions
-		suite.postgridService.ValidateAddressFunc = nil
-		suite.postgridService.SendPostcardFunc = nil
+		suite.mailService.ValidateAddressFunc = nil
+		suite.mailService.SendPostcardFunc = nil
 		suite.mapboxService.GeocodeAddressFunc = nil
 	})
 
 	t.Run("validate address failure prevents geocode and postcard send", func(t *testing.T) {
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		suite.mapboxService.Reset()
 
 		geocodeCalled := false
 		sendPostcardCalled := false
 
-		suite.postgridService.ValidateAddressFunc = func(ctx context.Context, address *models.Address) (*services.AddressValidationResult, error) {
-			return nil, fmt.Errorf("postgrid service unavailable")
+		suite.mailService.ValidateAddressFunc = func(ctx context.Context, address *models.Address) (*services.AddressValidationResult, error) {
+			return nil, fmt.Errorf("mail service unavailable")
 		}
 
 		suite.mapboxService.GeocodeAddressFunc = func(ctx context.Context, address *models.Address) (*services.GeocodeResult, error) {
@@ -2342,7 +2342,7 @@ func TestVerificationHandler_FullFlow_ServiceInteraction(t *testing.T) {
 			return nil, fmt.Errorf("should not be called")
 		}
 
-		suite.postgridService.SendPostcardFunc = func(ctx context.Context, address *models.Address, verificationCode, postcardRef string) (string, error) {
+		suite.mailService.SendPostcardFunc = func(ctx context.Context, address *models.Address, verificationCode, postcardRef string) (string, error) {
 			sendPostcardCalled = true
 			return "", fmt.Errorf("should not be called")
 		}
@@ -2386,8 +2386,8 @@ func TestVerificationHandler_FullFlow_ServiceInteraction(t *testing.T) {
 		}
 
 		// Reset custom functions
-		suite.postgridService.ValidateAddressFunc = nil
-		suite.postgridService.SendPostcardFunc = nil
+		suite.mailService.ValidateAddressFunc = nil
+		suite.mailService.SendPostcardFunc = nil
 		suite.mapboxService.GeocodeAddressFunc = nil
 	})
 }
@@ -2412,7 +2412,7 @@ func TestVerificationHandler_RequestPostcardVerification_RegionNotFound(t *testi
 	defer suite.cleanup(user.ID)
 
 	t.Run("nonexistent region_id returns 404", func(t *testing.T) {
-		suite.postgridService.Reset()
+		suite.mailService.Reset()
 		suite.mapboxService.Reset()
 
 		body := map[string]interface{}{
@@ -2544,7 +2544,7 @@ func TestVerificationHandler_CountyFromGeocodeResult_DoesNotCallGetCountyForCoor
 	}
 	defer suite.cleanup(user.ID)
 
-	suite.postgridService.Reset()
+	suite.mailService.Reset()
 	suite.mapboxService.Reset()
 
 	// Create test state region
@@ -2618,7 +2618,7 @@ func TestVerificationHandler_DistrictNameFallback_ReverseGeocodeSuppliesCountyNa
 	}
 	defer suite.cleanup(user.ID)
 
-	suite.postgridService.Reset()
+	suite.mailService.Reset()
 	suite.mapboxService.Reset()
 
 	// Create test state region
@@ -2689,7 +2689,7 @@ func TestVerificationHandler_CountyBoundaryFailure_CreatesWithNULLGeometry(t *te
 	}
 	defer suite.cleanup(user.ID)
 
-	suite.postgridService.Reset()
+	suite.mailService.Reset()
 	suite.mapboxService.Reset()
 
 	// Create test state region
@@ -2831,12 +2831,12 @@ func TestVerificationHandler_SuccessfulCityBoundaryPersistence_WithGeometry_NonT
 		return geocodeResult, nil
 	}
 
-	suite.postgridService.ValidateAddressFunc = func(ctx context.Context, addr *models.Address) (*services.AddressValidationResult, error) {
+	suite.mailService.ValidateAddressFunc = func(ctx context.Context, addr *models.Address) (*services.AddressValidationResult, error) {
 		return &services.AddressValidationResult{IsDeliverable: true}, nil
 	}
 
-	suite.postgridService.SendPostcardFunc = func(ctx context.Context, addr *models.Address, code, ref string) (string, error) {
-		return "postgrid_ref_nontx_" + testID, nil
+	suite.mailService.SendPostcardFunc = func(ctx context.Context, addr *models.Address, code, ref string) (string, error) {
+		return "postcard_ref_nontx_" + testID, nil
 	}
 
 	// Create request
@@ -2989,12 +2989,12 @@ func TestVerificationHandler_SuccessfulCityBoundaryPersistence_WithGeometry_Tran
 		return geocodeResult, nil
 	}
 
-	suite.postgridService.ValidateAddressFunc = func(ctx context.Context, addr *models.Address) (*services.AddressValidationResult, error) {
+	suite.mailService.ValidateAddressFunc = func(ctx context.Context, addr *models.Address) (*services.AddressValidationResult, error) {
 		return &services.AddressValidationResult{IsDeliverable: true}, nil
 	}
 
-	suite.postgridService.SendPostcardFunc = func(ctx context.Context, addr *models.Address, code, ref string) (string, error) {
-		return "postgrid_ref_tx_" + testID, nil
+	suite.mailService.SendPostcardFunc = func(ctx context.Context, addr *models.Address, code, ref string) (string, error) {
+		return "postcard_ref_tx_" + testID, nil
 	}
 
 	body := bytes.NewBufferString(`{
@@ -3138,12 +3138,12 @@ func TestVerificationHandler_CityBoundaryLookupFailure_NonTransactional(t *testi
 		return geocodeResult, nil
 	}
 
-	suite.postgridService.ValidateAddressFunc = func(ctx context.Context, addr *models.Address) (*services.AddressValidationResult, error) {
+	suite.mailService.ValidateAddressFunc = func(ctx context.Context, addr *models.Address) (*services.AddressValidationResult, error) {
 		return &services.AddressValidationResult{IsDeliverable: true}, nil
 	}
 
-	suite.postgridService.SendPostcardFunc = func(ctx context.Context, addr *models.Address, code, ref string) (string, error) {
-		return "postgrid_ref_nontx_" + testID, nil
+	suite.mailService.SendPostcardFunc = func(ctx context.Context, addr *models.Address, code, ref string) (string, error) {
+		return "postcard_ref_nontx_" + testID, nil
 	}
 
 	body := bytes.NewBufferString(`{
@@ -3256,12 +3256,12 @@ func TestVerificationHandler_CityBoundaryLookupFailure_Transactional(t *testing.
 		return geocodeResult, nil
 	}
 
-	suite.postgridService.ValidateAddressFunc = func(ctx context.Context, addr *models.Address) (*services.AddressValidationResult, error) {
+	suite.mailService.ValidateAddressFunc = func(ctx context.Context, addr *models.Address) (*services.AddressValidationResult, error) {
 		return &services.AddressValidationResult{IsDeliverable: true}, nil
 	}
 
-	suite.postgridService.SendPostcardFunc = func(ctx context.Context, addr *models.Address, code, ref string) (string, error) {
-		return "postgrid_ref_tx_" + testID, nil
+	suite.mailService.SendPostcardFunc = func(ctx context.Context, addr *models.Address, code, ref string) (string, error) {
+		return "postcard_ref_tx_" + testID, nil
 	}
 
 	body := bytes.NewBufferString(`{

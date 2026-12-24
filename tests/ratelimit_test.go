@@ -74,7 +74,7 @@ func SetupRateLimitTest(t *testing.T, limit int, windowSecs int) *RateLimitTestS
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
 	// Create mock services
-	mockPostgrid := mocks.NewMockPostgridService()
+	mockPostgrid := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 
 	// Create handlers

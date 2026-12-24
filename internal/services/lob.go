@@ -82,7 +82,7 @@ func (s *LobService) shouldUseMockMode() bool {
 
 // ValidateAddress validates an address using Lob US Verification API
 // NOTE: Address is processed in memory only and NEVER stored by our system
-// Lob retains data for 90 days then auto-deletes (better than Postgrid's indefinite retention)
+// Lob retains data for 90 days then auto-deletes
 func (s *LobService) ValidateAddress(ctx context.Context, address *models.Address) (*AddressValidationResult, error) {
 	if span := appSentry.StartSpan(ctx, "http.client", "POST lob /us_verifications"); span != nil {
 		defer span.Finish()

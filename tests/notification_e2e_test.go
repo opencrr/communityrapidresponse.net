@@ -141,7 +141,7 @@ func SetupNotificationE2ETest(t *testing.T) *NotificationE2ETestSuite {
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
 	// Create mock services for testing
-	mockPostgrid := mocks.NewMockPostgridService()
+	mockPostgrid := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 
 	// Create handlers with notification service

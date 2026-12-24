@@ -10,8 +10,8 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/services"
 )
 
-// MockPostgridService is a mock implementation of PostgridService for testing
-type MockPostgridService struct {
+// MockMailService is a mock implementation of PostgridServiceInterface for testing
+type MockMailService struct {
 	mu sync.Mutex
 
 	// Control mock behavior - custom functions for fine-grained control
@@ -43,9 +43,9 @@ type SendPostcardCall struct {
 	PostcardRef      string
 }
 
-// NewMockPostgridService creates a new mock Postgrid service with sensible defaults
-func NewMockPostgridService() *MockPostgridService {
-	return &MockPostgridService{
+// NewMockMailService creates a new mock mail service with sensible defaults
+func NewMockMailService() *MockMailService {
+	return &MockMailService{
 		DefaultDeliverable:   true,
 		DefaultIsPOBox:       false,
 		DefaultIsCMRA:        false,
@@ -56,7 +56,7 @@ func NewMockPostgridService() *MockPostgridService {
 }
 
 // ValidateAddress validates an address (mock implementation)
-func (m *MockPostgridService) ValidateAddress(ctx context.Context, address *models.Address) (*services.AddressValidationResult, error) {
+func (m *MockMailService) ValidateAddress(ctx context.Context, address *models.Address) (*services.AddressValidationResult, error) {
 	m.mu.Lock()
 	m.ValidateAddressCalls = append(m.ValidateAddressCalls, ValidateAddressCall{Address: address})
 	m.mu.Unlock()
@@ -71,7 +71,7 @@ func (m *MockPostgridService) ValidateAddress(ctx context.Context, address *mode
 		if m.FailError != nil {
 			return nil, m.FailError
 		}
-		return nil, fmt.Errorf("mock postgrid error")
+		return nil, fmt.Errorf("mock mail service error")
 	}
 
 	// Detect PO Box from address
@@ -102,7 +102,7 @@ func (m *MockPostgridService) ValidateAddress(ctx context.Context, address *mode
 }
 
 // SendPostcard sends a postcard (mock implementation)
-func (m *MockPostgridService) SendPostcard(ctx context.Context, address *models.Address, verificationCode, postcardRef string) (string, error) {
+func (m *MockMailService) SendPostcard(ctx context.Context, address *models.Address, verificationCode, postcardRef string) (string, error) {
 	m.mu.Lock()
 	m.SendPostcardCalls = append(m.SendPostcardCalls, SendPostcardCall{
 		Address:          address,
@@ -121,14 +121,14 @@ func (m *MockPostgridService) SendPostcard(ctx context.Context, address *models.
 		if m.FailError != nil {
 			return "", m.FailError
 		}
-		return "", fmt.Errorf("mock postgrid error")
+		return "", fmt.Errorf("mock mail service error")
 	}
 
 	return fmt.Sprintf("mock_postcard_%s", verificationCode), nil
 }
 
 // Reset clears all recorded calls
-func (m *MockPostgridService) Reset() {
+func (m *MockMailService) Reset() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ValidateAddressCalls = make([]ValidateAddressCall, 0)
@@ -504,5 +504,5 @@ func (m *MockMapboxService) Reset() {
 }
 
 // Ensure mocks implement interfaces
-var _ services.PostgridServiceInterface = (*MockPostgridService)(nil)
+var _ services.PostgridServiceInterface = (*MockMailService)(nil)
 var _ services.MapboxServiceInterface = (*MockMapboxService)(nil)
