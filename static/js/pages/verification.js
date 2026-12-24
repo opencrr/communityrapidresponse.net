@@ -10,15 +10,13 @@ import {
     cancelVerificationRequest,
     resendPostcard,
 } from '../api/verification.js';
-import { getRegions } from '../api/regions.js';
 import { ApiError } from '../api/client.js';
 import { getCurrentUser } from '../api/auth.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
 import { navigate } from '../app.js';
 import { escapeHtml } from '../utils/html.js';
-
-let availableRegions = [];
+import { buildVerificationRequest } from '../utils/verificationRequest.js';
 
 const US_STATES = [
     { code: 'AL', name: 'Alabama' }, { code: 'AK', name: 'Alaska' },
@@ -62,14 +60,6 @@ export async function render(container) {
         console.error('Failed to get verification status:', error);
     }
 
-    // Fetch available regions
-    try {
-        availableRegions = await getRegions();
-    } catch (error) {
-        console.error('Failed to fetch regions:', error);
-        availableRegions = [];
-    }
-
     const hasPendingRequest = status?.pending_request;
     const currentStep = hasPendingRequest ? 2 : 1;
 
@@ -104,14 +94,6 @@ export async function render(container) {
         </div>
     `;
 
-    // Populate region options with DOM APIs
-    if (!hasPendingRequest) {
-        const regionSelect = document.getElementById('region_id');
-        if (regionSelect) {
-            populateRegionOptions(regionSelect);
-        }
-    }
-
     // Bind form handlers
     if (hasPendingRequest) {
         bindCodeFormHandlers();
@@ -134,20 +116,12 @@ function renderAddressForm() {
             <div class="privacy-notice__icon">&#x1F512;</div>
             <div class="privacy-notice__text">
                 <strong>Your address is never stored</strong>
-                Your address is used only to send the verification postcard and is immediately discarded.
+                Your address is sent to Mapbox to find your region and to Lob to check it and mail the postcard. We then discard it; Lob keeps a copy under its own retention policy.
                 We never store your street address in our database.
             </div>
         </div>
 
         <form id="address-form">
-            <div class="form-group">
-                <label for="region_id" class="form-label">Community (optional)</label>
-                <select id="region_id" name="region_id" class="form-input">
-                    <option value="">Auto-detect from address</option>
-                </select>
-                <p class="form-hint">Leave blank to auto-detect, or select an existing community.</p>
-            </div>
-
             <div class="form-group">
                 <label for="street_address" class="form-label form-label--required">Street Address</label>
                 <input
@@ -283,19 +257,6 @@ function renderCodeEntryForm(postcardRef) {
 }
 
 /**
- * Populate region options using DOM APIs
- * @param {HTMLSelectElement} select - The region select element
- */
-function populateRegionOptions(select) {
-    availableRegions.forEach(region => {
-        const option = document.createElement('option');
-        option.value = region.id;
-        option.textContent = `${region.name} (${region.type})`;
-        select.appendChild(option);
-    });
-}
-
-/**
  * Bind event handlers for address form
  */
 function bindAddressFormHandlers() {
@@ -337,20 +298,13 @@ async function handleAddressSubmit(event) {
     const submitButton = document.getElementById('submit-btn');
     const errorElement = document.getElementById('address-error');
 
-    const data = {
-        address: {
-            line1: form.street_address.value.trim(),
-            line2: form.unit.value.trim() || undefined,
-            city: form.city.value.trim(),
-            state: form.state.value,
-            postal_code: form.zip_code.value.trim(),
-        },
-    };
-
-    // Only include region_id if user selected one
-    if (form.region_id.value) {
-        data.region_id = form.region_id.value;
-    }
+    const data = buildVerificationRequest({
+        street_address: form.street_address.value,
+        unit: form.unit.value,
+        city: form.city.value,
+        state: form.state.value,
+        zip_code: form.zip_code.value,
+    });
 
     // Clear previous error
     errorElement.classList.add('hidden');
@@ -417,7 +371,7 @@ async function handleCodeSubmit(event) {
         // Refresh user data
         await getCurrentUser();
 
-        toast.success('Your address has been verified! Welcome to the community.');
+        toast.success('Your address is verified.');
         navigate('/groups');
     } catch (error) {
         let errorMessage = 'Failed to verify code. Please try again.';
