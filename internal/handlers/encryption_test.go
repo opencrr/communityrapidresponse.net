@@ -2941,10 +2941,10 @@ func TestEncryptionHandler_SubmitGroupRotation_Success(t *testing.T) {
 	// SubmitGroupRotation runs everything in one transaction: COUNT (caller pending),
 	// SELECT current recipients (authoritative set), then UPDATE + DELETE + INSERT keys.
 	suite.secretMock.ExpectBegin()
-	suite.secretMock.ExpectQuery("SELECT COUNT").
+	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
 		WithArgs("secret-1", "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	suite.secretMock.ExpectQuery("SELECT user_id FROM encrypted_secret_keys").
+	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
 		WithArgs("secret-1").
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-123").AddRow("other-user"))
 	suite.secretMock.ExpectExec("UPDATE encrypted_secrets").
@@ -2954,10 +2954,10 @@ func TestEncryptionHandler_SubmitGroupRotation_Success(t *testing.T) {
 		WithArgs("secret-1").
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	suite.secretMock.ExpectExec("INSERT INTO encrypted_secret_keys").
-		WithArgs("secret-1", "user-123", callerWrapped, sqlmock.AnyArg()).
+		WithArgs("secret-1", "user-123", callerWrapped, sqlmock.AnyArg(), "user-123").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	suite.secretMock.ExpectExec("INSERT INTO encrypted_secret_keys").
-		WithArgs("secret-1", "other-user", otherWrapped, sqlmock.AnyArg()).
+		WithArgs("secret-1", "other-user", otherWrapped, sqlmock.AnyArg(), "other-user").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	suite.secretMock.ExpectCommit()
 
@@ -3059,10 +3059,10 @@ func TestEncryptionHandler_SubmitGroupRotation_DropsSurvivor(t *testing.T) {
 	// Caller is pending, but the authoritative recipient set includes a survivor (other-user)
 	// the caller omitted from wrapped_keys. The rotation must be rejected so survivors keep access.
 	suite.secretMock.ExpectBegin()
-	suite.secretMock.ExpectQuery("SELECT COUNT").
+	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
 		WithArgs("secret-1", "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	suite.secretMock.ExpectQuery("SELECT user_id FROM encrypted_secret_keys").
+	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
 		WithArgs("secret-1").
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-123").AddRow("other-user"))
 	suite.secretMock.ExpectRollback()
@@ -3101,10 +3101,10 @@ func TestEncryptionHandler_SubmitGroupRotation_ForgedRecipient(t *testing.T) {
 	// Caller is pending, but wrapped_keys includes a user (removed-user) who is no longer a
 	// current recipient. The rotation must be rejected so removed members cannot be re-granted access.
 	suite.secretMock.ExpectBegin()
-	suite.secretMock.ExpectQuery("SELECT COUNT").
+	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
 		WithArgs("secret-1", "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	suite.secretMock.ExpectQuery("SELECT user_id FROM encrypted_secret_keys").
+	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
 		WithArgs("secret-1").
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-123"))
 	suite.secretMock.ExpectRollback()
@@ -3131,6 +3131,113 @@ func TestEncryptionHandler_SubmitGroupRotation_ForgedRecipient(t *testing.T) {
 	body := parseResponseBody(t, recorder)
 	if body["error"] != "validation_error" {
 		t.Errorf("expected validation_error, got %v", body["error"])
+	}
+
+	if err := suite.secretMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet mock expectations: %v", err)
+	}
+}
+
+func TestEncryptionHandler_SubmitGroupRotation_RejectsIncludedSuperuser(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	// Caller is pending. wrapped_keys tries to include a superuser, which must be rejected.
+	// The current recipients query filters out superusers, so superuser-123 won't be in the
+	// authoritative set, causing the exact-set validation to fail.
+	suite.secretMock.ExpectBegin()
+	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
+		WithArgs("secret-1", "user-123").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
+		WithArgs("secret-1").
+		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-123"))
+	suite.secretMock.ExpectRollback()
+
+	requestBody, _ := json.Marshal(models.SubmitGroupRotationRequest{
+		SecretID:         "secret-1",
+		EncryptedPayload: "new-payload",
+		EncryptionIV:     "new-iv",
+		WrappedKeys: []models.WrappedKeyEntry{
+			{UserID: "user-123", WrappedDEK: generateTestWrappedDEK()},
+			// superuser-123 was a recipient but became a superuser and is excluded
+			{UserID: "superuser-123", WrappedDEK: generateTestWrappedDEK()},
+		},
+	})
+
+	req := authenticatedRequest(http.MethodPost, "/api/v1/encryption/group-rekey", requestBody, testClaims())
+	recorder := httptest.NewRecorder()
+
+	suite.handler.SubmitGroupRotation(recorder, req)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d: %s", http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	}
+	body := parseResponseBody(t, recorder)
+	if body["error"] != "validation_error" {
+		t.Errorf("expected validation_error, got %v", body["error"])
+	}
+
+	if err := suite.secretMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet mock expectations: %v", err)
+	}
+}
+
+func TestEncryptionHandler_GetPendingGroupRotations_ExcludesSuperuserCaller(t *testing.T) {
+	suite := setupEncryptionTestSuite(t)
+
+	// Superuser caller should get no pending rotations (filtered at discovery).
+	// The query checks u_self.is_superuser = FALSE, so superuser callers match no rows.
+	superuserClaims := &middleware.Claims{
+		UserID:           "superuser-123",
+		Username:         "superuser",
+		Email:            "super@example.com",
+		VerificationTier: models.TierPostcard,
+		IsSuperuser:      true,
+		TokenType:        middleware.TokenTypeFull,
+	}
+
+	// Mock the complex GetPendingGroupRotations query with columns in the right order
+	suite.secretMock.ExpectQuery(
+		"SELECT es.id, es.encrypted_payload, es.encryption_iv, " +
+			"esk_self.wrapped_dek AS caller_wrapped_dek, " +
+			"sg.id AS signal_group_id, sg.group_name, sg.connection_id, " +
+			"esk_all.user_id AS recipient_user_id, " +
+			"uek.public_key AS recipient_public_key " +
+			"FROM encrypted_secret_keys esk_self " +
+			"INNER JOIN users u_self ON esk_self.user_id = u_self.id " +
+			"INNER JOIN encrypted_secrets es ON esk_self.secret_id = es.id " +
+			"INNER JOIN encrypted_secret_keys esk_all ON esk_all.secret_id = es.id " +
+			"INNER JOIN user_encryption_keys uek ON esk_all.user_id = uek.user_id " +
+			"INNER JOIN users u ON esk_all.user_id = u.id " +
+			"LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id " +
+			"WHERE esk_self.user_id = \\? " +
+			"AND esk_self.group_rotation_pending = TRUE " +
+			"AND esk_self.wrapped_dek != '' " +
+			"AND u_self.is_superuser = FALSE " +
+			"AND u.is_superuser = FALSE " +
+			"ORDER BY es.id, esk_all.user_id").
+		WithArgs("superuser-123").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "encrypted_payload", "encryption_iv", "caller_wrapped_dek",
+			"signal_group_id", "group_name", "connection_id",
+			"recipient_user_id", "recipient_public_key",
+		})) // Empty result set
+
+	req := authenticatedRequest(http.MethodGet, "/api/v1/encryption/pending-group-rotations", nil, superuserClaims)
+	recorder := httptest.NewRecorder()
+
+	suite.handler.GetPendingGroupRotations(recorder, req)
+
+	if recorder.Code != http.StatusOK {
+		t.Errorf("expected status %d, got %d", http.StatusOK, recorder.Code)
+	}
+	body := parseResponseBody(t, recorder)
+	rotations, ok := body["pending_group_rotations"].([]interface{})
+	if !ok {
+		t.Fatalf("expected pending_group_rotations to be an array, got %T", body["pending_group_rotations"])
+	}
+	if len(rotations) != 0 {
+		t.Errorf("expected 0 pending rotations for superuser caller, got %d", len(rotations))
 	}
 
 	if err := suite.secretMock.ExpectationsWereMet(); err != nil {
