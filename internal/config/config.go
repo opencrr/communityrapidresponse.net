@@ -48,6 +48,7 @@ type Config struct {
 	Bootstrap    BootstrapConfig
 	Notification NotificationConfig
 	GroupBan     GroupBanConfig
+	KeyRevoke    SuperuserKeyRevocationConfig
 	Blocklist    BlocklistConfig
 	CORS         CORSConfig
 	Sentry       SentryConfig
@@ -87,6 +88,11 @@ type NotificationConfig struct {
 	RateLimitDuration time.Duration // Rate limit window for duplicate notifications (default: 24 hours)
 	RetryFailedAfter  time.Duration // Retry failed notifications after this duration (default: 1 hour)
 	RetentionDays     int           // How many days to retain terminal notifications (default: 90)
+}
+
+// SuperuserKeyRevocationConfig holds settings for the worker that deletes wrapped keys held by superusers
+type SuperuserKeyRevocationConfig struct {
+	Interval time.Duration // How often the worker runs (default: 1 hour)
 }
 
 // GroupBanConfig holds settings for group bans orphaned by account deletion
@@ -297,6 +303,9 @@ func Load() *Config {
 		},
 		GroupBan: GroupBanConfig{
 			OrphanRetentionDays: getEnvInt("GROUP_BAN_ORPHAN_RETENTION_DAYS", 365),
+		},
+		KeyRevoke: SuperuserKeyRevocationConfig{
+			Interval: getEnvDuration("SUPERUSER_KEY_REVOCATION_INTERVAL", time.Hour),
 		},
 		Blocklist: BlocklistConfig{
 			AddressBlocklistDuration:  getEnvDuration("BLOCKLIST_ADDRESS_DURATION", 2*365*24*time.Hour), // Default: 2 years

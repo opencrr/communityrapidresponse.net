@@ -1210,6 +1210,12 @@ func (h *ConnectionHandler) GetConnectionChatSecret(w http.ResponseWriter, r *ht
 		return
 	}
 
+	// Superusers hold no wrapped DEKs; never serve one even if a row has not been swept yet
+	if isSuperuser {
+		writeError(w, http.StatusForbidden, ErrCodeSuperuserNoKey, "Superuser accounts do not hold encryption keys")
+		return
+	}
+
 	// Get caller's wrapped DEK and check for pending rekey
 	wrappedDEK, rekeyNeeded, err := h.encryptedSecretRepo.GetWrappedDEKStatus(r.Context(), secret.ID, claims.UserID)
 	if errors.Is(err, database.ErrEncryptedSecretNotFound) {
