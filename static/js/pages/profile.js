@@ -643,14 +643,14 @@ async function handleRecoverySubmit(event) {
                 statusElement.innerHTML = `
                     <div class="recovery-status-partial">
                         <strong>Server backup decrypted</strong>
-                        <p style="margin: 0.5rem 0 0 0;">Your server backup was successfully decrypted, but could not be saved to local storage. Your server backup remains secure.</p>
+                        <p class="recovery-status-text">Your server backup was successfully decrypted, but could not be saved to local storage. Your server backup remains secure.</p>
                     </div>
                 `;
             } else {
                 statusElement.innerHTML = `
                     <div class="recovery-status-success">
                         <strong>Encryption keys restored</strong>
-                        <p style="margin: 0.5rem 0 0 0;">Your server backup was successfully decrypted and restored to your local storage.</p>
+                        <p class="recovery-status-text">Your server backup was successfully decrypted and restored to your local storage.</p>
                     </div>
                 `;
             }
@@ -664,12 +664,21 @@ async function handleRecoverySubmit(event) {
                 statusElement.classList.add('hidden');
             }, 3000);
         } else if (result.status === 'preserved') {
-            statusElement.innerHTML = `
-                <div class="recovery-status-success">
-                    <strong>Encryption keys preserved</strong>
-                    <p style="margin: 0.5rem 0 0 0;">Your local encryption key matches your account and has been updated with your new password.</p>
-                </div>
-            `;
+            if (result.partial && !result.localStored) {
+                statusElement.innerHTML = `
+                    <div class="recovery-status-partial">
+                        <strong>Local key rewrapped on server</strong>
+                        <p class="recovery-status-text">Your local encryption key was matched with your account and rewrapped on the server with your new password, but could not be saved locally.</p>
+                    </div>
+                `;
+            } else {
+                statusElement.innerHTML = `
+                    <div class="recovery-status-success">
+                        <strong>Encryption keys preserved</strong>
+                        <p class="recovery-status-text">Your local encryption key matches your account and has been rewrapped with your new password.</p>
+                    </div>
+                `;
+            }
             statusElement.classList.remove('hidden');
             form.reset();
             setTimeout(() => {
@@ -688,15 +697,14 @@ async function handleRecoverySubmit(event) {
                         statusElement.innerHTML = `
                             <div class="recovery-status-pending">
                                 <strong>Encryption keys regenerated on server</strong>
-                                <p style="margin: 0.5rem 0 0 0;">Your new encryption keys were generated and uploaded to the server, but could not be saved to your local browser. You may need to recover again on this browser, or use another device with a local copy of your keys. Encrypted links can remain unavailable until eligible group members rekey their copies.</p>
+                                <p class="recovery-status-text">Your new encryption keys were generated and uploaded to the server, but could not be saved to your local browser. You may need to recover again on this browser, or use another device with a local copy of your keys. Encrypted links can remain unavailable until eligible group members rekey their copies.</p>
                             </div>
                         `;
                     } else {
                         statusElement.innerHTML = `
                             <div class="recovery-status-pending">
-                                <strong>New encryption keys generated</strong>
-                                <p style="margin: 0.5rem 0 0 0;">Your encryption keys have been regenerated. Encrypted links can remain unavailable until eligible group members rekey their copies.</p>
-                                <p style="margin: 0.5rem 0 0 0; font-size: var(--font-size-sm);">Check your profile for pending rekey status.</p>
+                                <strong>Regeneration started</strong>
+                                <p class="recovery-status-text">Your encryption keys have been regenerated. Encrypted links can remain unavailable until eligible group members rekey their copies.</p>
                             </div>
                         `;
                     }
@@ -710,7 +718,7 @@ async function handleRecoverySubmit(event) {
             } else {
                 statusElement.innerHTML = `
                     <div class="recovery-status-info">
-                        <p style="margin: 0;">Nothing was changed. You can try recovery again or check your password and try once more.</p>
+                        <p class="recovery-status-text">Nothing was changed. You can try recovery again or check your password and try once more.</p>
                     </div>
                 `;
                 statusElement.classList.remove('hidden');
