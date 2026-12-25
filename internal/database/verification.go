@@ -66,7 +66,7 @@ func (r *VerificationRepository) CreateVerificationRequest(ctx context.Context, 
 func (r *VerificationRepository) GetByCode(ctx context.Context, code string) (*models.VerificationRequest, error) {
 	query := `
 		SELECT id, user_id, region_id, verification_code, status,
-			COALESCE(postgrid_request_id, ''),
+			postgrid_request_id,
 			boundary_type, boundary_name, boundary_state, postcard_ref, created_at, expires_at, verified_at,
 			failed_verification_attempts
 		FROM verification_requests
@@ -74,13 +74,14 @@ func (r *VerificationRepository) GetByCode(ctx context.Context, code string) (*m
 	`
 
 	req := &models.VerificationRequest{}
+	var postgridID sql.NullString
 	err := r.db.QueryRowContext(ctx, query, code).Scan(
 		&req.ID,
 		&req.UserID,
 		&req.RegionID,
 		&req.VerificationCode,
 		&req.Status,
-		&req.PostgridRequestID,
+		&postgridID,
 		&req.BoundaryType,
 		&req.BoundaryName,
 		&req.BoundaryState,
@@ -98,6 +99,13 @@ func (r *VerificationRepository) GetByCode(ctx context.Context, code string) (*m
 		return nil, err
 	}
 
+	// Convert NULL to empty string
+	if postgridID.Valid {
+		req.PostgridRequestID = postgridID.String
+	} else {
+		req.PostgridRequestID = ""
+	}
+
 	return req, nil
 }
 
@@ -105,7 +113,7 @@ func (r *VerificationRepository) GetByCode(ctx context.Context, code string) (*m
 func (r *VerificationRepository) GetPendingByUserID(ctx context.Context, userID string) ([]models.VerificationRequest, error) {
 	query := `
 		SELECT id, user_id, region_id, verification_code, status,
-			COALESCE(postgrid_request_id, ''),
+			postgrid_request_id,
 			boundary_type, boundary_name, boundary_state, postcard_ref, created_at, expires_at, verified_at,
 			failed_verification_attempts
 		FROM verification_requests
@@ -121,13 +129,14 @@ func (r *VerificationRepository) GetPendingByUserID(ctx context.Context, userID 
 	var requests []models.VerificationRequest
 	for rows.Next() {
 		var req models.VerificationRequest
+		var postgridID sql.NullString
 		if err := rows.Scan(
 			&req.ID,
 			&req.UserID,
 			&req.RegionID,
 			&req.VerificationCode,
 			&req.Status,
-			&req.PostgridRequestID,
+			&postgridID,
 			&req.BoundaryType,
 			&req.BoundaryName,
 			&req.BoundaryState,
@@ -138,6 +147,12 @@ func (r *VerificationRepository) GetPendingByUserID(ctx context.Context, userID 
 			&req.FailedVerificationAttempts,
 		); err != nil {
 			return nil, err
+		}
+		// Convert NULL to empty string
+		if postgridID.Valid {
+			req.PostgridRequestID = postgridID.String
+		} else {
+			req.PostgridRequestID = ""
 		}
 		requests = append(requests, req)
 	}
@@ -209,7 +224,7 @@ func (r *VerificationRepository) ExpireOldRequests(ctx context.Context) (int64, 
 func (r *VerificationRepository) GetByCodeForUpdate(ctx context.Context, tx *sql.Tx, code string) (*models.VerificationRequest, error) {
 	query := `
 		SELECT id, user_id, region_id, verification_code, status,
-			COALESCE(postgrid_request_id, ''),
+			postgrid_request_id,
 			boundary_type, boundary_name, boundary_state, postcard_ref, created_at, expires_at, verified_at,
 			failed_verification_attempts
 		FROM verification_requests
@@ -218,13 +233,14 @@ func (r *VerificationRepository) GetByCodeForUpdate(ctx context.Context, tx *sql
 	`
 
 	req := &models.VerificationRequest{}
+	var postgridID sql.NullString
 	err := tx.QueryRowContext(ctx, query, code).Scan(
 		&req.ID,
 		&req.UserID,
 		&req.RegionID,
 		&req.VerificationCode,
 		&req.Status,
-		&req.PostgridRequestID,
+		&postgridID,
 		&req.BoundaryType,
 		&req.BoundaryName,
 		&req.BoundaryState,
@@ -240,6 +256,13 @@ func (r *VerificationRepository) GetByCodeForUpdate(ctx context.Context, tx *sql
 	}
 	if err != nil {
 		return nil, err
+	}
+
+	// Convert NULL to empty string
+	if postgridID.Valid {
+		req.PostgridRequestID = postgridID.String
+	} else {
+		req.PostgridRequestID = ""
 	}
 
 	return req, nil
