@@ -23,6 +23,7 @@ import { navigate } from '../app.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
 import { escapeHtml, safeUrl } from '../utils/html.js';
+import { getConnectionName, getMemberGroupLink } from '../utils/connectionDisplay.js';
 
 const reportedSecretsThisSession = new Set();
 
@@ -69,7 +70,7 @@ export async function render(container, params) {
  */
 async function renderConnectionDetail(container, connection) {
     const memberGroups = connection.member_groups || [];
-    const connectionName = connection.name || memberGroups.map(g => g.name).join(' & ') || 'Connection';
+    const connectionName = getConnectionName(connection);
 
     container.innerHTML = `
         <div class="page">
@@ -94,9 +95,8 @@ async function renderConnectionDetail(container, connection) {
                         <h2 class="connection-detail__section-title">Member Groups</h2>
                         <div class="discovery__results">
                             ${memberGroups.map(group => `
-                                <a href="/groups/${escapeHtml(group.id)}" class="connection-card" data-link>
-                                    <div style="font-weight: 500;">${escapeHtml(group.name)}</div>
-                                    ${group.region_label ? `<div style="font-size: var(--font-size-sm); color: var(--color-gray-500); margin-top: var(--space-1);">${escapeHtml(group.region_label)}</div>` : ''}
+                                <a href="/groups/${getMemberGroupLink(group)}" class="connection-card" data-link>
+                                    <div style="font-weight: 500;">${escapeHtml(group.group_name)}</div>
                                 </a>
                             `).join('')}
                         </div>

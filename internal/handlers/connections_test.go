@@ -1607,14 +1607,17 @@ func TestConnectionHandler_GetConnectionChatSecret_SuperuserBypass(t *testing.T)
 	rr := httptest.NewRecorder()
 	s.handler.GetConnectionChatSecret(rr, req)
 
-	if rr.Code != http.StatusOK {
-		t.Fatalf("Expected 200 for superuser bypass, got %d: %s", rr.Code, rr.Body.String())
+	// Superusers hold no wrapped DEKs; a leftover row must not be served
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403 for superuser, got %d: %s", rr.Code, rr.Body.String())
 	}
-
-	var result models.EncryptedSecretResponse
-	_ = json.NewDecoder(rr.Body).Decode(&result)
-	if result.SecretID != secret.ID {
-		t.Errorf("Expected SecretID %s, got %s", secret.ID, result.SecretID)
+	if strings.Contains(rr.Body.String(), "wrapped_dek") || strings.Contains(rr.Body.String(), "test_wrapped_dek_for_superuser") {
+		t.Errorf("Response must not contain a wrapped DEK: %s", rr.Body.String())
+	}
+	var errResp ErrorResponse
+	_ = json.NewDecoder(rr.Body).Decode(&errResp)
+	if errResp.Error != ErrCodeSuperuserNoKey {
+		t.Errorf("Expected error %q, got %q", ErrCodeSuperuserNoKey, errResp.Error)
 	}
 }
 

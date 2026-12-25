@@ -3101,6 +3101,102 @@ func TestGroupHandler_Browse_UnverifiedUserSeesOnlyDiscoverable(t *testing.T) {
 	}
 }
 
+func TestGroupHandler_Browse_VerifiedUserWithoutRegionID(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	// Create verified admin
+	admin := suite.createTestUser("grpbrowse_verified_admin", models.TierPostcard, false)
+	admin.PostcardVerified = true
+	admin.VouchVerified = true
+	region := suite.createTestRegion("GrpBrowseRegionV", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	// Create a listed active group in verified region
+	createReq := &models.CreateGroupRequest{
+		Name:       "Listed in Verified Region",
+		Visibility: "listed",
+		RegionIDs:  []string{region.ID},
+	}
+	verifiedGroup, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	_, _ = suite.db.ExecContext(ctx, "UPDATE `groups` SET status = 'active', visibility = 'listed' WHERE id = ?", verifiedGroup.ID)
+
+	// Create a discoverable group
+	createReq2 := &models.CreateGroupRequest{
+		Name:       "Discoverable Group",
+		Visibility: "listed",
+		RegionIDs:  []string{region.ID},
+	}
+	discoverableGroup, err := suite.groupRepo.Create(ctx, createReq2, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	_, _ = suite.db.ExecContext(ctx, "UPDATE `groups` SET status = 'active', visibility = 'listed', discoverable_by_unverified = TRUE WHERE id = ?", discoverableGroup.ID)
+
+	// Add an open-tier signal group
+	sg := &models.SignalGroup{
+		OwnerGroupID: &discoverableGroup.ID,
+		GroupName:     "Open Chat",
+		AccessTier:   models.AccessTierOpen,
+		CreatedBy:    &admin.ID,
+	}
+	if err := suite.signalGroupRepo.CreateForOwnerGroup(ctx, sg); err != nil {
+		t.Fatalf("Failed to create signal group: %v", err)
+	}
+
+	// Verified user in the region
+	verifiedUser := suite.createTestUser("grpbrowse_verified", models.TierPostcard, false)
+	verifiedUser.PostcardVerified = true
+	_ = suite.regionRepo.AddUserToRegion(ctx, verifiedUser.ID, region.ID, false)
+
+	defer suite.cleanup([]string{admin.ID, verifiedUser.ID}, []string{region.ID}, []string{verifiedGroup.ID, discoverableGroup.ID})
+
+	claims := suite.claimsForUser(verifiedUser)
+	claims.PostcardVerified = true
+
+	req := httptest.NewRequest("GET", "/api/v1/groups/browse", nil)
+	ctx = middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.Browse(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var result map[string]interface{}
+	_ = json.NewDecoder(rec.Body).Decode(&result)
+
+	groups, ok := result["groups"].([]interface{})
+	if !ok {
+		t.Fatal("Expected groups array in response")
+	}
+
+	// Listed group should appear (verified user is in the region)
+	foundListed := false
+	foundDiscoverable := false
+	for _, g := range groups {
+		gMap := g.(map[string]interface{})
+		if gMap["name"] == "Listed in Verified Region" {
+			foundListed = true
+		}
+		if gMap["name"] == "Discoverable Group" {
+			foundDiscoverable = true
+		}
+	}
+	if !foundListed {
+		t.Error("Expected listed group in verified region for verified user in that region")
+	}
+	if !foundDiscoverable {
+		t.Error("Expected discoverable group in BrowseAll results for verified user")
+	}
+}
+
 // --- RespondToInvitation: unverified user can accept ---
 
 func TestGroupHandler_RespondToInvitation_UnverifiedUserCanAccept(t *testing.T) {
@@ -5171,14 +5267,17 @@ func TestGroupHandler_GetSignalGroupSecret_SuperuserBypass(t *testing.T) {
 	rec := httptest.NewRecorder()
 	suite.handler.GetSignalGroupSecret(rec, httpReq)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("Expected 200 for superuser bypass, got %d: %s", rec.Code, rec.Body.String())
+	// Superusers hold no wrapped DEKs; a leftover row must not be served
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403 for superuser, got %d: %s", rec.Code, rec.Body.String())
 	}
-
-	var result models.EncryptedSecretResponse
-	_ = json.NewDecoder(rec.Body).Decode(&result)
-	if result.SecretID != secret.ID {
-		t.Errorf("Expected SecretID %s, got %s", secret.ID, result.SecretID)
+	if strings.Contains(rec.Body.String(), "wrapped_dek") || strings.Contains(rec.Body.String(), "test_wrapped_dek_for_superuser") {
+		t.Errorf("Response must not contain a wrapped DEK: %s", rec.Body.String())
+	}
+	var errResp ErrorResponse
+	_ = json.NewDecoder(rec.Body).Decode(&errResp)
+	if errResp.Error != ErrCodeSuperuserNoKey {
+		t.Errorf("Expected error %q, got %q", ErrCodeSuperuserNoKey, errResp.Error)
 	}
 }
 

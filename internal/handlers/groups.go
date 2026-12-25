@@ -153,7 +153,11 @@ func (h *GroupHandler) Browse(w http.ResponseWriter, r *http.Request) {
 		}
 		includeDiscoverable = inRegion
 		groups, err = h.groupRepo.BrowseByRegion(r.Context(), regionID, includeDiscoverable)
+	} else if claims.PostcardVerified {
+		// For verified users without region_id, show groups in their verified regions + discoverable groups
+		groups, err = h.groupRepo.BrowseVerifiedAndUnverified(r.Context(), claims.UserID)
 	} else {
+		// For unverified users, show only discoverable groups
 		groups, err = h.groupRepo.BrowseAll(r.Context())
 	}
 
@@ -1520,7 +1524,7 @@ func (h *GroupHandler) ListSignalGroups(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// GetSignalGroupSecret handles GET /api/v1/signal-groups/:id/secret
+// GetSignalGroupSecret handles GET /api/v1/groups/:id/signal-groups/:sgid/secret
 // Serves encrypted_payload + caller's wrapped_dek for restricted-tier chats, tier-gated
 func (h *GroupHandler) GetSignalGroupSecret(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetUserFromContext(r.Context())
@@ -1615,6 +1619,12 @@ func (h *GroupHandler) GetSignalGroupSecret(w http.ResponseWriter, r *http.Reque
 	}
 	if err != nil {
 		writeServerError(w, r, err, "Failed to get encrypted secret", "group", "get_signal_group_secret")
+		return
+	}
+
+	// Superusers hold no wrapped DEKs; never serve one even if a row has not been swept yet
+	if isSuperuser {
+		writeError(w, http.StatusForbidden, ErrCodeSuperuserNoKey, "Superuser accounts do not hold encryption keys")
 		return
 	}
 

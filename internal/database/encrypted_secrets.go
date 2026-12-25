@@ -5,12 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
+	gosentry "github.com/getsentry/sentry-go"
 	"github.com/google/uuid"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
+	appSentry "github.com/opencrr/communityrapidresponse.net/internal/sentry"
 )
 
 var (
@@ -106,10 +109,12 @@ func (r *EncryptedSecretRepository) GetByID(ctx context.Context, id string) (*mo
 	`
 
 	secret := &models.EncryptedSecret{}
+	var updatedBy sql.NullString // NULL once the updating user's account is deleted
 	err := r.db.QueryRowContext(ctx, query, id).Scan(
 		&secret.ID, &secret.SecretType, &secret.SignalGroupID, &secret.MeshtasticChannelID,
-		&secret.EncryptedPayload, &secret.EncryptionIV, &secret.UpdatedBy, &secret.UpdatedAt,
+		&secret.EncryptedPayload, &secret.EncryptionIV, &updatedBy, &secret.UpdatedAt,
 	)
+	secret.UpdatedBy = updatedBy.String
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrEncryptedSecretNotFound
 	}
@@ -129,10 +134,12 @@ func (r *EncryptedSecretRepository) GetBySignalGroupID(ctx context.Context, grou
 	`
 
 	secret := &models.EncryptedSecret{}
+	var updatedBy sql.NullString // NULL once the updating user's account is deleted
 	err := r.db.QueryRowContext(ctx, query, groupID).Scan(
 		&secret.ID, &secret.SecretType, &secret.SignalGroupID, &secret.MeshtasticChannelID,
-		&secret.EncryptedPayload, &secret.EncryptionIV, &secret.UpdatedBy, &secret.UpdatedAt,
+		&secret.EncryptedPayload, &secret.EncryptionIV, &updatedBy, &secret.UpdatedAt,
 	)
+	secret.UpdatedBy = updatedBy.String
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrEncryptedSecretNotFound
 	}
@@ -152,10 +159,12 @@ func (r *EncryptedSecretRepository) GetByMeshtasticChannelID(ctx context.Context
 	`
 
 	secret := &models.EncryptedSecret{}
+	var updatedBy sql.NullString // NULL once the updating user's account is deleted
 	err := r.db.QueryRowContext(ctx, query, channelID).Scan(
 		&secret.ID, &secret.SecretType, &secret.SignalGroupID, &secret.MeshtasticChannelID,
-		&secret.EncryptedPayload, &secret.EncryptionIV, &secret.UpdatedBy, &secret.UpdatedAt,
+		&secret.EncryptedPayload, &secret.EncryptionIV, &updatedBy, &secret.UpdatedAt,
 	)
+	secret.UpdatedBy = updatedBy.String
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrEncryptedSecretNotFound
 	}
@@ -1006,4 +1015,76 @@ func (r *EncryptedSecretRepository) RevokeGroupSecretKeysForUser(ctx context.Con
 	}
 
 	return nil
+}
+
+// DeleteSuperuserKeys deletes every encrypted_secret_keys row (wrapped or
+// placeholder) whose user is a current superuser and returns the number of rows
+// deleted. Superusers are promoted directly in the database, so this runs
+// periodically to revoke keys held from before promotion. It is idempotent.
+func (r *EncryptedSecretRepository) DeleteSuperuserKeys(ctx context.Context) (int64, error) {
+	res, err := r.db.ExecContext(ctx, `
+		DELETE FROM encrypted_secret_keys
+		WHERE user_id IN (SELECT id FROM users WHERE is_superuser = TRUE)
+	`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// StartSuperuserKeyRevocationWorker revokes superuser-held keys once at startup
+// and then every interval until ctx is cancelled. The returned channel is closed
+// once the worker goroutine has exited.
+func (r *EncryptedSecretRepository) StartSuperuserKeyRevocationWorker(ctx context.Context, interval time.Duration, auditRepo *AuditRepository) <-chan struct{} {
+	if interval <= 0 {
+		interval = time.Hour
+	}
+	monitorSlug := "crr-superuser-key-revocation"
+	intervalHours := int(interval.Hours())
+	if intervalHours < 1 {
+		intervalHours = 1
+	}
+	monitorConfig := appSentry.IntervalSchedule(intervalHours, gosentry.MonitorScheduleUnitHour)
+
+	run := func() {
+		checkInID := appSentry.CheckIn(monitorSlug, gosentry.CheckInStatusInProgress, nil, monitorConfig)
+		deleted, err := r.DeleteSuperuserKeys(ctx)
+		if err != nil {
+			slog.Error("superuser key revocation failed", "error", err)
+			_ = appSentry.CaptureError(err, "component", "superuser_key_revocation_worker", "operation", "revoke")
+			appSentry.CheckIn(monitorSlug, gosentry.CheckInStatusError, checkInID, monitorConfig)
+			return
+		}
+		if deleted > 0 {
+			slog.Info("revoked encrypted secret keys held by superusers", "count", deleted)
+			if auditRepo != nil {
+				if err := auditRepo.Log(ctx, nil, models.AuditActionSuperuserKeysRevoked, nil, nil, map[string]any{"count": deleted}); err != nil {
+					slog.Error("failed to audit superuser key revocation", "error", err)
+				}
+			}
+		}
+		appSentry.CheckIn(monitorSlug, gosentry.CheckInStatusOK, checkInID, monitorConfig)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		run()
+
+		for {
+			select {
+			case <-ctx.Done():
+				slog.Info("superuser key revocation worker stopped")
+				return
+			case <-ticker.C:
+				run()
+			}
+		}
+	}()
+
+	slog.Info("superuser key revocation worker started", "interval", interval)
+	return done
 }
