@@ -6,6 +6,7 @@ import { initSetup, completeSetup } from '../api/mfa.js';
 import { ApiError } from '../api/client.js';
 import toast from '../components/toast.js';
 import { navigate } from '../app.js';
+import { postLoginPath } from '../utils/inviteLink.js';
 import { clearPendingUnlock } from '../crypto/index.js';
 import { unlockAfterMfa } from '../utils/mfaUnlock.js';
 
@@ -274,7 +275,7 @@ function renderBackupCodes() {
     document.getElementById('codes-saved-checkbox').addEventListener('change', handleCheckboxChange);
     document.getElementById('continue-btn').addEventListener('click', () => {
         toast.success('Two-factor authentication is now enabled!');
-        navigate('/groups');
+        navigate(postLoginPath());
     });
 }
 

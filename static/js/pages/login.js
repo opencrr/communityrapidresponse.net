@@ -6,6 +6,7 @@ import { login } from '../api/auth.js';
 import { ApiError } from '../api/client.js';
 import toast from '../components/toast.js';
 import { navigate } from '../app.js';
+import { postLoginPath } from '../utils/inviteLink.js';
 import {
     getKeyCounter,
     unlockForUser,
@@ -141,7 +142,7 @@ async function handleSubmit(event) {
         }
 
         toast.success('Welcome back!');
-        navigate('/groups');
+        navigate(postLoginPath());
     } catch (error) {
         let errorMessage = 'An error occurred. Please try again.';
 
