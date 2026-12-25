@@ -33,6 +33,7 @@ import { isAdmin, isSuperuser } from '../../utils/store.js';
 import toast from '../../components/toast.js';
 import { navigate } from '../../app.js';
 import { escapeHtml } from '../../utils/html.js';
+import { loadMapbox } from '../../utils/loadMapbox.js';
 
 let mapInstance = null;
 let drawInstance = null;
@@ -40,12 +41,15 @@ let adminBoundary = null;
 let selectedBoundary = null;
 let boundaryMode = 'draw'; // 'draw' or 'search'
 let searchTimeout = null;
+let renderToken = null;
 
 /**
  * Render the create region page
  * @param {HTMLElement} container - Container element to render into
  */
 export async function render(container) {
+    const token = {};
+    renderToken = token;
     const userIsAdmin = isAdmin();
 
     if (!userIsAdmin) {
@@ -183,20 +187,23 @@ export async function render(container) {
         loadAdminBoundary(),
         loadParentRegions(parentId),
     ]);
+    if (token !== renderToken) return;
 
-    initCreateRegionMap();
     bindFormHandlers();
     bindModeToggle();
     bindLocationSearch();
     bindParentRegionHandler();
     bindTypeParentValidation();
 
-    // If a parent ID was provided, load and show its boundary
+    // If a parent ID was provided, update the type based on the parent.
+    // Its boundary is drawn once the map has loaded.
     if (parentId) {
-        await showParentRegionBoundary(parentId);
-        // Also update the type based on the parent
         updateTypeOptionsForParent();
     }
+
+    initCreateRegionMap(token).catch((error) => {
+        console.error('Failed to initialize create-region map:', error);
+    });
 }
 
 /**
@@ -242,9 +249,12 @@ async function loadParentRegions(selectedId) {
 /**
  * Initialize the map with drawing tools
  */
-function initCreateRegionMap() {
+async function initCreateRegionMap(token) {
     const mapContainer = document.getElementById('create-region-map');
-    if (!mapContainer) return;
+    if (!mapContainer || token !== renderToken) return;
+
+    await loadMapbox({ draw: true });
+    if (token !== renderToken || !mapContainer.isConnected) return;
 
     destroyMap();
 
@@ -257,6 +267,7 @@ function initCreateRegionMap() {
         interactive: true,
         restrictToUS: !userIsSuperuser,
         onLoad: (map) => {
+            if (token !== renderToken) return;
             if (adminBoundary) {
                 addAdminBoundary(map, adminBoundary);
                 fitToBounds(map, { type: 'Feature', geometry: adminBoundary }, { maxZoom: 12 });
@@ -268,6 +279,12 @@ function initCreateRegionMap() {
                 onUpdate: handlePolygonUpdate,
                 onDelete: handlePolygonDelete,
             });
+
+            // Show the currently selected parent's boundary, if any
+            const currentParentId = document.getElementById('parent_id')?.value;
+            if (currentParentId) {
+                showParentRegionBoundary(currentParentId);
+            }
         },
     });
 }
@@ -343,7 +360,9 @@ function bindLocationSearch() {
         }
 
         searchTimeout = setTimeout(async () => {
+            const token = renderToken;
             const results = await searchPlaces(query);
+            if (token !== renderToken) return;
             displaySearchResults(results);
         }, 300);
     });
@@ -399,9 +418,11 @@ function bindParentRegionHandler() {
  */
 async function showParentRegionBoundary(parentId) {
     if (!mapInstance) return;
+    const token = renderToken;
 
     try {
         const parentRegion = await getRegion(parentId);
+        if (token !== renderToken || !mapInstance) return;
 
         if (parentRegion && parentRegion.geometry) {
             addParentBoundary(mapInstance, parentRegion.geometry);
@@ -683,6 +704,7 @@ function displaySearchResults(results) {
  * @param {Object} place - Mapbox geocoding result
  */
 async function selectPlace(place) {
+    const token = renderToken;
     const searchInput = document.getElementById('location-search');
     const resultsContainer = document.getElementById('search-results');
     const selectedContainer = document.getElementById('selected-location');
@@ -709,6 +731,8 @@ async function selectPlace(place) {
     } catch (error) {
         console.error('Error fetching boundary:', error);
     }
+
+    if (token !== renderToken) return;
 
     // Re-enable UI
     setFormDisabled(form, false);
@@ -764,9 +788,11 @@ async function validateSearchedBoundary() {
     }
 
     updatePolygonFeedback(null, 'Validating boundary...');
+    const token = renderToken;
 
     try {
         const result = await validatePolygon(selectedBoundary);
+        if (token !== renderToken) return;
 
         if (result.valid) {
             updatePolygonFeedback(true, 'Location boundary is valid.');
@@ -776,6 +802,7 @@ async function validateSearchedBoundary() {
             document.getElementById('submit-btn').disabled = true;
         }
     } catch (error) {
+        if (token !== renderToken) return;
         // Allow submission if validation fails (backend will validate)
         updatePolygonFeedback(true, 'Location selected. It will be validated on submission.');
         document.getElementById('submit-btn').disabled = false;
@@ -830,9 +857,11 @@ async function validateAndUpdateUI() {
     }
 
     updatePolygonFeedback(null, 'Validating boundary...');
+    const token = renderToken;
 
     try {
         const result = await validatePolygon(selectedBoundary);
+        if (token !== renderToken) return;
 
         if (result.valid) {
             updatePolygonFeedback(true, 'Boundary is valid and within your authorized area.');
@@ -842,6 +871,7 @@ async function validateAndUpdateUI() {
             document.getElementById('submit-btn').disabled = true;
         }
     } catch (error) {
+        if (token !== renderToken) return;
         updatePolygonFeedback(true, 'Boundary drawn. It will be validated on submission.');
         document.getElementById('submit-btn').disabled = false;
     }
@@ -928,12 +958,15 @@ async function handleSubmit(event) {
 
     submitButton.disabled = true;
     submitButton.classList.add('btn--loading');
+    const token = renderToken;
 
     try {
         const region = await createRegion(data);
+        if (token !== renderToken) return;
         toast.success(`Community "${region.name}" created successfully!`);
         navigate(`/communities/${region.id}`);
     } catch (error) {
+        if (token !== renderToken) return;
         let errorMessage = 'Failed to create community. Please try again.';
 
         if (error instanceof ApiError) {
@@ -949,8 +982,10 @@ async function handleSubmit(event) {
         errorElement.textContent = errorMessage;
         errorElement.classList.remove('hidden');
     } finally {
-        submitButton.disabled = false;
-        submitButton.classList.remove('btn--loading');
+        if (token === renderToken) {
+            submitButton.disabled = false;
+            submitButton.classList.remove('btn--loading');
+        }
     }
 }
 
@@ -1034,6 +1069,7 @@ function hideLoadingOverlay() {
  * Cleanup when leaving the page
  */
 export function cleanup() {
+    renderToken = null;
     if (mapInstance) {
         destroyMap();
         mapInstance = null;

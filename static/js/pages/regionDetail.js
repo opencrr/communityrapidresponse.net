@@ -14,8 +14,10 @@ import toast from '../components/toast.js';
 import modal from '../components/modal.js';
 import { navigate } from '../app.js';
 import { escapeHtml } from '../utils/html.js';
+import { loadMapbox } from '../utils/loadMapbox.js';
 
 let mapInstance = null;
+let renderToken = null;
 
 /**
  * Render the region detail page
@@ -25,6 +27,8 @@ let mapInstance = null;
  */
 export async function render(container, params) {
     const regionId = params.id;
+    const token = {};
+    renderToken = token;
 
     // Show loading state
     container.innerHTML = `
@@ -49,12 +53,14 @@ export async function render(container, params) {
                 ? listMeshtasticChannels({ region_id: regionId }).catch(() => ({ channels: [] }))
                 : Promise.resolve({ channels: [] }),
         ]);
+        if (token !== renderToken) return;
 
         // Use sub_regions from the region response (uses ST_Contains for geographic containment)
         const childRegions = Array.isArray(region.sub_regions) ? region.sub_regions : [];
 
         // Decrypt invite links and meshtastic channel URLs
         const privateKey = await getPrivateKey();
+        if (token !== renderToken) return;
         const decryptedGroups = await Promise.all(groups.map(async (group) => {
             let link = null;
             const secret = group.encrypted_secret;
@@ -65,6 +71,8 @@ export async function render(container, params) {
             }
             return { ...group, _decryptedLink: link };
         }));
+
+        if (token !== renderToken) return;
 
         const meshtasticChannels = meshtasticResponse.channels || [];
         const decryptedMeshtastic = await Promise.all(meshtasticChannels.map(async (channel) => {
@@ -78,8 +86,11 @@ export async function render(container, params) {
             return { ...channel, _decryptedURL: url };
         }));
 
+        if (token !== renderToken) return;
+
         renderRegionDetail(container, region, childRegions, decryptedGroups, decryptedMeshtastic);
     } catch (error) {
+        if (token !== renderToken) return;
         console.error('Failed to load region:', error);
         container.innerHTML = `
             <div class="page page--centered">
@@ -317,7 +328,9 @@ function renderRegionDetail(container, region, childRegions, groups, meshtasticC
     `;
 
     // Initialize map
-    initRegionMap(region, childRegions);
+    initRegionMap(region, childRegions, renderToken).catch((error) => {
+        console.error('Failed to initialize region map:', error);
+    });
 
     // Init Meshtastic QR codes and copy buttons
     for (const channel of meshtasticChannels) {
@@ -527,12 +540,14 @@ function showEditNameModal(region, container, childRegions, groups, meshtasticCh
             return;
         }
 
+        const token = renderToken;
         const saveBtn = document.getElementById('save-name-btn');
         saveBtn.disabled = true;
         saveBtn.textContent = 'Saving...';
 
         try {
             await updateRegion(region.id, { name: newName });
+            if (token !== renderToken) return;
             toast.success('Community name updated');
 
             // Update the region object and re-render
@@ -540,6 +555,7 @@ function showEditNameModal(region, container, childRegions, groups, meshtasticCh
             closeModal();
             renderRegionDetail(container, region, childRegions, groups, meshtasticChannels);
         } catch (error) {
+            if (token !== renderToken) return;
             console.error('Failed to update region name:', error);
             toast.error(error.message || 'Failed to update community name');
             saveBtn.disabled = false;
@@ -618,9 +634,12 @@ function showDeleteConfirmModal(region) {
  * @param {Object} region - Region data
  * @param {Object[]} childRegions - Child regions
  */
-function initRegionMap(region, childRegions) {
+async function initRegionMap(region, childRegions, token) {
     const mapContainer = document.getElementById('region-map');
-    if (!mapContainer) return;
+    if (!mapContainer || token !== renderToken) return;
+
+    await loadMapbox();
+    if (token !== renderToken || !mapContainer.isConnected) return;
 
     destroyMap();
 
@@ -630,6 +649,7 @@ function initRegionMap(region, childRegions) {
         zoom: 10,
         interactive: true,
         onLoad: (map) => {
+            if (token !== renderToken) return;
             // Add this region
             const regionFeature = regionToFeature(region);
 
@@ -683,6 +703,7 @@ function formatRegionType(type) {
  * Cleanup when leaving the page
  */
 export function cleanup() {
+    renderToken = null;
     if (mapInstance) {
         destroyMap();
         mapInstance = null;
