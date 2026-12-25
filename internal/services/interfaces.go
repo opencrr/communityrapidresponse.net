@@ -6,14 +6,14 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
 
-// PostgridServiceInterface defines the interface for Postgrid operations
+// PostgridServiceInterface defines the interface for mail provider (Lob) operations
 type PostgridServiceInterface interface {
-	// ValidateAddress validates an address using Postgrid
+	// ValidateAddress validates an address using Lob
 	// NOTE: Address is processed in memory only and NEVER stored
 	ValidateAddress(ctx context.Context, address *models.Address) (*AddressValidationResult, error)
 
 	// SendPostcard sends a verification postcard to the given address
-	// NOTE: Address is sent to Postgrid but not stored by us
+	// NOTE: Address is sent to Lob but not stored by us
 	SendPostcard(ctx context.Context, address *models.Address, verificationCode, postcardRef string) (string, error)
 }
 
@@ -127,6 +127,5 @@ type EmailServiceInterface interface {
 }
 
 // Ensure concrete types implement interfaces
-var _ PostgridServiceInterface = (*PostgridService)(nil)
-var _ PostgridServiceInterface = (*LobService)(nil) // LobService also implements this interface
+var _ PostgridServiceInterface = (*LobService)(nil)
 var _ MapboxServiceInterface = (*MapboxService)(nil)

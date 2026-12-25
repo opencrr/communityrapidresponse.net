@@ -91,7 +91,7 @@ Categories used inside each flow:
 ### Validation
 - `Covered` PO Box rejection (`verification_test.go:417`).
 - `Covered` CMRA rejection (`verification_test.go:456`).
-- `Uncovered` Address validation when Postgrid returns ambiguous / multi-candidate response. *(unit)*
+- `Uncovered` Address validation when Lob returns ambiguous / multi-candidate response. *(unit)*
 - `Uncovered` Unicode / extended-ASCII address normalization. *(unit)*
 
 ### Authorization
@@ -123,7 +123,7 @@ Categories used inside each flow:
 
 ### Privacy invariants
 - `Partial` Address never persisted — service uses in-memory pipeline, but no test asserts absence of address columns or scrubs across audit / sentry / structured logs. *(unit + grep)*
-- `Uncovered` Postgrid request/response objects are not logged at INFO level. *(unit)*
+- `Uncovered` Lob request/response objects are not logged at INFO level. *(unit)*
 - `Uncovered` Audit entry for `PostcardRequested` contains no address fragment. *(unit)*
 
 ### Observability

@@ -21,20 +21,19 @@ import (
 
 // MailProviderTestSuite holds dependencies for mail provider tests
 type MailProviderTestSuite struct {
-	t            *testing.T
-	db           *database.DB
-	server       *httptest.Server
-	userRepo     *database.UserRepository
-	regionRepo   *database.RegionRepository
-	verifyRepo   *database.VerificationRepository
-	jwtAuth      *middleware.JWTAuth
-	mockMail     *mocks.MockPostgridService
-	mockMapbox   *mocks.MockMapboxService
-	mailProvider config.MailProvider
+	t          *testing.T
+	db         *database.DB
+	server     *httptest.Server
+	userRepo   *database.UserRepository
+	regionRepo *database.RegionRepository
+	verifyRepo *database.VerificationRepository
+	jwtAuth    *middleware.JWTAuth
+	mockMail   *mocks.MockMailService
+	mockMapbox *mocks.MockMapboxService
 }
 
 // SetupMailProviderTest creates a new test suite for mail provider tests
-func SetupMailProviderTest(t *testing.T, mailProvider config.MailProvider) *MailProviderTestSuite {
+func SetupMailProviderTest(t *testing.T) *MailProviderTestSuite {
 	host := os.Getenv("TEST_DB_HOST")
 	if host == "" {
 		t.Skip("TEST_DB_HOST not set, skipping mail provider tests")
@@ -74,8 +73,8 @@ func SetupMailProviderTest(t *testing.T, mailProvider config.MailProvider) *Mail
 	}
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
-	// Create mock services - works for both Lob and Postgrid since they implement same interface
-	mockMail := mocks.NewMockPostgridService()
+	// Create mock services
+	mockMail := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 
 	emailCfg := &config.EmailConfig{Backend: config.EmailBackendMock, Enabled: false}
@@ -112,16 +111,15 @@ func SetupMailProviderTest(t *testing.T, mailProvider config.MailProvider) *Mail
 	server := httptest.NewServer(router.Setup())
 
 	suite := &MailProviderTestSuite{
-		t:            t,
-		db:           db,
-		server:       server,
-		userRepo:     userRepo,
-		regionRepo:   regionRepo,
-		verifyRepo:   verifyRepo,
-		jwtAuth:      jwtAuth,
-		mockMail:     mockMail,
-		mockMapbox:   mockMapbox,
-		mailProvider: mailProvider,
+		t:          t,
+		db:         db,
+		server:     server,
+		userRepo:   userRepo,
+		regionRepo: regionRepo,
+		verifyRepo: verifyRepo,
+		jwtAuth:    jwtAuth,
+		mockMail:   mockMail,
+		mockMapbox: mockMapbox,
 	}
 
 	t.Cleanup(func() {
@@ -207,7 +205,6 @@ func (s *MailProviderTestSuite) cleanupRegion(regionID string) {
 func TestMailProvider_FactoryReturnsCorrectType(t *testing.T) {
 	t.Run("lob_provider_returns_lob_service", func(t *testing.T) {
 		cfg := &config.Config{
-			MailProvider: config.MailProviderLob,
 			Lob: config.LobConfig{
 				APIKey: "test_lob_key",
 			},
@@ -220,56 +217,7 @@ func TestMailProvider_FactoryReturnsCorrectType(t *testing.T) {
 
 		_, ok := service.(*services.LobService)
 		if !ok {
-			t.Error("Expected LobService when MAIL_PROVIDER=lob")
-		}
-	})
-
-	t.Run("postgrid_provider_returns_postgrid_service", func(t *testing.T) {
-		cfg := &config.Config{
-			MailProvider: config.MailProviderPostgrid,
-			Postgrid: config.PostgridConfig{
-				AddressVerificationAPIKey: "test_key",
-			},
-		}
-
-		service, err := services.NewMailService(cfg, true)
-		if err != nil {
-			t.Fatalf("Unexpected error: %v", err)
-		}
-
-		_, ok := service.(*services.PostgridService)
-		if !ok {
-			t.Error("Expected PostgridService when MAIL_PROVIDER=postgrid")
-		}
-	})
-
-	t.Run("empty_provider_defaults_to_lob", func(t *testing.T) {
-		cfg := &config.Config{
-			MailProvider: "",
-			Lob: config.LobConfig{
-				APIKey: "",
-			},
-		}
-
-		service, err := services.NewMailService(cfg, true)
-		if err != nil {
-			t.Fatalf("Unexpected error: %v", err)
-		}
-
-		_, ok := service.(*services.LobService)
-		if !ok {
-			t.Error("Expected LobService when MAIL_PROVIDER is empty (default)")
-		}
-	})
-
-	t.Run("invalid_provider_returns_error", func(t *testing.T) {
-		cfg := &config.Config{
-			MailProvider: "invalid",
-		}
-
-		_, err := services.NewMailService(cfg, true)
-		if err == nil {
-			t.Error("Expected error for invalid mail provider")
+			t.Error("Expected LobService")
 		}
 	})
 }
@@ -279,7 +227,7 @@ func TestMailProvider_FactoryReturnsCorrectType(t *testing.T) {
 // =============================================================================
 
 func TestIntegration_Lob_VerificationFlow_Success(t *testing.T) {
-	suite := SetupMailProviderTest(t, config.MailProviderLob)
+	suite := SetupMailProviderTest(t)
 
 	suite.mockMail.Reset()
 	suite.mockMapbox.Reset()
@@ -371,7 +319,7 @@ func TestIntegration_Lob_VerificationFlow_Success(t *testing.T) {
 }
 
 func TestIntegration_Lob_POBoxRejection(t *testing.T) {
-	suite := SetupMailProviderTest(t, config.MailProviderLob)
+	suite := SetupMailProviderTest(t)
 
 	suite.mockMail.Reset()
 	suite.mockMail.DefaultDeliverable = true
@@ -427,7 +375,7 @@ func TestIntegration_Lob_POBoxRejection(t *testing.T) {
 }
 
 func TestIntegration_Lob_CMRARejection(t *testing.T) {
-	suite := SetupMailProviderTest(t, config.MailProviderLob)
+	suite := SetupMailProviderTest(t)
 
 	suite.mockMail.Reset()
 	suite.mockMail.DefaultDeliverable = true
@@ -477,7 +425,7 @@ func TestIntegration_Lob_CMRARejection(t *testing.T) {
 }
 
 func TestIntegration_Lob_CommercialRejection(t *testing.T) {
-	suite := SetupMailProviderTest(t, config.MailProviderLob)
+	suite := SetupMailProviderTest(t)
 
 	suite.mockMail.Reset()
 	suite.mockMail.DefaultDeliverable = true
@@ -533,7 +481,7 @@ func TestIntegration_Lob_CommercialRejection(t *testing.T) {
 }
 
 func TestIntegration_Lob_ServiceFailure(t *testing.T) {
-	suite := SetupMailProviderTest(t, config.MailProviderLob)
+	suite := SetupMailProviderTest(t)
 
 	suite.mockMail.Reset()
 	suite.mockMail.ShouldFail = true
@@ -878,7 +826,7 @@ func TestLobService_BasicAuth_Header(t *testing.T) {
 // =============================================================================
 
 func TestE2E_Lob_CompleteVerificationFlow(t *testing.T) {
-	suite := SetupMailProviderTest(t, config.MailProviderLob)
+	suite := SetupMailProviderTest(t)
 
 	suite.mockMail.Reset()
 	suite.mockMapbox.Reset()

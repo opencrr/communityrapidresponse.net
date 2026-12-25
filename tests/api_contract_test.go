@@ -72,7 +72,7 @@ func SetupAPIContractTest(t *testing.T) *APIContractTestSuite {
 	}
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
-	mockPostgrid := mocks.NewMockPostgridService()
+	mockMail := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 
 	emailCfg := &config.EmailConfig{Backend: config.EmailBackendMock, Enabled: false}
@@ -95,7 +95,7 @@ func SetupAPIContractTest(t *testing.T) *APIContractTestSuite {
 	regionHandler := handlers.NewRegionHandler(regionRepo, userRepo, mockMapbox, nil)
 	verificationHandler := handlers.NewVerificationHandler(
 		nil, verifyRepo, userRepo, regionRepo,
-		mockPostgrid, mockMapbox, nil,
+		mockMail, mockMapbox, nil,
 	)
 	adminHandler := handlers.NewAdminHandler(userRepo, regionRepo, nil)
 

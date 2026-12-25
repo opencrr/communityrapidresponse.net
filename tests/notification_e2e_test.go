@@ -141,7 +141,7 @@ func SetupNotificationE2ETest(t *testing.T) *NotificationE2ETestSuite {
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
 	// Create mock services for testing
-	mockPostgrid := mocks.NewMockPostgridService()
+	mockMail := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 
 	// Create handlers with notification service
@@ -149,7 +149,7 @@ func SetupNotificationE2ETest(t *testing.T) *NotificationE2ETestSuite {
 	regionHandler := handlers.NewRegionHandler(regionRepo, userRepo, mockMapbox, nil)
 	verificationHandler := handlers.NewVerificationHandler(
 		nil, verifyRepo, userRepo, regionRepo,
-		mockPostgrid, mockMapbox, nil,
+		mockMail, mockMapbox, nil,
 	)
 	verificationHandler.SetNotificationService(notificationService)
 
@@ -502,8 +502,8 @@ func TestE2E_PostcardVerification_TriggersNotification(t *testing.T) {
 
 	// Create a verification request
 	_, err := suite.db.ExecContext(ctx, `
-		INSERT INTO verification_requests (id, user_id, verification_code, status, region_id, postgrid_request_id, boundary_type, boundary_name, boundary_state, created_at, expires_at)
-		VALUES (?, ?, ?, 'pending', ?, 'test-postgrid-id', 'neighborhood', 'Test Neighborhood', 'NY', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY))
+		INSERT INTO verification_requests (id, user_id, verification_code, status, region_id, postcard_request_id, boundary_type, boundary_name, boundary_state, created_at, expires_at)
+		VALUES (?, ?, ?, 'pending', ?, 'test-postcard-id', 'neighborhood', 'Test Neighborhood', 'NY', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY))
 	`, "e2e-verify-request", user.ID, "a1b2c3d4e5f6a7b8", region.ID)
 	if err != nil {
 		t.Fatalf("Failed to create verification request: %v", err)

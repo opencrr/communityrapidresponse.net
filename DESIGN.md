@@ -212,8 +212,8 @@ The seeder reads NCES CSV data and creates `school_districts` and `schools` reco
     ┌────┴────┬──────────────┐
     ▼         ▼              ▼
 ┌─────────┐ ┌──────────┐ ┌──────────┐
-│ MariaDB │ │Postgrid  │ │  Signal  │
-│(Spatial)│ │   API    │ │ (Groups) │
+│ MariaDB │ │ Lob API  │ │  Signal  │
+│(Spatial)│ │          │ │ (Groups) │
 └──────────┘ └──────────┘ └──────────┘
 ```
 
@@ -223,7 +223,7 @@ The seeder reads NCES CSV data and creates `school_districts` and `schools` reco
 - **Database**: MariaDB with spatial extensions
 - **Frontend**: Standard HTML/CSS/JavaScript (progressive enhancement)
 - **Mapping**: Mapbox GL JS (map display, geocoding, polygon drawing)
-- **Address Validation & Mail**: Postgrid API (address verification, standardization, and postcard delivery)
+- **Address Validation & Mail**: Lob API (address verification, standardization, and postcard delivery)
 - **Hosting**: Cloud VPS
 - **External Integration**: Signal (via invite links, no API integration)
 
@@ -246,7 +246,7 @@ Community Rapid Response uses Mapbox for all geographic visualization and intera
 
 2. **Address Verification UI**
    - **Privacy notice displayed prominently**: "Your address is never stored in our system. It is only used once to mail your verification postcard."
-   - User enters address in search box (Postgrid autocomplete)
+   - User enters address in search box (standard browser autocomplete)
    - Mapbox Geocoding API converts to coordinates
    - Map centers on location with marker
    - System highlights which existing region contains the address
@@ -289,30 +289,29 @@ Community Rapid Response uses Mapbox for all geographic visualization and intera
 - Monitor usage; implement caching for repeated geocoding requests
 - Consider self-hosted tile server for high-volume self-hosted deployments
 
-### Postgrid Integration
+### Lob Integration
 
-Community Rapid Response uses Postgrid for address validation and postcard delivery. **Addresses are never stored in our database** - they exist only in memory during the verification request and are sent directly to Postgrid.
+Community Rapid Response uses Lob for address validation and postcard delivery. **Addresses are never stored in our database** - they exist only in memory during the verification request and are sent directly to Lob.
 
-**Postgrid Services Used:**
-- **Address Verification API**: Validates addresses before postcard mailing
-- **Address Autocomplete API**: Real-time address suggestions during input
-- **Print & Mail API**: Postcard delivery for verification codes
+**Lob Services Used:**
+- **US Verification API** (`/us_verifications`): Validates addresses before postcard mailing
+- **Postcards API** (`/postcards`): Postcard delivery for verification codes
 
 **Privacy-First Address Flow:**
 
-All address processing happens in a single API request. The address exists only in server memory, is validated, and is immediately sent to Postgrid for mailing. We store only tracking information (postgrid_request_id), never the address itself.
+All address processing happens in a single API request. The address exists only in server memory, is validated, and is immediately sent to Lob for mailing. We store only tracking information (postcard_request_id), never the address itself.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │  Single Request - Address in Memory Only                    │
 │                                                             │
 │  1. Receive address from user                               │
-│  2. Postgrid: Validate (reject PO Box/CMRA)                │
+│  2. Lob: Validate (reject PO Box/CMRA)                     │
 │  3. Mapbox: Geocode → coordinates + city/county boundary   │
 │  4. Validate coordinates within claimed region              │
 │  5. Generate verification code                              │
-│  6. Postgrid: Send postcard (address goes to Postgrid)     │
-│  7. Store: code, region, boundary info, postgrid_request_id│
+│  6. Lob: Send postcard (address goes to Lob)               │
+│  7. Store: code, region, boundary info, postcard_request_id│
 │  8. Address DISCARDED from memory - never written to DB    │
 │                                                             │
 └─────────────────────────────────────────────────────────────┘
@@ -322,7 +321,7 @@ All address processing happens in a single API request. The address exists only 
 - Verification code
 - Region ID
 - City/county boundary info (not specific address)
-- Postgrid request ID (for delivery tracking)
+- Postcard request ID (Lob reference, for delivery tracking)
 
 **What We NEVER Store:**
 - Street address
@@ -332,11 +331,11 @@ All address processing happens in a single API request. The address exists only 
 **Address Validation Steps:**
 
 1. **User enters address**
-   - Frontend uses Postgrid Address Autocomplete for suggestions
+   - Frontend uses standard browser autocomplete
    - User selects or confirms address
    - UI displays: "Your address is never stored in our system"
 
-2. **Backend validation via Postgrid Address Verification API**
+2. **Backend validation via Lob US Verification API**
    - Validates address exists and is deliverable
    - Standardizes address format (USPS standards)
    - Returns address metadata including delivery type
@@ -366,25 +365,8 @@ All address processing happens in a single API request. The address exists only 
 | General Delivery | Temporary mail holding, not residence |
 | Undeliverable | Cannot receive mail |
 
-**Postgrid API Response Example:**
-```json
-{
-  "status": "verified",
-  "deliverability": "deliverable",
-  "address_type": "residential",
-  "cmra": false,
-  "standardized_address": {
-    "line1": "123 MAIN ST",
-    "line2": "APT 4B",
-    "city": "SAN FRANCISCO",
-    "state": "CA",
-    "postal_code": "94102-1234"
-  }
-}
-```
-
 **Fallback for Manual Mailing:**
-- When Postgrid is unavailable, queue address for manual review
+- When Lob is unavailable, queue address for manual review
 - Application managers can manually validate and mail postcards
 - Track manual mailings in `verification_requests` table
 
@@ -502,15 +484,15 @@ CREATE TABLE admin_boundaries (
 #### verification_requests
 ```sql
 -- NOTE: Address is NEVER stored. It exists only in memory during the verification request,
--- then is sent directly to Postgrid for mailing. We only store tracking information.
+-- then is sent directly to Lob for mailing. We only store tracking information.
 CREATE TABLE verification_requests (
     id CHAR(36) PRIMARY KEY,
     user_id CHAR(36) NOT NULL,
     region_id CHAR(36),
     verification_code VARCHAR(32) UNIQUE NOT NULL,
-    -- NO ADDRESS FIELDS - address is never persisted, only passed through to Postgrid
+    -- NO ADDRESS FIELDS - address is never persisted, only passed through to Lob
     status VARCHAR(50) NOT NULL DEFAULT 'pending', -- 'pending', 'mailed', 'verified', 'expired'
-    postgrid_request_id VARCHAR(255) NOT NULL, -- Track Postgrid API call (required for delivery status)
+    postcard_request_id VARCHAR(255) NOT NULL, -- Track Lob postcard (migration 059 renamed this column) (required for delivery status)
     -- Store boundary info for granting admin rights upon verification
     boundary_type VARCHAR(50) NOT NULL, -- 'city', 'town', 'county'
     boundary_name VARCHAR(255) NOT NULL,
@@ -1174,7 +1156,7 @@ Returns full geometry for authorized boundaries (used by frontend to display bou
 
 **POST /api/v1/verification/postcard/request**
 
-**Privacy Note:** The address in this request is processed in memory only. It is validated, geocoded, and sent directly to Postgrid for mailing. The address is NEVER stored in our database.
+**Privacy Note:** The address in this request is processed in memory only. It is validated, geocoded, and sent directly to Lob for mailing. The address is NEVER stored in our database.
 
 ```json
 Request:
@@ -1247,11 +1229,11 @@ Response: 400 (address outside region)
 
 **Address Validation Rules:**
 - Address is processed in memory only and NEVER stored in our database
-- Address must pass Postgrid verification (deliverable status)
+- Address must pass Lob verification (deliverable status)
 - PO Boxes are not allowed (`address_type: "po_box"`)
 - CMRA addresses are not allowed (`cmra: true`)
 - Address must fall within the claimed geographic region
-- Address is sent directly to Postgrid; we only store tracking ID
+- Address is sent directly to Lob; we only store tracking ID
 
 **POST /api/v1/verification/postcard/verify**
 ```json
@@ -2106,18 +2088,18 @@ Response: 200 (declined)
 
 **Privacy Guarantee: Your address is NEVER stored in our database.**
 
-The entire address validation, geocoding, and postcard mailing happens in a single request. The address exists only in server memory and is discarded immediately after the postcard is sent to Postgrid.
+The entire address validation, geocoding, and postcard mailing happens in a single request. The address exists only in server memory and is discarded immediately after the postcard is sent to Lob.
 
 1. **User initiates verification**
    - UI displays prominent notice: "Your address is never stored in our system"
-   - User enters physical address in search box (with Postgrid autocomplete)
+   - User enters physical address in search box (with standard browser autocomplete)
    - Mapbox Geocoding API converts address to coordinates
    - Map centers on location; system identifies containing region(s)
    - User confirms the detected region or selects from overlapping regions
    - UI displays confirmation: "Your address will only be used to mail your verification postcard and will not be saved"
 
 2. **Single backend request processes address (in memory only)**
-   - **Postgrid validation:**
+   - **Lob validation:**
      - Reject if PO Box (`address_type: "po_box"`)
      - Reject if CMRA (`cmra: true`, e.g., UPS Store mailbox)
      - Reject if undeliverable
@@ -2134,16 +2116,16 @@ The entire address validation, geocoding, and postcard mailing happens in a sing
      - Verify coordinates fall within claimed region (MariaDB Spatial `ST_Contains`)
    - **Generate verification code:**
      - Create unique 8-character alphanumeric code
-   - **Send postcard immediately via Postgrid Print & Mail API:**
-     - Address sent directly to Postgrid (not stored by us)
-     - Receive `postgrid_request_id` for tracking
+   - **Send postcard immediately via Lob Postcards API:**
+     - Address sent directly to Lob (not stored by us)
+     - Receive postcard request ID for tracking (`postcard_request_id`)
 
 3. **Store tracking record (NO address)**
    - Save to `verification_requests` table:
      - Verification code
      - User ID, Region ID
      - City/county boundary info (not specific address)
-     - Postgrid request ID
+     - Postcard request ID
      - Expiration (30 days)
    - **Address is discarded from memory - never written to database**
 
@@ -2597,7 +2579,7 @@ modification or other out-of-band means.
 1. **Zero Address Storage**
    - **Addresses are NEVER written to our database** - not even temporarily
    - Address exists only in server memory during the verification request
-   - Address is sent directly to Postgrid for mailing, then discarded from memory
+   - Address is sent directly to Lob for mailing, then discarded from memory
    - Even database administrators cannot retrieve user addresses
    - UI explicitly communicates this to users before they submit
 
@@ -2612,7 +2594,7 @@ modification or other out-of-band means.
    |--------|------------|
    | City/county name | Street address |
    | Region membership | Apartment/unit number |
-   | Postgrid tracking ID | GPS coordinates |
+   | Postcard tracking ID | GPS coordinates |
    | Verification code | Specific location |
 
 4. **Audit Logging**
@@ -2737,16 +2719,16 @@ modification or other out-of-band means.
 - [ ] Mapbox Geocoding integration for address lookup
 - [ ] Mapbox Draw integration for region polygon creation
 - [ ] Region-restricted region creation (MariaDB Spatial ST_Contains validation)
-- [ ] Postgrid Address Verification API integration
+- [ ] Lob US Verification API integration
 - [ ] PO Box and CMRA address rejection logic
 - [ ] Address standardization (USPS format)
-- [ ] Postgrid Print & Mail API integration for postcard delivery
+- [ ] Lob Postcards API integration for postcard delivery
 - [ ] Basic geographic region CRUD with MariaDB Spatial
 - [ ] Simple web UI for registration and verification
 - [ ] Admin dashboard for region management with admin regions overlay
 
 **Deliverables**:
-- Working postcard verification with Postgrid address validation
+- Working postcard verification with Lob address validation
 - PO Box and CMRA addresses rejected with clear error messages
 - Automatic admin rights for verified region upon successful verification
 - Interactive map showing admin's regions for creation boundaries
@@ -2841,7 +2823,7 @@ modification or other out-of-band means.
    - How to handle disputed boundaries?
 
 2. **Postcard Fallback**
-   - When Postgrid unavailable, manual mailing workflow?
+   - When Lob unavailable, manual mailing workflow?
    - Admin interface for tracking manual mailings?
 
 3. **Signal Group Limits**
@@ -2899,7 +2881,7 @@ modification or other out-of-band means.
 - [Mapbox Geocoding API](https://docs.mapbox.com/api/search/geocoding/)
 - [Mapbox Boundaries API](https://docs.mapbox.com/data/boundaries/)
 - [Mapbox Draw Plugin](https://github.com/mapbox/mapbox-gl-draw)
-- [Postgrid API Documentation](https://docs.postgrid.com/)
+- [Lob API Documentation](https://docs.lob.com/)
 - [Signal Group Links](https://support.signal.org/hc/en-us/articles/360007319331-Group-chats)
 - [MariaDB Spatial Documentation](https://mariadb.com/kb/en/geographic-geometric-features/)
 - [MariaDB Data-at-Rest Encryption](https://mariadb.com/kb/en/data-at-rest-encryption/)

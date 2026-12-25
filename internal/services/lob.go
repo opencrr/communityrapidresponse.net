@@ -80,9 +80,43 @@ func (s *LobService) shouldUseMockMode() bool {
 	return s.isTestKey() && s.isRealLobAPI()
 }
 
+// returnAddress holds the configured return address for postcards
+type returnAddress struct {
+	Name    string
+	Line1   string
+	City    string
+	State   string
+	Zip     string
+	Country string
+}
+
+// AddressValidationResult represents the result of address validation
+type AddressValidationResult struct {
+	IsDeliverable       bool
+	Deliverability      string
+	IsPOBox             bool
+	IsCMRA              bool
+	IsCommercial        bool   // true if address is a business/commercial address
+	AddressType         string // "residential", "commercial", or empty if unknown
+	Reason              string
+	StandardizedAddress *models.Address
+}
+
+// isPOBoxAddress checks if an address line contains a PO Box pattern
+func isPOBoxAddress(line string) bool {
+	normalized := strings.ToLower(line)
+	// Remove periods and extra spaces for normalization
+	normalized = strings.ReplaceAll(normalized, ".", "")
+	normalized = strings.ReplaceAll(normalized, "  ", " ")
+	// Check various patterns: "po box", "pobox", "p o box"
+	return strings.Contains(normalized, "po box") ||
+		strings.Contains(normalized, "pobox") ||
+		strings.Contains(normalized, "p o box")
+}
+
 // ValidateAddress validates an address using Lob US Verification API
 // NOTE: Address is processed in memory only and NEVER stored by our system
-// Lob retains data for 90 days then auto-deletes (better than Postgrid's indefinite retention)
+// Lob retains data for 90 days then auto-deletes
 func (s *LobService) ValidateAddress(ctx context.Context, address *models.Address) (*AddressValidationResult, error) {
 	if span := appSentry.StartSpan(ctx, "http.client", "POST lob /us_verifications"); span != nil {
 		defer span.Finish()

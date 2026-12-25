@@ -75,14 +75,14 @@ func SetupCSRFTest(t *testing.T) *CSRFTestSuite {
 	}
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
-	mockPostgrid := mocks.NewMockPostgridService()
+	mockMail := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 
 	authHandler := handlers.NewAuthHandler(userRepo, jwtAuth)
 	regionHandler := handlers.NewRegionHandler(regionRepo, userRepo, mockMapbox, nil)
 	verificationHandler := handlers.NewVerificationHandler(
 		nil, verifyRepo, userRepo, regionRepo,
-		mockPostgrid, mockMapbox, nil,
+		mockMail, mockMapbox, nil,
 	)
 	adminHandler := handlers.NewAdminHandler(userRepo, regionRepo, nil)
 

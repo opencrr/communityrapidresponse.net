@@ -17,7 +17,7 @@ see [CLAUDE.md](../CLAUDE.md).
 | Driver       | `github.com/go-sql-driver/mysql`                    |
 | Frontend     | Server-rendered HTML + vanilla JS (progressive enhancement) |
 | Mapping      | Mapbox GL JS, Mapbox Geocoding/Tile APIs, Mapbox Draw |
-| Address & mail | Postgrid or Lob (selected via `MAIL_PROVIDER`)    |
+| Address & mail | Lob                                               |
 | Email        | SendGrid, SMTP, or mock (selected via `EMAIL_BACKEND`) |
 | Observability| Sentry (`github.com/getsentry/sentry-go`), structured logs |
 | Build/Dev    | Docker Compose, [`justfile`](../justfile), `air` for hot reload |
@@ -34,7 +34,7 @@ internal/
   handlers/           # HTTP handlers + router.go
   middleware/         # JWT auth, CORS, CSRF, rate-limit, security headers, recoverer
   models/             # domain types
-  services/           # external integrations: mapbox, postgrid/lob, email, mfa, nces, ratelimit, notification
+  services/           # external integrations: mapbox, lob, email, mfa, nces, ratelimit, notification
   logging/            # structured logger
   sentry/             # Sentry initialization
   mocks/              # mock implementations for tests
@@ -73,7 +73,7 @@ against a protected resource endpoint and vice versa.
 
 Two independent verification paths, both required to become an admin:
 
-1. **Postcard verification** — physical mail through Postgrid/Lob to a real
+1. **Postcard verification** — physical mail through Lob to a real
    address. Address is never persisted (see "Zero address storage" below). On
    success, the user gains read-only access in their region.
 2. **Vouch verification** — two existing fully-verified users from a shared
@@ -147,7 +147,7 @@ Schools (sourced from NCES) and school districts run in parallel to regions:
 ## Data Flow: Verification (Zero Address Storage)
 
 ```
-[User] --address--> [API] -> [Postgrid/Lob validate]
+[User] --address--> [API] -> [Lob validate]
                              |--reject PO Box/CMRA
                              v
                        [Mapbox geocode]
@@ -158,7 +158,7 @@ Schools (sourced from NCES) and school districts run in parallel to regions:
                              v
        [Create pending user_regions entries at each level]
                              v
-              [Postgrid/Lob mails postcard with one-time code]
+              [Lob mails postcard with one-time code]
                              v
               [Address dropped from memory — never written to DB]
 
@@ -167,7 +167,7 @@ Later:
 ```
 
 The DB never sees a street address. Only city/county/state names, region
-boundaries (from OpenStreetMap via Mapbox), and a Postgrid/Lob tracking ID are
+boundaries (from OpenStreetMap via Mapbox), and a Lob tracking ID are
 persisted.
 
 ## Spatial Storage Notes

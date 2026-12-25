@@ -47,7 +47,7 @@ The following are in scope:
 
 The following are explicitly **out of scope**:
 
-- Third-party providers we integrate with (Mapbox, Postgrid/Lob, SendGrid, Signal).
+- Third-party providers we integrate with (Mapbox, Lob, SendGrid, Signal).
   Please report issues there to the upstream vendor.
 - Denial-of-service attacks, volumetric attacks, or social engineering against
   maintainers or users.
@@ -64,7 +64,7 @@ This is a short summary of the controls in place. See [DESIGN.md](DESIGN.md) and
 
 - **Zero address storage**: Street addresses, apartment numbers, and precise GPS
   coordinates are never persisted. Addresses live in memory only for the lifetime
-  of a verification request, are sent to the mailing provider (Postgrid/Lob), and
+  of a verification request, are sent to the mailing provider (Lob), and
   are then discarded.
 - **MFA**: TOTP-based MFA is mandatory in production. MFA secrets are encrypted
   with AES-256-GCM before being written to the database.
@@ -80,7 +80,7 @@ This is a short summary of the controls in place. See [DESIGN.md](DESIGN.md) and
 - **Rate limiting**: Per-IP global limits plus tighter limits on `login`,
   `register`, `forgot-password`, `reset-password`, and `resend-verification`.
   Verification (3/30d) and vouches (10/month) are also rate-limited.
-- **Address validation**: Postgrid/Lob rejects PO Boxes and CMRA addresses; only
+- **Address validation**: Lob rejects PO Boxes and CMRA addresses; only
   residential/business street addresses are accepted.
 - **Email content**: Sensitive material (invite links, verification codes,
   addresses) is **never** included in emails. Notifications instruct users to log

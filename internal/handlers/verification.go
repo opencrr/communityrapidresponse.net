@@ -33,7 +33,7 @@ type VerificationHandler struct {
 	verificationRepo    *database.VerificationRepository
 	userRepo            *database.UserRepository
 	regionRepo          *database.RegionRepository
-	postgridService     services.PostgridServiceInterface
+	mailService         services.PostgridServiceInterface
 	mapboxService       services.MapboxServiceInterface
 	auditRepo           *database.AuditRepository
 	notificationService NotificationServiceInterface
@@ -48,7 +48,7 @@ func NewVerificationHandler(
 	verificationRepo *database.VerificationRepository,
 	userRepo *database.UserRepository,
 	regionRepo *database.RegionRepository,
-	postgridService services.PostgridServiceInterface,
+	mailService services.PostgridServiceInterface,
 	mapboxService services.MapboxServiceInterface,
 	auditRepo *database.AuditRepository,
 ) *VerificationHandler {
@@ -57,7 +57,7 @@ func NewVerificationHandler(
 		verificationRepo: verificationRepo,
 		userRepo:         userRepo,
 		regionRepo:       regionRepo,
-		postgridService:  postgridService,
+		mailService:      mailService,
 		mapboxService:    mapboxService,
 		auditRepo:        auditRepo,
 	}
@@ -121,11 +121,11 @@ func (h *VerificationHandler) RequestPostcardVerification(w http.ResponseWriter,
 		return
 	}
 
-	// Step 1: Validate address with Postgrid (address in memory only)
-	validationResult, err := h.postgridService.ValidateAddress(r.Context(), &req.Address)
+	// Step 1: Validate address with Lob (address in memory only)
+	validationResult, err := h.mailService.ValidateAddress(r.Context(), &req.Address)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "postgrid address validation failed", "error", err)
-		_ = appSentry.CaptureErrorWithContext(r.Context(), err, "component", "postgrid", "operation", "address_validation")
+		slog.ErrorContext(r.Context(), "address validation failed", "error", err)
+		_ = appSentry.CaptureErrorWithContext(r.Context(), err, "component", "mail", "operation", "address_validation")
 		writeError(w, http.StatusBadGateway, "address_validation_failed", "Failed to validate address")
 		return
 	}
@@ -267,13 +267,13 @@ func (h *VerificationHandler) RequestPostcardVerification(w http.ResponseWriter,
 	// Step 5: Atomic rate-limit check + insert BEFORE sending postcard.
 	// The FOR UPDATE lock serializes concurrent requests per user, preventing
 	// race conditions even across multiple application instances.
-	// We insert with a placeholder postgrid_request_id and update it after sending.
+	// We insert with a placeholder postcard_request_id and update it after sending.
 	verificationReq := &models.VerificationRequest{
 		UserID:            claims.UserID,
 		RegionID:          &regionID,
 		VerificationCode:  code,
 		Status:            models.VerificationStatusMailed,
-		PostgridRequestID: "pending",
+		PostcardRequestID: "pending",
 		BoundaryType:      geocodeResult.BoundaryType,
 		BoundaryName:      geocodeResult.BoundaryName,
 		BoundaryState:     geocodeResult.BoundaryState,
@@ -306,23 +306,23 @@ func (h *VerificationHandler) RequestPostcardVerification(w http.ResponseWriter,
 		}
 	}
 
-	// Step 6: Send postcard via Postgrid (address sent to Postgrid, not stored by us)
-	postgridRequestID, err := h.postgridService.SendPostcard(r.Context(), &req.Address, code, postcardRef)
+	// Step 6: Send postcard via Lob (address sent to Lob, not stored by us)
+	postcardRequestID, err := h.mailService.SendPostcard(r.Context(), &req.Address, code, postcardRef)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "postgrid postcard sending failed", "error", err)
-		_ = appSentry.CaptureErrorWithContext(r.Context(), err, "component", "postgrid", "operation", "send_postcard")
+		slog.ErrorContext(r.Context(), "postcard sending failed", "error", err)
+		_ = appSentry.CaptureErrorWithContext(r.Context(), err, "component", "mail", "operation", "send_postcard")
 		// Clean up the reserved row since the postcard was never sent
 		_ = h.verificationRepo.Delete(r.Context(), verificationReq.ID)
 		writeError(w, http.StatusBadGateway, "mail_service_error", "Failed to send verification postcard")
 		return
 	}
 
-	// Step 7: Update the verification request with the real postgrid_request_id.
+	// Step 7: Update the verification request with the real postcard_request_id.
 	// Non-fatal: the postcard was sent and the DB row exists, so the user's
 	// verification flow works regardless. Nothing branches on this column's value.
-	if err := h.verificationRepo.UpdatePostgridRequestID(r.Context(), verificationReq.ID, postgridRequestID); err != nil {
-		slog.ErrorContext(r.Context(), "failed to update postgrid_request_id", "verification_id", verificationReq.ID, "error", err)
-		_ = appSentry.CaptureErrorWithContext(r.Context(), err, "component", "verification", "operation", "update_postgrid_id")
+	if err := h.verificationRepo.UpdatePostcardRequestID(r.Context(), verificationReq.ID, postcardRequestID); err != nil {
+		slog.ErrorContext(r.Context(), "failed to update postcard_request_id", "verification_id", verificationReq.ID, "error", err)
+		_ = appSentry.CaptureErrorWithContext(r.Context(), err, "component", "verification", "operation", "update_postcard_request_id")
 	}
 
 	// Audit log: postcard requested

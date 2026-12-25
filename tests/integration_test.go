@@ -29,7 +29,7 @@ type IntegrationTestSuite struct {
 	verifyRepo      *database.VerificationRepository
 	groupRepo       *database.SignalGroupRepository
 	jwtAuth         *middleware.JWTAuth
-	mockPostgrid    *mocks.MockPostgridService
+	mockMail    *mocks.MockMailService
 	mockMapbox      *mocks.MockMapboxService
 }
 
@@ -79,7 +79,7 @@ func SetupIntegrationTest(t *testing.T) *IntegrationTestSuite {
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
 	// Create mock services
-	mockPostgrid := mocks.NewMockPostgridService()
+	mockMail := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 
 	// Create handlers with mock services
@@ -87,7 +87,7 @@ func SetupIntegrationTest(t *testing.T) *IntegrationTestSuite {
 	regionHandler := handlers.NewRegionHandler(regionRepo, userRepo, mockMapbox, nil)
 	verificationHandler := handlers.NewVerificationHandler(
 		nil, verifyRepo, userRepo, regionRepo,
-		mockPostgrid, mockMapbox, nil,
+		mockMail, mockMapbox, nil,
 	)
 	adminHandler := handlers.NewAdminHandler(userRepo, regionRepo, nil)
 
@@ -125,7 +125,7 @@ func SetupIntegrationTest(t *testing.T) *IntegrationTestSuite {
 		verifyRepo:      verifyRepo,
 		groupRepo:       groupRepo,
 		jwtAuth:         jwtAuth,
-		mockPostgrid:    mockPostgrid,
+		mockMail:    mockMail,
 		mockMapbox:      mockMapbox,
 	}
 
@@ -238,13 +238,13 @@ func TestIntegration_VerificationFlow_Success(t *testing.T) {
 	suite := SetupIntegrationTest(t)
 
 	// Reset mocks
-	suite.mockPostgrid.Reset()
+	suite.mockMail.Reset()
 	suite.mockMapbox.Reset()
 
 	// Configure mock responses
-	suite.mockPostgrid.DefaultDeliverable = true
-	suite.mockPostgrid.DefaultIsPOBox = false
-	suite.mockPostgrid.DefaultIsCMRA = false
+	suite.mockMail.DefaultDeliverable = true
+	suite.mockMail.DefaultIsPOBox = false
+	suite.mockMail.DefaultIsCMRA = false
 
 	suite.mockMapbox.DefaultBoundaryType = "city"
 	suite.mockMapbox.DefaultBoundaryName = "San Francisco"
@@ -279,19 +279,19 @@ func TestIntegration_VerificationFlow_Success(t *testing.T) {
 		defer func() { _ = resp.Body.Close() }()
 
 		// Check that services were called
-		if len(suite.mockPostgrid.ValidateAddressCalls) == 0 {
+		if len(suite.mockMail.ValidateAddressCalls) == 0 {
 			t.Error("Expected ValidateAddress to be called")
 		}
 		if len(suite.mockMapbox.GeocodeAddressCalls) == 0 {
 			t.Error("Expected GeocodeAddress to be called")
 		}
-		if len(suite.mockPostgrid.SendPostcardCalls) == 0 {
+		if len(suite.mockMail.SendPostcardCalls) == 0 {
 			t.Error("Expected SendPostcard to be called")
 		}
 
 		// Verify the address was passed correctly
-		if len(suite.mockPostgrid.ValidateAddressCalls) > 0 {
-			call := suite.mockPostgrid.ValidateAddressCalls[0]
+		if len(suite.mockMail.ValidateAddressCalls) > 0 {
+			call := suite.mockMail.ValidateAddressCalls[0]
 			if call.Address.Line1 != "123 Main St" {
 				t.Errorf("Expected address line1 '123 Main St', got '%s'", call.Address.Line1)
 			}
@@ -303,12 +303,12 @@ func TestIntegration_VerificationFlow_POBoxRejected(t *testing.T) {
 	suite := SetupIntegrationTest(t)
 
 	// Reset mocks
-	suite.mockPostgrid.Reset()
+	suite.mockMail.Reset()
 	suite.mockMapbox.Reset()
 
 	// Configure mock to detect PO Box
-	suite.mockPostgrid.DefaultDeliverable = true
-	suite.mockPostgrid.DefaultIsPOBox = true // Force PO Box detection
+	suite.mockMail.DefaultDeliverable = true
+	suite.mockMail.DefaultIsPOBox = true // Force PO Box detection
 
 	// Register user, make vouch-verified, then re-login for updated token
 	userID, _ := suite.registerUser("poboxuser", "pobox@test.com", "securepassword123")
@@ -356,11 +356,11 @@ func TestIntegration_VerificationFlow_CMRARejected(t *testing.T) {
 	suite := SetupIntegrationTest(t)
 
 	// Reset mocks
-	suite.mockPostgrid.Reset()
+	suite.mockMail.Reset()
 
 	// Configure mock to detect CMRA
-	suite.mockPostgrid.DefaultDeliverable = true
-	suite.mockPostgrid.DefaultIsCMRA = true
+	suite.mockMail.DefaultDeliverable = true
+	suite.mockMail.DefaultIsCMRA = true
 
 	// Register user, make vouch-verified, then re-login for updated token
 	userID, _ := suite.registerUser("cmrauser", "cmra@test.com", "securepassword123")
@@ -402,11 +402,11 @@ func TestIntegration_VerificationFlow_CommercialRejected(t *testing.T) {
 	suite := SetupIntegrationTest(t)
 
 	// Reset mocks
-	suite.mockPostgrid.Reset()
+	suite.mockMail.Reset()
 
 	// Configure mock to detect commercial address
-	suite.mockPostgrid.DefaultDeliverable = true
-	suite.mockPostgrid.DefaultIsCommercial = true
+	suite.mockMail.DefaultDeliverable = true
+	suite.mockMail.DefaultIsCommercial = true
 
 	// Register user, make vouch-verified, then re-login for updated token
 	userID, _ := suite.registerUser("commercialuser", "commercial@test.com", "securepassword123")
@@ -455,10 +455,10 @@ func TestIntegration_VerificationFlow_UndeliverableRejected(t *testing.T) {
 	suite := SetupIntegrationTest(t)
 
 	// Reset mocks
-	suite.mockPostgrid.Reset()
+	suite.mockMail.Reset()
 
 	// Configure mock to return undeliverable
-	suite.mockPostgrid.DefaultDeliverable = false
+	suite.mockMail.DefaultDeliverable = false
 
 	// Register user, make vouch-verified, then re-login for updated token
 	userID, _ := suite.registerUser("undelivuser", "undeliv@test.com", "securepassword123")
@@ -498,11 +498,11 @@ func TestIntegration_VerificationFlow_ServiceFailure(t *testing.T) {
 	suite := SetupIntegrationTest(t)
 
 	// Reset mocks
-	suite.mockPostgrid.Reset()
+	suite.mockMail.Reset()
 
 	// Configure mock to fail
-	suite.mockPostgrid.ShouldFail = true
-	suite.mockPostgrid.FailError = fmt.Errorf("postgrid service unavailable")
+	suite.mockMail.ShouldFail = true
+	suite.mockMail.FailError = fmt.Errorf("mail service unavailable")
 
 	// Register user, make vouch-verified, then re-login for updated token
 	userID, _ := suite.registerUser("failuser", "fail@test.com", "securepassword123")
@@ -544,7 +544,7 @@ func TestIntegration_MockServiceTracking(t *testing.T) {
 	suite := SetupIntegrationTest(t)
 
 	// Reset mocks
-	suite.mockPostgrid.Reset()
+	suite.mockMail.Reset()
 	suite.mockMapbox.Reset()
 
 	// Register user, make vouch-verified, then re-login for updated token
@@ -577,8 +577,8 @@ func TestIntegration_MockServiceTracking(t *testing.T) {
 		_ = resp.Body.Close()
 
 		// Verify call tracking
-		if len(suite.mockPostgrid.ValidateAddressCalls) != 1 {
-			t.Errorf("Expected 1 ValidateAddress call, got %d", len(suite.mockPostgrid.ValidateAddressCalls))
+		if len(suite.mockMail.ValidateAddressCalls) != 1 {
+			t.Errorf("Expected 1 ValidateAddress call, got %d", len(suite.mockMail.ValidateAddressCalls))
 		}
 
 		if len(suite.mockMapbox.GeocodeAddressCalls) != 1 {
@@ -586,12 +586,12 @@ func TestIntegration_MockServiceTracking(t *testing.T) {
 		}
 
 		// Skip further checks if no calls were made
-		if len(suite.mockPostgrid.ValidateAddressCalls) == 0 {
+		if len(suite.mockMail.ValidateAddressCalls) == 0 {
 			t.Skip("No ValidateAddress calls made, skipping detailed checks")
 		}
 
 		// Check address details were captured
-		validateCall := suite.mockPostgrid.ValidateAddressCalls[0]
+		validateCall := suite.mockMail.ValidateAddressCalls[0]
 		if validateCall.Address.Line1 != "456 Oak Ave" {
 			t.Errorf("Expected address '456 Oak Ave', got '%s'", validateCall.Address.Line1)
 		}
@@ -600,8 +600,8 @@ func TestIntegration_MockServiceTracking(t *testing.T) {
 		}
 
 		// Check postcard was sent with verification code
-		if len(suite.mockPostgrid.SendPostcardCalls) > 0 {
-			postcardCall := suite.mockPostgrid.SendPostcardCalls[0]
+		if len(suite.mockMail.SendPostcardCalls) > 0 {
+			postcardCall := suite.mockMail.SendPostcardCalls[0]
 			if postcardCall.VerificationCode == "" {
 				t.Error("Expected verification code in postcard call")
 			}
@@ -616,7 +616,7 @@ func TestIntegration_CustomMockBehavior(t *testing.T) {
 	suite := SetupIntegrationTest(t)
 
 	// Reset mocks
-	suite.mockPostgrid.Reset()
+	suite.mockMail.Reset()
 	suite.mockMapbox.Reset()
 
 	// Register user, make vouch-verified, then re-login for updated token
@@ -638,7 +638,7 @@ func TestIntegration_CustomMockBehavior(t *testing.T) {
 	t.Run("uses custom mock function", func(t *testing.T) {
 		// Set up custom behavior
 		customCalled := false
-		suite.mockPostgrid.ValidateAddressFunc = func(ctx context.Context, address *models.Address) (*services.AddressValidationResult, error) {
+		suite.mockMail.ValidateAddressFunc = func(ctx context.Context, address *models.Address) (*services.AddressValidationResult, error) {
 			customCalled = true
 			// Simulate a specific address being undeliverable
 			if address.PostalCode == "00000" {
@@ -679,13 +679,13 @@ func TestIntegration_PostcardVerification_UserAddedToCityRegion(t *testing.T) {
 	ctx := context.Background()
 
 	// Reset mocks
-	suite.mockPostgrid.Reset()
+	suite.mockMail.Reset()
 	suite.mockMapbox.Reset()
 
 	// Configure mock responses
-	suite.mockPostgrid.DefaultDeliverable = true
-	suite.mockPostgrid.DefaultIsPOBox = false
-	suite.mockPostgrid.DefaultIsCMRA = false
+	suite.mockMail.DefaultDeliverable = true
+	suite.mockMail.DefaultIsPOBox = false
+	suite.mockMail.DefaultIsCMRA = false
 
 	// Set unique coordinates to avoid conflicts with other tests
 	// Using rural Montana area: 47.0, -110.0
@@ -784,10 +784,10 @@ func TestIntegration_PostcardVerification_UserAddedToCityRegion(t *testing.T) {
 
 	t.Run("verify code adds user to city region only", func(t *testing.T) {
 		// Get the verification code from the mock
-		if len(suite.mockPostgrid.SendPostcardCalls) == 0 {
+		if len(suite.mockMail.SendPostcardCalls) == 0 {
 			t.Fatal("Expected SendPostcard to be called")
 		}
-		verificationCode := suite.mockPostgrid.SendPostcardCalls[0].VerificationCode
+		verificationCode := suite.mockMail.SendPostcardCalls[0].VerificationCode
 
 		// Verify the code
 		resp := suite.request("POST", "/api/v1/verification/postcard/verify", map[string]string{
@@ -866,13 +866,13 @@ func TestIntegration_PostcardVerification_ExistingRegionHierarchy(t *testing.T) 
 	ctx := context.Background()
 
 	// Reset mocks
-	suite.mockPostgrid.Reset()
+	suite.mockMail.Reset()
 	suite.mockMapbox.Reset()
 
 	// Configure mock responses
-	suite.mockPostgrid.DefaultDeliverable = true
-	suite.mockPostgrid.DefaultIsPOBox = false
-	suite.mockPostgrid.DefaultIsCMRA = false
+	suite.mockMail.DefaultDeliverable = true
+	suite.mockMail.DefaultIsPOBox = false
+	suite.mockMail.DefaultIsCMRA = false
 
 	// Set unique coordinates: rural Wyoming area 43.0, -108.0
 	suite.mockMapbox.DefaultLatitude = 43.0
@@ -960,10 +960,10 @@ func TestIntegration_PostcardVerification_ExistingRegionHierarchy(t *testing.T) 
 
 	t.Run("verify code adds user to existing city region", func(t *testing.T) {
 		// Get the verification code from the mock
-		if len(suite.mockPostgrid.SendPostcardCalls) == 0 {
+		if len(suite.mockMail.SendPostcardCalls) == 0 {
 			t.Fatal("Expected SendPostcard to be called")
 		}
-		verificationCode := suite.mockPostgrid.SendPostcardCalls[0].VerificationCode
+		verificationCode := suite.mockMail.SendPostcardCalls[0].VerificationCode
 
 		// Verify the code
 		resp := suite.request("POST", "/api/v1/verification/postcard/verify", map[string]string{
@@ -1091,7 +1091,7 @@ func TestIntegration_VerificationFlow_NYCLikeAddress(t *testing.T) {
 	_, _ = suite.db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE name = 'New York' AND region_type = 'state'")
 
 	// Reset and configure mocks for NYC-like address
-	suite.mockPostgrid.Reset()
+	suite.mockMail.Reset()
 	suite.mockMapbox.Reset()
 
 	// Configure mock to return NYC-like geocode result
