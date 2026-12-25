@@ -6,6 +6,8 @@ import { initSetup, completeSetup } from '../api/mfa.js';
 import { ApiError } from '../api/client.js';
 import toast from '../components/toast.js';
 import { navigate } from '../app.js';
+import { clearPendingUnlock } from '../crypto/index.js';
+import { unlockAfterMfa } from '../utils/mfaUnlock.js';
 
 let setupData = null;
 let backupCodes = null;
@@ -192,8 +194,9 @@ async function handleVerify(event) {
         const response = await completeSetup(code);
         backupCodes = response.backup_codes;
 
-        // Show backup codes
+        // Show backup codes, then unlock the key without waiting for Continue
         renderBackupCodes();
+        await unlockAfterMfa(response.user);
     } catch (error) {
         let errorMessage = 'Failed to verify code. Please try again.';
 
@@ -325,6 +328,7 @@ function handleCheckboxChange(event) {
 }
 
 export function cleanup() {
+    clearPendingUnlock();
     setupData = null;
     backupCodes = null;
 }

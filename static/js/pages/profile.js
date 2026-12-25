@@ -14,6 +14,7 @@ import { navigate } from '../app.js';
 import {
     recoverEncryptionAfterPasswordReset,
     regenerateEncryptionKeysAfterReset,
+    getKeyCounter,
 } from '../crypto/index.js';
 import { checkAndPerformRekeys } from '../crypto/rekey.js';
 import { changePasswordWithBackup } from '../crypto/passwordChange.js';
@@ -510,9 +511,9 @@ function closeRecoveryForm() {
  * GET /encryption/keys answers 404 when the account has no backup; report that to the
  * recovery helper as "no backup" rather than as a failed request.
  */
-async function getKeysOrNull() {
+async function getKeysOrNull(headers) {
     try {
-        return await getKeys();
+        return await getKeys(headers);
     } catch (error) {
         if (error instanceof ApiError && error.status === 404) {
             return null;
@@ -551,7 +552,9 @@ async function handleRecovery(event) {
     setRecoveryBusy(true);
     let awaitingConfirmation = false;
     try {
-        const result = await recoverEncryptionAfterPasswordReset(password, { getKeys: getKeysOrNull });
+        // Read before the first request so a logout or account switch meanwhile refuses the local write.
+        const counter = await getKeyCounter();
+        const result = await recoverEncryptionAfterPasswordReset(password, { getKeys: getKeysOrNull, counter });
 
         if (result.status === 'regeneration-required') {
             awaitingConfirmation = true;
@@ -644,12 +647,13 @@ async function runRegeneration(password) {
     try {
         // The rotation is only accepted against the backup it was prepared from.
         let previousBackup = null;
+        const counter = await getKeyCounter();
         try {
-            previousBackup = await getKeysOrNull();
+            previousBackup = await getKeysOrNull({ 'X-Expected-User-ID': getUser()?.id });
         } catch (error) {
             console.error('Failed to read the key backup before regenerating:', error);
         }
-        const result = await regenerateEncryptionKeysAfterReset(password, { previousBackup });
+        const result = await regenerateEncryptionKeysAfterReset(password, { previousBackup, counter });
         password = null;
         showRecoveryResult(describeRegenerationOutcome(result));
         if (result.status !== 'failure') {

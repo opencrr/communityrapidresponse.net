@@ -3,11 +3,11 @@
  * Handles routing, initialization, and page management.
  */
 
-import { store, isAuthenticated, setUser, clearUser, hasReadAccess, isAdmin, isSuperuser } from './utils/store.js';
+import { store, isAuthenticated, getUser, setUser, clearUser, hasReadAccess, isAdmin, isSuperuser } from './utils/store.js';
 import { getCurrentUser } from './api/auth.js';
 import { renderHeader } from './components/header.js';
 import { renderFooter } from './components/footer.js';
-import { hasLocalKey } from './crypto/index.js';
+import { hasLocalKey, getKeyCounter, adoptUnboundKey } from './crypto/index.js';
 import { checkAndPerformRekeys } from './crypto/rekey.js';
 
 // Page imports
@@ -98,13 +98,19 @@ async function init() {
 
     // For returning authenticated users, check for pending re-keys in background
     if (isAuthenticated()) {
-        hasLocalKey().then(hasKey => {
-            if (hasKey) {
-                checkAndPerformRekeys().catch(err => {
-                    console.error('Background re-key check failed:', err);
-                });
-            }
-        }).catch(() => {});
+        const userId = getUser()?.id;
+        // Read the counter before the first request. A key stored by an older version has no user id:
+        // bind it to this account if it matches, otherwise remove it, before anything treats it as missing.
+        getKeyCounter()
+            .then(counter => adoptUnboundKey(userId, counter))
+            .then(() => hasLocalKey(userId))
+            .then(hasKey => {
+                if (hasKey) {
+                    checkAndPerformRekeys().catch(err => {
+                        console.error('Background re-key check failed:', err);
+                    });
+                }
+            }).catch(() => {});
     }
 
     // Render initial header and footer

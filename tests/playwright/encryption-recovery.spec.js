@@ -164,7 +164,8 @@ async function serverPublicKey(page) {
 async function localPublicKey(page) {
     return page.evaluate(async () => {
         const km = await import('/static/js/crypto/keyManager.js');
-        const keypair = await km.loadFromIndexedDB();
+        const { getUser } = await import('/static/js/utils/store.js');
+        const keypair = await km.loadFromIndexedDB(getUser()?.id);
         return keypair ? km.exportPublicKey(keypair.publicKey) : null;
     });
 }
@@ -174,6 +175,9 @@ async function establishKeys(page, password) {
     return page.evaluate(async (pw) => {
         const cryptoApi = await import('/static/js/crypto/index.js');
         const encryptionApi = await import('/static/js/api/encryption.js');
+        const km = await import('/static/js/crypto/keyManager.js');
+        const { getUser } = await import('/static/js/utils/store.js');
+        const counter = await km.getKeyCounter();
         let hasBackup = true;
         try {
             await encryptionApi.getKeys();
@@ -183,9 +187,9 @@ async function establishKeys(page, password) {
         }
         if (hasBackup) {
             const previousBackup = await encryptionApi.getKeys();
-            return (await cryptoApi.regenerateEncryptionKeysAfterReset(pw, { previousBackup })).status;
+            return (await cryptoApi.regenerateEncryptionKeysAfterReset(pw, { previousBackup, counter })).status;
         }
-        return (await cryptoApi.initializeEncryption(pw)) ? 'initialized' : 'failed';
+        return (await cryptoApi.initializeEncryption(pw, { userId: getUser()?.id, counter })).status === 'created' ? 'initialized' : 'failed';
     }, password);
 }
 
