@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
@@ -963,15 +964,46 @@ func (h *GroupHandler) CreateInvitation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if req.UserID == "" {
-		writeError(w, http.StatusBadRequest, "validation_error", "User ID is required")
+	// Validate that exactly one of user_id or username is present
+	userIDProvided := req.UserID != nil && *req.UserID != ""
+	usernameProvided := req.Username != nil && strings.TrimSpace(*req.Username) != ""
+
+	if (!userIDProvided && !usernameProvided) || (userIDProvided && usernameProvided) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Provide either user_id or username, but not both")
 		return
 	}
 
-	// Verify target user exists
-	_, err = h.userRepo.GetByID(r.Context(), req.UserID)
+	// Apply rate limit: 20 invitations per hour per caller
+	if !h.checkGroupRateLimit(w, r, "create_invitation", claims.UserID, 20, 1*time.Hour) {
+		return
+	}
+
+	var targetUserID string
+	if userIDProvided {
+		targetUserID = *req.UserID
+	} else {
+		// Look up user by username
+		username := strings.TrimSpace(*req.Username)
+		user, err := h.userRepo.GetByUsername(r.Context(), username)
+		if err != nil {
+			if errors.Is(err, database.ErrUserNotFound) {
+				writeError(w, http.StatusNotFound, "user_not_found", "No user with that username.")
+				return
+			}
+			writeServerError(w, r, err, "Failed to look up user", "group", "create_invitation")
+			return
+		}
+		if user.IsBlocked || user.DeletedAt != nil {
+			writeError(w, http.StatusNotFound, "user_not_found", "No user with that username.")
+			return
+		}
+		targetUserID = user.ID
+	}
+
+	// Verify target user exists (for user_id case)
+	targetUser, err := h.userRepo.GetByID(r.Context(), targetUserID)
 	if errors.Is(err, database.ErrUserNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "User not found")
+		writeError(w, http.StatusNotFound, "user_not_found", "No user with that username.")
 		return
 	}
 	if err != nil {
@@ -979,8 +1011,14 @@ func (h *GroupHandler) CreateInvitation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Check if the user is blocked or deleted
+	if targetUser.IsBlocked || targetUser.DeletedAt != nil {
+		writeError(w, http.StatusNotFound, "user_not_found", "No user with that username.")
+		return
+	}
+
 	// Refuse to invite a banned user.
-	if blocked, blockErr := h.groupRepo.IsUserBlockedFromGroup(r.Context(), groupID, req.UserID); blockErr != nil {
+	if blocked, blockErr := h.groupRepo.IsUserBlockedFromGroup(r.Context(), groupID, targetUserID); blockErr != nil {
 		writeServerError(w, r, blockErr, "Failed to check block status", "group", "create_invitation")
 		return
 	} else if blocked {
@@ -989,7 +1027,7 @@ func (h *GroupHandler) CreateInvitation(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Check if target user is already a member
-	targetIsMember, err := h.groupRepo.IsUserMember(r.Context(), groupID, req.UserID)
+	targetIsMember, err := h.groupRepo.IsUserMember(r.Context(), groupID, targetUserID)
 	if err != nil {
 		writeServerError(w, r, err, "Failed to check membership", "group", "create_invitation")
 		return
@@ -999,7 +1037,7 @@ func (h *GroupHandler) CreateInvitation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	invitation, err := h.groupRepo.CreateInvitation(r.Context(), groupID, req.UserID, claims.UserID)
+	invitation, err := h.groupRepo.CreateInvitation(r.Context(), groupID, targetUserID, claims.UserID)
 	if err != nil {
 		if errors.Is(err, database.ErrInvitationAlreadyPending) {
 			writeError(w, http.StatusConflict, "invitation_pending", "An invitation is already pending for this user")
@@ -1013,7 +1051,7 @@ func (h *GroupHandler) CreateInvitation(w http.ResponseWriter, r *http.Request) 
 		resourceType := "group"
 		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionGroupInvitationSent, &resourceType, &groupID, map[string]interface{}{
 			"invitation_id": invitation.ID,
-			"target_user":   req.UserID,
+			"target_user":   targetUserID,
 		}), "group_invitation_sent")
 	}
 

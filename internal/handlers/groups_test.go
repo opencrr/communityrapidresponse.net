@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1510,7 +1511,8 @@ func TestGroupHandler_CreateInvitation_AdminSuccess(t *testing.T) {
 	defer suite.cleanup([]string{admin.ID, target.ID}, []string{region.ID}, []string{group.ID})
 
 	claims := suite.claimsForUser(admin)
-	invBody := models.CreateGroupInvitationRequest{UserID: target.ID}
+	targetID := target.ID
+	invBody := models.CreateGroupInvitationRequest{UserID: &targetID}
 	bodyBytes, _ := json.Marshal(invBody)
 
 	req := httptest.NewRequest("POST", "/groups/"+group.ID+"/invitations", bytes.NewReader(bodyBytes))
@@ -1562,7 +1564,8 @@ func TestGroupHandler_CreateInvitation_NonAdmin(t *testing.T) {
 	defer suite.cleanup([]string{creator.ID, outsider.ID, target.ID}, []string{region.ID}, []string{group.ID})
 
 	claims := suite.claimsForUser(outsider)
-	invBody := models.CreateGroupInvitationRequest{UserID: target.ID}
+	targetID2 := target.ID
+	invBody := models.CreateGroupInvitationRequest{UserID: &targetID2}
 	bodyBytes, _ := json.Marshal(invBody)
 
 	req := httptest.NewRequest("POST", "/groups/"+group.ID+"/invitations", bytes.NewReader(bodyBytes))
@@ -1612,7 +1615,8 @@ func TestGroupHandler_CreateInvitation_AlreadyMember(t *testing.T) {
 	defer suite.cleanup([]string{admin.ID, existingMember.ID}, []string{region.ID}, []string{group.ID})
 
 	claims := suite.claimsForUser(admin)
-	invBody := models.CreateGroupInvitationRequest{UserID: existingMember.ID}
+	existingMemberID := existingMember.ID
+	invBody := models.CreateGroupInvitationRequest{UserID: &existingMemberID}
 	bodyBytes, _ := json.Marshal(invBody)
 
 	req := httptest.NewRequest("POST", "/groups/"+group.ID+"/invitations", bytes.NewReader(bodyBytes))
@@ -1628,6 +1632,302 @@ func TestGroupHandler_CreateInvitation_AlreadyMember(t *testing.T) {
 
 	if rec.Code != http.StatusConflict {
 		t.Errorf("Expected 409, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGroupHandler_CreateInvitation_ByUsernameSuccess(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	admin := suite.createTestUser("grpinv_admin_username", models.TierVouched, false)
+	admin.VouchVerified = true
+	target := suite.createTestUser("grpinv_target_username", models.TierVouched, false)
+	target.VouchVerified = true
+	region := suite.createTestRegion("GrpInvRegion_Username", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Username Invitation Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+
+	defer suite.cleanup([]string{admin.ID, target.ID}, []string{region.ID}, []string{group.ID})
+
+	claims := suite.claimsForUser(admin)
+	invBody := models.CreateGroupInvitationRequest{Username: &target.Username}
+	bodyBytes, _ := json.Marshal(invBody)
+
+	req := httptest.NewRequest("POST", "/groups/"+group.ID+"/invitations", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	q := req.URL.Query()
+	q.Set("id", group.ID)
+	req.URL.RawQuery = q.Encode()
+	ctx = middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.CreateInvitation(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("Expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var invitation models.GroupInvitation
+	_ = json.NewDecoder(rec.Body).Decode(&invitation)
+	if invitation.UserID != target.ID {
+		t.Errorf("Expected user_id %s, got %s", target.ID, invitation.UserID)
+	}
+}
+
+func TestGroupHandler_CreateInvitation_UnknownUsername(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	admin := suite.createTestUser("grpinv_admin_unknown", models.TierVouched, false)
+	admin.VouchVerified = true
+	region := suite.createTestRegion("GrpInvRegion_Unknown", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Unknown Username Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+
+	defer suite.cleanup([]string{admin.ID}, []string{region.ID}, []string{group.ID})
+
+	claims := suite.claimsForUser(admin)
+	unknownUsername := "nonexistent_user_xyz"
+	invBody := models.CreateGroupInvitationRequest{Username: &unknownUsername}
+	bodyBytes, _ := json.Marshal(invBody)
+
+	req := httptest.NewRequest("POST", "/groups/"+group.ID+"/invitations", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	q := req.URL.Query()
+	q.Set("id", group.ID)
+	req.URL.RawQuery = q.Encode()
+	ctx = middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.CreateInvitation(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("Expected 404, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var errResp map[string]interface{}
+	_ = json.NewDecoder(rec.Body).Decode(&errResp)
+	if errResp["error"] != "user_not_found" {
+		t.Errorf("Expected error 'user_not_found', got %v", errResp["error"])
+	}
+}
+
+func TestGroupHandler_CreateInvitation_BothAndNeitherFields(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	admin := suite.createTestUser("grpinv_admin_both", models.TierVouched, false)
+	admin.VouchVerified = true
+	target := suite.createTestUser("grpinv_target_both", models.TierVouched, false)
+	target.VouchVerified = true
+	region := suite.createTestRegion("GrpInvRegion_Both", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Both Fields Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+
+	defer suite.cleanup([]string{admin.ID, target.ID}, []string{region.ID}, []string{group.ID})
+
+	claims := suite.claimsForUser(admin)
+
+	// Test with both fields
+	targetID := target.ID
+	targetUsername := target.Username
+	invBody := models.CreateGroupInvitationRequest{UserID: &targetID, Username: &targetUsername}
+	bodyBytes, _ := json.Marshal(invBody)
+
+	req := httptest.NewRequest("POST", "/groups/"+group.ID+"/invitations", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	q := req.URL.Query()
+	q.Set("id", group.ID)
+	req.URL.RawQuery = q.Encode()
+	ctx = middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.CreateInvitation(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("Expected 400 for both fields, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Test with neither field
+	invBody2 := models.CreateGroupInvitationRequest{}
+	bodyBytes2, _ := json.Marshal(invBody2)
+
+	req2 := httptest.NewRequest("POST", "/groups/"+group.ID+"/invitations", bytes.NewReader(bodyBytes2))
+	req2.Header.Set("Content-Type", "application/json")
+	q2 := req2.URL.Query()
+	q2.Set("id", group.ID)
+	req2.URL.RawQuery = q2.Encode()
+	ctx2 := middleware.ContextWithUser(req2.Context(), claims)
+	req2 = req2.WithContext(ctx2)
+
+	rec2 := httptest.NewRecorder()
+	suite.handler.CreateInvitation(rec2, req2)
+
+	if rec2.Code != http.StatusBadRequest {
+		t.Errorf("Expected 400 for neither field, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestGroupHandler_CreateInvitation_BlockedUserByUsername(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	admin := suite.createTestUser("grpinv_admin_blocked", models.TierVouched, false)
+	admin.VouchVerified = true
+	blocked := suite.createTestUser("grpinv_blocked_user", models.TierVouched, false)
+	blocked.VouchVerified = true
+	region := suite.createTestRegion("GrpInvRegion_Blocked", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Blocked User Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+
+	// Mark user as blocked
+	_, _ = suite.db.ExecContext(ctx, "UPDATE users SET is_blocked = true WHERE id = ?", blocked.ID)
+
+	defer suite.cleanup([]string{admin.ID, blocked.ID}, []string{region.ID}, []string{group.ID})
+
+	claims := suite.claimsForUser(admin)
+	invBody := models.CreateGroupInvitationRequest{Username: &blocked.Username}
+	bodyBytes, _ := json.Marshal(invBody)
+
+	req := httptest.NewRequest("POST", "/groups/"+group.ID+"/invitations", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	q := req.URL.Query()
+	q.Set("id", group.ID)
+	req.URL.RawQuery = q.Encode()
+	ctx = middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.CreateInvitation(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("Expected 404 for blocked user, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var errResp map[string]interface{}
+	_ = json.NewDecoder(rec.Body).Decode(&errResp)
+	if errResp["error"] != "user_not_found" {
+		t.Errorf("Expected error 'user_not_found', got %v", errResp["error"])
+	}
+}
+
+func TestGroupHandler_CreateInvitation_RateLimit(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	admin := suite.createTestUser("grpinv_admin_ratelimit", models.TierVouched, false)
+	admin.VouchVerified = true
+	region := suite.createTestRegion("GrpInvRegion_RateLimit", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Rate Limit Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+
+	defer suite.cleanup([]string{admin.ID}, []string{region.ID}, []string{group.ID})
+
+	// Create 20 test users and send invitations (at the rate limit)
+	for i := 0; i < 20; i++ {
+		target := suite.createTestUser(fmt.Sprintf("grpinv_ratelimit_target_%d", i), models.TierVouched, false)
+		target.VouchVerified = true
+		defer func(uid string) {
+			_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", uid)
+		}(target.ID)
+
+		claims := suite.claimsForUser(admin)
+		invBody := models.CreateGroupInvitationRequest{Username: &target.Username}
+		bodyBytes, _ := json.Marshal(invBody)
+
+		req := httptest.NewRequest("POST", "/groups/"+group.ID+"/invitations", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		q := req.URL.Query()
+		q.Set("id", group.ID)
+		req.URL.RawQuery = q.Encode()
+		ctx = middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.CreateInvitation(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("Failed to create invitation %d: got %d: %s", i, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 21st request should be rate limited
+	target21 := suite.createTestUser("grpinv_ratelimit_target_21", models.TierVouched, false)
+	target21.VouchVerified = true
+	defer func(uid string) {
+		_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", uid)
+	}(target21.ID)
+
+	claims := suite.claimsForUser(admin)
+	invBody := models.CreateGroupInvitationRequest{Username: &target21.Username}
+	bodyBytes, _ := json.Marshal(invBody)
+
+	req := httptest.NewRequest("POST", "/groups/"+group.ID+"/invitations", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	q := req.URL.Query()
+	q.Set("id", group.ID)
+	req.URL.RawQuery = q.Encode()
+	ctx = middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.CreateInvitation(rec, req)
+
+	if rec.Code != http.StatusTooManyRequests {
+		t.Errorf("Expected 429 for 21st invitation, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

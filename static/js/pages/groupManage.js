@@ -451,8 +451,9 @@ function renderInvitationsTab(groupId) {
         <h3 style="font-weight: 600; margin-bottom: var(--space-4);">Invite a User</h3>
         <div style="display: flex; gap: var(--space-3); align-items: flex-end;">
             <div class="form-group" style="flex: 1; margin-bottom: 0;">
-                <label class="form-label" for="invite-identifier">Username or Email</label>
-                <input type="text" class="form-input" id="invite-identifier" placeholder="Enter username or email">
+                <label class="form-label" for="invite-identifier">Username</label>
+                <input type="text" class="form-input" id="invite-identifier" placeholder="Their username">
+                <p style="font-size: var(--font-size-sm); color: var(--color-gray-500); margin-top: var(--space-1);">Ask them for their username. Usernames are shown on their profile.</p>
             </div>
             <button class="btn btn--primary" id="send-invite-btn">Send Invitation</button>
         </div>
@@ -461,15 +462,15 @@ function renderInvitationsTab(groupId) {
     const sendBtn = document.getElementById('send-invite-btn');
     if (sendBtn) {
         sendBtn.addEventListener('click', async () => {
-            const identifier = document.getElementById('invite-identifier')?.value?.trim();
-            if (!identifier) {
-                toast.error('Please enter a username or email');
+            const username = document.getElementById('invite-identifier')?.value?.trim();
+            if (!username) {
+                toast.error('Please enter a username');
                 return;
             }
             sendBtn.disabled = true;
             sendBtn.textContent = 'Sending...';
             try {
-                await createInvitation(groupId, { user_identifier: identifier });
+                await createInvitation(groupId, { username });
                 toast.success('Invitation sent');
                 document.getElementById('invite-identifier').value = '';
             } catch (error) {
