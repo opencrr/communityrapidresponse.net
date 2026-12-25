@@ -7,6 +7,7 @@ import {
     completePendingUnlock,
     hasLocalKey,
     KEYS_LOCKED_MESSAGE,
+    BACKUP_LOCKED_MESSAGE,
     RELOGIN_TO_UNLOCK_MESSAGE,
 } from '../crypto/index.js';
 import { checkAndPerformRekeys } from '../crypto/rekey.js';
@@ -28,6 +29,10 @@ export async function unlockAfterMfa(user) {
         }
         if (result.warning) {
             toast.warning(result.warning);
+        }
+        if (result.status === 'backup-locked') {
+            toast.warning(BACKUP_LOCKED_MESSAGE);
+            return;
         }
         if (result.status !== 'unlocked') {
             toast.warning(KEYS_LOCKED_MESSAGE);
