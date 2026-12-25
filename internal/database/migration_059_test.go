@@ -7,11 +7,31 @@ import (
 	"testing"
 )
 
-func TestMigration059_UpDown(t *testing.T) {
-	if os.Getenv("TEST_DB_HOST") == "" {
-		t.Skip("TEST_DB_HOST not set, skipping database tests")
+// migrationStatements059 reads migration 059 and returns its statements with
+// the verification_requests table renamed to scratch.
+func migrationStatements059(t *testing.T, path, scratch string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(path) // #nosec G304 -- fixed test path
+	if err != nil {
+		t.Fatal(err)
 	}
+	var lines []string
+	for _, l := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "--") {
+			continue
+		}
+		lines = append(lines, l)
+	}
+	var out []string
+	for _, s := range strings.Split(strings.Join(lines, "\n"), ";") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, strings.ReplaceAll(s, "verification_requests", scratch))
+		}
+	}
+	return out
+}
 
+func TestMigration059_UpDown(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
 	const scratch = "vr_mig059_scratch"
@@ -47,21 +67,8 @@ func TestMigration059_UpDown(t *testing.T) {
 
 	run := func(file string) {
 		t.Helper()
-		raw, err := os.ReadFile(file) // #nosec G304 -- fixed test path
-		if err != nil {
-			t.Fatal(err)
-		}
-		var lines []string
-		for _, l := range strings.Split(string(raw), "\n") {
-			if strings.HasPrefix(strings.TrimSpace(l), "--") {
-				continue
-			}
-			lines = append(lines, l)
-		}
-		for _, s := range strings.Split(strings.Join(lines, "\n"), ";") {
-			if s = strings.TrimSpace(s); s != "" {
-				exec(s)
-			}
+		for _, s := range migrationStatements059(t, file, scratch) {
+			exec(s)
 		}
 	}
 
