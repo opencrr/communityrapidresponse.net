@@ -280,6 +280,7 @@ func (r *EncryptedSecretRepository) FlagRekeyForCaller(ctx context.Context, secr
 // Covers both signal-group and meshtastic-channel scoped secrets.
 // Excludes superusers from the target set.
 func (r *EncryptedSecretRepository) GetPendingRekeys(ctx context.Context, memberUserID string) ([]PendingRekey, error) {
+	// #nosec G202 -- eligibility fragments are constant SQL; all values are bound with ?
 	query := `
 		SELECT DISTINCT esk_need.secret_id, esk_need.user_id AS target_user_id,
 			uek.public_key AS target_public_key,
@@ -297,6 +298,8 @@ func (r *EncryptedSecretRepository) GetPendingRekeys(ctx context.Context, member
 		AND esk_have.user_id = ?
 		AND esk_have.rekey_needed = FALSE
 		AND u.is_superuser = FALSE
+		AND ` + ResidentRecipientEligibleSQL("esk_have.user_id") + `
+		AND ` + ResidentRecipientEligibleSQL("esk_need.user_id") + `
 	`
 
 	rows, err := r.db.QueryContext(ctx, query, memberUserID)
@@ -317,17 +320,26 @@ func (r *EncryptedSecretRepository) GetPendingRekeys(ctx context.Context, member
 	return results, rows.Err()
 }
 
-// SubmitRekey updates a single wrapped key for a target user.
+// SubmitRekey updates a single wrapped key for a target user, submitted by callerUserID.
 // Only updates rows where rekey_needed is TRUE to prevent replay/overwrite attacks.
 // Excludes superusers to prevent wrapped secrets delivery to superusers.
-func (r *EncryptedSecretRepository) SubmitRekey(ctx context.Context, secretID, targetUserID, wrappedDEK string) error {
+func (r *EncryptedSecretRepository) SubmitRekey(ctx context.Context, secretID, callerUserID, targetUserID, wrappedDEK string) error {
+	// Resident chats owned by a group require both the caller and the target to be eligible.
+	// #nosec G202 -- eligibility fragments are constant SQL; all values are bound with ?
 	query := `
 		UPDATE encrypted_secret_keys
 		SET wrapped_dek = ?, rekey_needed = FALSE, created_at = ?
 		WHERE secret_id = ? AND user_id = ? AND rekey_needed = TRUE
 		AND NOT EXISTS (SELECT 1 FROM users WHERE id = ? AND is_superuser = TRUE)
+		AND EXISTS (
+			SELECT 1 FROM encrypted_secrets es
+			LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
+			WHERE es.id = encrypted_secret_keys.secret_id
+			AND ` + ResidentRecipientEligibleSQL("?") + `
+			AND ` + ResidentRecipientEligibleSQL("encrypted_secret_keys.user_id") + `
+		)
 	`
-	result, err := r.db.ExecContext(ctx, query, wrappedDEK, time.Now().UTC(), secretID, targetUserID, targetUserID)
+	result, err := r.db.ExecContext(ctx, query, wrappedDEK, time.Now().UTC(), secretID, targetUserID, targetUserID, callerUserID)
 	if err != nil {
 		return err
 	}
@@ -458,6 +470,7 @@ func (r *EncryptedSecretRepository) GetUsersWithSharedSecrets(ctx context.Contex
 // and the full list of current recipients to re-wrap the fresh DEK for.
 // Excludes superusers from the caller and the recipient set.
 func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context, callerUserID string) ([]PendingGroupRotation, error) {
+	// #nosec G202 -- eligibility fragments are constant SQL; all values are bound with ?
 	query := `
 		SELECT es.id, es.encrypted_payload, es.encryption_iv,
 			esk_self.wrapped_dek AS caller_wrapped_dek,
@@ -476,6 +489,8 @@ func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context
 		AND esk_self.wrapped_dek != ''
 		AND u_self.is_superuser = FALSE
 		AND u.is_superuser = FALSE
+		AND ` + ResidentRecipientEligibleSQL("esk_self.user_id") + `
+		AND ` + ResidentRecipientEligibleSQL("esk_all.user_id") + `
 		ORDER BY es.id, esk_all.user_id
 	`
 
@@ -544,10 +559,15 @@ func (r *EncryptedSecretRepository) SubmitGroupRotation(ctx context.Context, sec
 		// Exclude superusers from performing group rotation submissions.
 		// Use locking read to ensure we see current user state during transaction.
 		var count int
+		// Ineligible Resident-chat callers are excluded as well.
+		// #nosec G202 -- eligibility fragments are constant SQL; all values are bound with ?
 		if err := tx.QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM encrypted_secret_keys esk
 			INNER JOIN users u ON esk.user_id = u.id
+			INNER JOIN encrypted_secrets es ON es.id = esk.secret_id
+			LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
 			WHERE esk.secret_id = ? AND esk.user_id = ? AND esk.group_rotation_pending = TRUE AND u.is_superuser = FALSE
+			AND `+ResidentRecipientEligibleSQL("esk.user_id")+`
 			LOCK IN SHARE MODE
 		`, secretID, callerUserID).Scan(&count); err != nil {
 			return fmt.Errorf("check pending group rotation: %w", err)
@@ -559,10 +579,15 @@ func (r *EncryptedSecretRepository) SubmitGroupRotation(ctx context.Context, sec
 		// 2. Load the authoritative current-recipient set (rows survive after removed members were deleted).
 		// Excludes superusers to prevent wrapped secrets delivery to superusers.
 		// Use locking read to ensure we see current user state during transaction.
+		// Ineligible Resident-chat recipients are excluded so the delete-and-reinsert drops their rows.
+		// #nosec G202 -- eligibility fragments are constant SQL; all values are bound with ?
 		rows, err := tx.QueryContext(ctx, `
 			SELECT esk.user_id FROM encrypted_secret_keys esk
 			INNER JOIN users u ON esk.user_id = u.id
+			INNER JOIN encrypted_secrets es ON es.id = esk.secret_id
+			LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
 			WHERE esk.secret_id = ? AND u.is_superuser = FALSE
+			AND `+ResidentRecipientEligibleSQL("esk.user_id")+`
 			LOCK IN SHARE MODE
 		`, secretID)
 		if err != nil {

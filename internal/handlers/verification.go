@@ -495,6 +495,9 @@ func (h *VerificationHandler) VerifyCode(w http.ResponseWriter, r *http.Request)
 		// The user is now postcard-verified, which may complete the founding
 		// threshold of provisional groups they belong to.
 		h.graduateProvisionalGroups(r, claims.UserID)
+
+		// Verification may newly qualify the user for Resident chats of their groups.
+		h.insertResidentPlaceholders(r, claims.UserID)
 	} else {
 		// Fallback for when db is not available (e.g., tests)
 		var err error
@@ -1118,5 +1121,33 @@ func (h *VerificationHandler) graduateProvisionalGroups(r *http.Request, userID 
 		if _, err := groupRepo.CheckAndGraduate(ctx, g.ID); err != nil {
 			slog.WarnContext(ctx, "failed to check group graduation", "group_id", g.ID, "user_id", userID, "error", err)
 		}
+	}
+}
+
+// insertResidentPlaceholders adds any missing rekey_needed placeholder for restricted chats of
+// every group the user belongs to. Failures are logged and never fail the verification response.
+func (h *VerificationHandler) insertResidentPlaceholders(r *http.Request, userID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	defer cancel()
+
+	groupRepo := database.NewGroupRepository(h.db)
+	secretRepo := database.NewEncryptedSecretRepository(h.db)
+	groups, err := groupRepo.ListByUser(ctx, userID)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to list user groups for placeholder insertion", "user_id", userID, "error", err)
+		return
+	}
+	if len(groups) == 0 {
+		return
+	}
+	if err := h.db.Transaction(ctx, func(tx *sql.Tx) error {
+		for _, g := range groups {
+			if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, g.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		slog.WarnContext(ctx, "failed to insert membership placeholders after verification", "user_id", userID, "error", err)
 	}
 }

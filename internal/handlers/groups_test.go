@@ -5374,7 +5374,7 @@ func TestGroupHandler_GetSignalGroupSecret_KeyPendingAfterRekey(t *testing.T) {
 
 	// Perform rekey using the actual SubmitRekey repo method (the handler would call this)
 	wrappedDEK := base64.StdEncoding.EncodeToString(make([]byte, 256))
-	if err := suite.encryptedSecretRepo.SubmitRekey(ctx, secret.ID, member.ID, wrappedDEK); err != nil {
+	if err := suite.encryptedSecretRepo.SubmitRekey(ctx, secret.ID, admin.ID, member.ID, wrappedDEK); err != nil {
 		t.Fatalf("SubmitRekey failed: %v", err)
 	}
 
@@ -5567,5 +5567,53 @@ func TestGroupHandler_CreateSignalGroup_InvalidInviteLink(t *testing.T) {
 		if rec.Code != http.StatusCreated {
 			t.Errorf("valid invite link %q: expected 201, got %d: %s", validLink, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestGroupHandler_CreateSignalGroup_ResidentIneligibleRecipientRejected(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	// The admin is not postcard-verified, so they are not an eligible Resident recipient.
+	user := suite.createTestUser("grpsg_res_inelig", models.TierVouched, false)
+	user.VouchVerified = true
+	region := suite.createTestRegion("GrpSGResidentIneligRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, user.ID, region.ID, true)
+
+	groupID := suite.createActiveGroupForSignalTests(user, region)
+	defer suite.cleanup([]string{user.ID}, []string{region.ID}, []string{groupID})
+
+	payload := "encrypted_payload_data"
+	iv := "encryption_iv_data"
+	body := models.CreateGroupSignalGroupRequest{
+		GroupName:        "Resident Chat",
+		AccessTier:       "resident",
+		EncryptedPayload: &payload,
+		EncryptionIV:     &iv,
+		WrappedKeys:      []models.WrappedKeyEntry{{UserID: user.ID, WrappedDEK: generateTestWrappedDEK()}},
+	}
+	bodyBytes, _ := json.Marshal(body)
+
+	req := httptest.NewRequest("POST", "/api/v1/groups/"+groupID+"/signal-groups", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	q := req.URL.Query()
+	q.Set("id", groupID)
+	req.URL.RawQuery = q.Encode()
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(user)))
+
+	rec := httptest.NewRecorder()
+	suite.handler.CreateSignalGroup(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("Expected 400 for ineligible Resident recipient, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var count int
+	if err := suite.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM signal_groups WHERE owner_group_id = ?", groupID).Scan(&count); err != nil {
+		t.Fatalf("count signal groups: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("Expected nothing stored, found %d signal groups", count)
 	}
 }

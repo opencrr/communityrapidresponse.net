@@ -312,17 +312,10 @@ func (h *GroupHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isVerifiedResident := false
-	for _, region := range groupDetails.Regions {
-		inRegion, regionErr := h.regionRepo.IsUserVerifiedInRegion(r.Context(), claims.UserID, region.ID)
-		if regionErr != nil {
-			writeServerError(w, r, regionErr, "Failed to check region membership", "group", "get_group")
-			return
-		}
-		if inRegion {
-			isVerifiedResident = true
-			break
-		}
+	isVerifiedResident, err := h.groupRepo.IsVerifiedResidentMember(r.Context(), groupID, claims.UserID)
+	if err != nil {
+		writeServerError(w, r, err, "Failed to check resident status", "group", "get_group")
+		return
 	}
 
 	var filteredSignalGroups []models.SignalGroupPublic
@@ -1399,6 +1392,17 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 		}
 
 		if accessTier != models.AccessTierOpen {
+			if accessTier == models.AccessTierResident {
+				for _, wk := range req.WrappedKeys {
+					eligible, eligErr := h.groupRepo.IsResidentChatRecipientEligibleTx(r.Context(), tx, groupID, wk.UserID)
+					if eligErr != nil {
+						return eligErr
+					}
+					if !eligible {
+						return errIneligibleResidentRecipient
+					}
+				}
+			}
 			secretRepo := database.NewEncryptedSecretRepository(h.db)
 			secret := &models.EncryptedSecret{
 				SecretType:       models.SecretTypeSignalInvite,
@@ -1413,6 +1417,10 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 		}
 		return nil
 	}); err != nil {
+		if errors.Is(err, errIneligibleResidentRecipient) {
+			writeError(w, http.StatusBadRequest, "invalid_recipient", "wrapped_keys includes a user who is not eligible for this Resident chat")
+			return
+		}
 		writeServerError(w, r, err, "Failed to create signal group", "group", "create_signal_group")
 		return
 	}
@@ -1435,6 +1443,8 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 		"created_at":           signalGroup.CreatedAt,
 	})
 }
+
+var errIneligibleResidentRecipient = errors.New("wrapped_keys includes a user who is not eligible for this Resident chat")
 
 // ListSignalGroups handles GET /api/v1/groups/:id/signal-groups
 func (h *GroupHandler) ListSignalGroups(w http.ResponseWriter, r *http.Request) {
@@ -1476,22 +1486,10 @@ func (h *GroupHandler) ListSignalGroups(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Determine if user is a verified resident in any of the group's regions
-	isVerifiedResident := false
-	regions, err := h.groupRepo.GetRegions(r.Context(), groupID)
+	isVerifiedResident, err := h.groupRepo.IsVerifiedResidentMember(r.Context(), groupID, claims.UserID)
 	if err != nil {
-		writeServerError(w, r, err, "Failed to get group regions", "group", "list_signal_groups")
+		writeServerError(w, r, err, "Failed to check resident status", "group", "list_signal_groups")
 		return
-	}
-	for _, region := range regions {
-		inRegion, regionErr := h.regionRepo.IsUserVerifiedInRegion(r.Context(), claims.UserID, region.ID)
-		if regionErr != nil {
-			writeServerError(w, r, regionErr, "Failed to check region membership", "group", "list_signal_groups")
-			return
-		}
-		if inRegion {
-			isVerifiedResident = true
-			break
-		}
 	}
 
 	// Filter signal groups by access tier
@@ -1582,22 +1580,10 @@ func (h *GroupHandler) GetSignalGroupSecret(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Determine if user is a verified resident
-	isVerifiedResident := false
-	regions, err := h.groupRepo.GetRegions(r.Context(), *signalGroup.OwnerGroupID)
+	isVerifiedResident, err := h.groupRepo.IsVerifiedResidentMember(r.Context(), *signalGroup.OwnerGroupID, claims.UserID)
 	if err != nil {
-		writeServerError(w, r, err, "Failed to get group regions", "group", "get_signal_group_secret")
+		writeServerError(w, r, err, "Failed to check resident status", "group", "get_signal_group_secret")
 		return
-	}
-	for _, region := range regions {
-		inRegion, regionErr := h.regionRepo.IsUserVerifiedInRegion(r.Context(), claims.UserID, region.ID)
-		if regionErr != nil {
-			writeServerError(w, r, regionErr, "Failed to check region membership", "group", "get_signal_group_secret")
-			return
-		}
-		if inRegion {
-			isVerifiedResident = true
-			break
-		}
 	}
 
 	// Check access tier
@@ -1788,7 +1774,7 @@ func (h *GroupHandler) ListResources(w http.ResponseWriter, r *http.Request) {
 	// Filter resources by access tier
 	var filteredResources []models.GroupResource
 	for _, resource := range allResources {
-		if isSuperuser || database.UserMeetsAccessTier(resource.AccessTier, true, isVerifiedResident, memberInfo) {
+		if isSuperuser || (resource.AccessTier == models.AccessTierResident && isVerifiedResident) || database.UserMeetsAccessTier(resource.AccessTier, true, isVerifiedResident, memberInfo) {
 			filteredResources = append(filteredResources, resource)
 		}
 	}
@@ -2479,22 +2465,10 @@ func (h *GroupHandler) ListMeshtasticChannels(w http.ResponseWriter, r *http.Req
 	}
 
 	// Determine if user is a verified resident in any of the group's regions
-	isVerifiedResident := false
-	regions, err := h.groupRepo.GetRegions(r.Context(), groupID)
+	isVerifiedResident, err := h.groupRepo.IsVerifiedResidentMember(r.Context(), groupID, claims.UserID)
 	if err != nil {
-		writeServerError(w, r, err, "Failed to get group regions", "group", "list_meshtastic_channels")
+		writeServerError(w, r, err, "Failed to check resident status", "group", "list_meshtastic_channels")
 		return
-	}
-	for _, region := range regions {
-		inRegion, regionErr := h.regionRepo.IsUserVerifiedInRegion(r.Context(), claims.UserID, region.ID)
-		if regionErr != nil {
-			writeServerError(w, r, regionErr, "Failed to check region membership", "group", "list_meshtastic_channels")
-			return
-		}
-		if inRegion {
-			isVerifiedResident = true
-			break
-		}
 	}
 
 	// Filter meshtastic channels by access tier

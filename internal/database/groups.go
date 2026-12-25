@@ -1736,13 +1736,40 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 	return err
 }
 
+// residentTierPredicate selects group members who are postcard-verified and hold a verified
+// area membership in one of the group's regions or below it. The region hierarchy has at most
+// six levels (city_block up to state), so the ancestors are joined explicitly rather than recursively.
+const residentTierPredicate = `(EXISTS (SELECT 1 FROM users WHERE users.id = gm.user_id AND users.postcard_verified = TRUE)
+	AND EXISTS (
+		SELECT 1 FROM user_regions ur
+		INNER JOIN geographic_regions r0 ON r0.id = ur.region_id
+		LEFT JOIN geographic_regions r1 ON r1.id = r0.parent_region_id
+		LEFT JOIN geographic_regions r2 ON r2.id = r1.parent_region_id
+		LEFT JOIN geographic_regions r3 ON r3.id = r2.parent_region_id
+		LEFT JOIN geographic_regions r4 ON r4.id = r3.parent_region_id
+		LEFT JOIN geographic_regions r5 ON r5.id = r4.parent_region_id
+		INNER JOIN group_regions gr ON gr.region_id IN (r0.id, r1.id, r2.id, r3.id, r4.id, r5.id)
+		WHERE ur.user_id = gm.user_id AND ur.verification_status = 'verified'
+			AND gr.group_id = gm.group_id))`
+
+// ResidentRecipientEligibleSQL is a constant SQL condition that holds when the user in
+// esk_user_col may hold a key for a Resident chat 'sg' owned by a group: a non-superuser member of
+// the owning group who meets the Resident predicate. Non-Resident or ownerless chats always pass.
+// Callers must be joined to signal_groups as sg and supply the key-row user column.
+func ResidentRecipientEligibleSQL(userCol string) string {
+	return "(sg.id IS NULL OR sg.access_tier <> 'resident' OR sg.owner_group_id IS NULL OR EXISTS (" +
+		"SELECT 1 FROM group_members gm WHERE gm.group_id = sg.owner_group_id AND gm.user_id = " + userCol +
+		" AND NOT EXISTS (SELECT 1 FROM users su WHERE su.id = gm.user_id AND su.is_superuser = TRUE) AND " +
+		residentTierPredicate + "))"
+}
+
 // GroupTierMembershipPredicate returns a SQL WHERE clause fragment for filtering group members
 // who meet the access tier requirement. Returns error for open tier (not encrypted).
 // Uses 'gm' as the group_members table alias and assumes users table is available in the query.
 func GroupTierMembershipPredicate(tier models.AccessTier) (string, error) {
 	switch tier {
 	case models.AccessTierResident:
-		return "EXISTS (SELECT 1 FROM users WHERE users.id = gm.user_id AND users.postcard_verified = TRUE)", nil
+		return residentTierPredicate, nil
 	case models.AccessTierMember:
 		return "gm.user_id IS NOT NULL", nil
 	case models.AccessTierTrusted:
@@ -1754,6 +1781,33 @@ func GroupTierMembershipPredicate(tier models.AccessTier) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown access tier: %s", tier)
 	}
+}
+
+// IsVerifiedResidentMember reports whether the user is a group member who meets the Resident
+// tier predicate (postcard-verified with a verified area membership in the group's area).
+// Returns false for a non-member.
+func (r *GroupRepository) IsVerifiedResidentMember(ctx context.Context, groupID, userID string) (bool, error) {
+	// #nosec G202 -- residentTierPredicate is a constant SQL fragment; all values are bound with ?
+	query := "SELECT EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = ? AND gm.user_id = ? AND " + residentTierPredicate + ")"
+	var ok bool
+	if err := r.db.QueryRowContext(ctx, query, groupID, userID).Scan(&ok); err != nil {
+		return false, err
+	}
+	return ok, nil
+}
+
+// IsResidentChatRecipientEligibleTx reports whether the user may hold a key for a Resident chat
+// owned by the group: a non-superuser member of the group who meets the Resident predicate.
+func (r *GroupRepository) IsResidentChatRecipientEligibleTx(ctx context.Context, tx *sql.Tx, groupID, userID string) (bool, error) {
+	// #nosec G202 -- residentTierPredicate is a constant SQL fragment; all values are bound with ?
+	query := "SELECT EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = ? AND gm.user_id = ?" +
+		" AND NOT EXISTS (SELECT 1 FROM users su WHERE su.id = gm.user_id AND su.is_superuser = TRUE) AND " +
+		residentTierPredicate + ")"
+	var ok bool
+	if err := tx.QueryRowContext(ctx, query, groupID, userID).Scan(&ok); err != nil {
+		return false, err
+	}
+	return ok, nil
 }
 
 // GetTrustVouchCount returns the number of trust vouches a user has received in a group.
@@ -1810,7 +1864,7 @@ func UserMeetsAccessTier(
 	case models.AccessTierOpen:
 		return isAuthenticated
 	case models.AccessTierResident:
-		return isVerifiedResident
+		return memberInfo != nil && isVerifiedResident
 	case models.AccessTierMember:
 		return memberInfo != nil
 	case models.AccessTierTrusted:
