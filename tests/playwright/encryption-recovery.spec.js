@@ -481,18 +481,12 @@ test.describe.serial('Encrypted-link recovery after password reset', () => {
         await expect(chatCard(m1PriorPage).getByText(INVITE_LINK, { exact: true })).toBeVisible();
     });
 
-    test('fresh browser after the reset: MFA verification, backup restored with the new password', async ({ browser }) => {
+    test('fresh browser after the reset: MFA verification restores the backup with the new password', async ({ browser }) => {
         const ctx = await browser.newContext();
         const page = await ctx.newPage();
         await loginWithMfaVerify(page, M1, M1.reset);
         cleanupPages.push({ page, password: M1.reset });
-        expect(await localPublicKey(page)).toBeNull();
-
-        await openRecoveryForm(page);
-        await submitRecovery(page, M1.reset);
-        const result = page.locator('#recovery-result');
-        await expect(result).toHaveAttribute('data-tone', 'success');
-        await expect(result).toContainText('Encryption key restored to this browser');
+        // Two-factor login now restores the backup itself, using the password held until MFA completes.
         expect(await localPublicKey(page)).toBe(m1KeyBeforeReset);
 
         await page.goto(GROUP_URL);
@@ -500,7 +494,7 @@ test.describe.serial('Encrypted-link recovery after password reset', () => {
         await m1PriorCtx.close();
     });
 
-    test('reset before MFA setup: recovery is reachable after setup and reports that there is no backup', async ({ browser }) => {
+    test('reset before MFA setup: setup creates the first key and recovery keeps it', async ({ browser }) => {
         await registerAndVerifyEmail(browser, mail, M3);
         const { ctx, page } = await resetPasswordViaEmail(browser, mail, M3.email, M3.reset);
 
@@ -509,17 +503,17 @@ test.describe.serial('Encrypted-link recovery after password reset', () => {
         await loginWithMfaSetup(page, M3, M3.reset, () => expectNoRecoveryBeforeFullAuth(page));
         cleanupPages.push({ page, password: M3.reset });
 
+        // MFA setup completes the pending unlock: no backup existed, so a fresh key is created.
+        const created = await localPublicKey(page);
+        expect(created).not.toBeNull();
+        expect(await serverPublicKey(page)).toBe(created);
+
         await openRecoveryForm(page);
         await submitRecovery(page, M3.reset);
         const result = page.locator('#recovery-result');
-        await expect(result).toHaveAttribute('data-tone', 'error');
-        await expect(result).toContainText('no encryption key backup on the server');
-        await expect(result).toContainText('were not changed');
+        await expect(result).toHaveAttribute('data-tone', 'success');
         await expect(page.locator('#regenerate-keys-dialog')).toHaveCount(0);
-        expect(await serverPublicKey(page)).toBeNull();
-        expect(await localPublicKey(page)).toBeNull();
-        // The form stays open for another attempt.
-        await expect(page.locator('#recovery-form')).toBeVisible();
+        expect(await localPublicKey(page)).toBe(created);
         expect(ctx).toBe(page.context());
     });
 });
