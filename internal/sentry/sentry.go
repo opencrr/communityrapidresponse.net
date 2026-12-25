@@ -23,11 +23,13 @@ var (
 	coordPattern = regexp.MustCompile(`(?i)(lat|lon|lng)\s*=\s*[^\s&"']+`)
 
 	// URL patterns for token parameter and join path
-	urlTokenParamPattern = regexp.MustCompile(`(?i)token\s*=\s*[^&#]+`)
+	// Anchored to start of string or after ? or &
+	urlTokenParamPattern = regexp.MustCompile(`(?i)(?:^|[?&])token\s*=\s*[^&#]+`)
 	urlJoinPathPattern   = regexp.MustCompile(`/api/v1/groups/join/[^?#]+`)
 
 	// Free-text patterns for token parameter and join path
-	textTokenParamPattern = regexp.MustCompile(`(?i)token\s*=\s*[^\s"']+`)
+	// Anchored to start of string or after ? or &
+	textTokenParamPattern = regexp.MustCompile(`(?i)(?:^|[?&])token\s*=\s*[^&#\s"']+`)
 	textJoinPathPattern   = regexp.MustCompile(`/api/v1/groups/join/[^\s?#"']+`)
 )
 

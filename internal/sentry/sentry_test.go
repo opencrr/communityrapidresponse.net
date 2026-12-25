@@ -449,7 +449,7 @@ func TestBeforeSendTransactionNil(t *testing.T) {
 	}
 }
 
-func TestBeforeSendTransactionScrubbsTokenInURLs(t *testing.T) {
+func TestBeforeSendTransactionScrubsTokenInURLs(t *testing.T) {
 	event := &gosentry.Event{
 		Request: &gosentry.Request{
 			URL: "https://example.test/api/v1/auth/verify-email?token=xyz789",
@@ -471,5 +471,56 @@ func TestBeforeSendTransactionScrubbsTokenInURLs(t *testing.T) {
 	}
 	if !strings.Contains(result.Spans[0].Description, "token=***") {
 		t.Fatalf("beforeSendTransaction should scrub token in span, got: %s", result.Spans[0].Description)
+	}
+}
+
+func TestBeforeSendDoesNotScrubCsrfToken(t *testing.T) {
+	event := &gosentry.Event{
+		Request: &gosentry.Request{
+			QueryString: "csrf_token=abc&x=1",
+		},
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if result.Request.QueryString != "csrf_token=abc&x=1" {
+		t.Fatalf("beforeSend should not scrub csrf_token parameter, got: %s", result.Request.QueryString)
+	}
+}
+
+func TestBeforeSendPreservesURLTailInMessage(t *testing.T) {
+	event := &gosentry.Event{
+		Message: `Get "https://example.test/x?token=abc&x=1": EOF`,
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if result.Message != `Get "https://example.test/x?token=***&x=1": EOF` {
+		t.Fatalf("beforeSend should preserve &x=1 after token value in message, got: %s", result.Message)
+	}
+}
+
+func TestBeforeSendTransactionScrubsRefererHeader(t *testing.T) {
+	event := &gosentry.Event{
+		Request: &gosentry.Request{
+			Headers: map[string]string{
+				"Referer": "https://example.test/reset-password?token=abc",
+			},
+		},
+	}
+
+	result := beforeSendTransaction(event, nil)
+	if result == nil {
+		t.Fatal("beforeSendTransaction should not return nil")
+	}
+
+	if result.Request.Headers["Referer"] != "https://example.test/reset-password?token=***" {
+		t.Fatalf("beforeSendTransaction should scrub token in Referer header, got: %s", result.Request.Headers["Referer"])
 	}
 }
