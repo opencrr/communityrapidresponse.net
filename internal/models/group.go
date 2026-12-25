@@ -161,7 +161,8 @@ type GroupInvitationWithDetails struct {
 
 // CreateGroupInvitationRequest is the request body for inviting a user to a group.
 type CreateGroupInvitationRequest struct {
-	UserID string `json:"user_id" validate:"required"`
+	UserID   *string `json:"user_id,omitempty"`
+	Username *string `json:"username,omitempty"`
 }
 
 // RespondToGroupInvitationRequest is the request body for accepting/declining a group invitation.
