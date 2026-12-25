@@ -391,7 +391,8 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := h.groupRepo.Update(r.Context(), groupID, &req); err != nil {
+	oldThreshold, err := h.groupRepo.UpdateReturningOldThreshold(r.Context(), groupID, &req)
+	if err != nil {
 		if errors.Is(err, database.ErrGroupNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "Group not found")
 			return
@@ -423,9 +424,14 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 		if req.ShowAddressVerification != nil {
 			fields = append(fields, "show_address_verification")
 		}
-		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionGroupUpdated, &resourceType, &groupID, map[string]interface{}{
-			"updated_fields": fields,
-		}), "group_updated")
+		details := map[string]interface{}{"updated_fields": fields}
+		if req.TrustedVouchThreshold != nil {
+			fields = append(fields, "trusted_vouch_threshold")
+			details["updated_fields"] = fields
+			details["old_trusted_vouch_threshold"] = oldThreshold
+			details["new_trusted_vouch_threshold"] = *req.TrustedVouchThreshold
+		}
+		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionGroupUpdated, &resourceType, &groupID, details), "group_updated")
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{

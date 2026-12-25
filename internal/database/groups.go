@@ -582,6 +582,15 @@ func (r *GroupRepository) BrowseVerifiedAndUnverified(ctx context.Context, userI
 
 // Update applies partial updates to a group. Only non-nil fields are updated.
 func (r *GroupRepository) Update(ctx context.Context, id string, req *models.UpdateGroupRequest) error {
+	_, err := r.UpdateReturningOldThreshold(ctx, id, req)
+	return err
+}
+
+// UpdateReturningOldThreshold applies the update in one transaction whose first
+// statement locks the group row and reads trusted_vouch_threshold. It returns
+// that locked value (the threshold before this update). Lowering the threshold
+// promotes every member whose trust-vouch count now meets it.
+func (r *GroupRepository) UpdateReturningOldThreshold(ctx context.Context, id string, req *models.UpdateGroupRequest) (int, error) {
 	var setClauses []string
 	var args []interface{}
 
@@ -605,31 +614,92 @@ func (r *GroupRepository) Update(ctx context.Context, id string, req *models.Upd
 		setClauses = append(setClauses, "show_address_verification = ?")
 		args = append(args, *req.ShowAddressVerification)
 	}
+	if req.TrustedVouchThreshold != nil {
+		setClauses = append(setClauses, "trusted_vouch_threshold = ?")
+		args = append(args, *req.TrustedVouchThreshold)
+	}
 
-	if len(setClauses) > 0 {
-		query := "UPDATE `groups` SET " + strings.Join(setClauses, ", ") + " WHERE id = ?"
-		args = append(args, id)
-
-		result, err := r.db.ExecContext(ctx, query, args...)
-		if err != nil {
-			return err
-		}
-
-		rowsAffected, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if rowsAffected == 0 {
+	var oldThreshold int
+	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx,
+			"SELECT trusted_vouch_threshold FROM `groups` WHERE id = ? FOR UPDATE",
+			id,
+		).Scan(&oldThreshold)
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrGroupNotFound
 		}
+		if err != nil {
+			return fmt.Errorf("lock group: %w", err)
+		}
+
+		if len(setClauses) > 0 {
+			query := strings.Join([]string{"UPDATE `groups` SET", strings.Join(setClauses, ", "), "WHERE id = ?"}, " ")
+			if _, err := tx.ExecContext(ctx, query, append(args, id)...); err != nil {
+				return err
+			}
+		}
+
+		if req.TrustedVouchThreshold != nil && *req.TrustedVouchThreshold < oldThreshold {
+			rows, err := tx.QueryContext(ctx, `
+				SELECT gm.user_id
+				FROM group_members gm
+				WHERE gm.group_id = ? AND gm.trust_level <> 'trusted'
+				  AND (SELECT COUNT(*) FROM group_trust_vouches v
+				       WHERE v.group_id = gm.group_id AND v.vouched_user_id = gm.user_id) >= ?`,
+				id, *req.TrustedVouchThreshold)
+			if err != nil {
+				return fmt.Errorf("find members to promote: %w", err)
+			}
+			var userIDs []string
+			for rows.Next() {
+				var uid string
+				if err := rows.Scan(&uid); err != nil {
+					_ = rows.Close()
+					return fmt.Errorf("scan member: %w", err)
+				}
+				userIDs = append(userIDs, uid)
+			}
+			closeErr := rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			for _, uid := range userIDs {
+				if err := r.promoteToTrusted(ctx, tx, id, uid); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 
 	if req.TopicTags != nil {
 		if err := r.SetTopicTags(ctx, id, *req.TopicTags); err != nil {
-			return err
+			return 0, err
 		}
 	}
 
+	return oldThreshold, nil
+}
+
+// promoteToTrusted marks a member trusted and inserts their membership
+// placeholders for all applicable access tiers.
+func (r *GroupRepository) promoteToTrusted(ctx context.Context, tx *sql.Tx, groupID, userID string) error {
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE group_members SET trust_level = 'trusted' WHERE group_id = ? AND user_id = ?",
+		groupID, userID,
+	); err != nil {
+		return fmt.Errorf("promote to trusted: %w", err)
+	}
+	secretRepo := NewEncryptedSecretRepository(r.db)
+	if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
+		return fmt.Errorf("insert membership placeholders: %w", err)
+	}
 	return nil
 }
 
@@ -1643,13 +1713,25 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 		return ErrSelfVouch
 	}
 
-	var promoted bool
-
 	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		// Lock the group row and read the threshold first, so a concurrent
+		// threshold change is serialized with this vouch.
+		var threshold int
+		err := tx.QueryRowContext(ctx,
+			"SELECT trusted_vouch_threshold FROM `groups` WHERE id = ? FOR UPDATE",
+			groupID,
+		).Scan(&threshold)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotTrustedOrAdmin
+		}
+		if err != nil {
+			return fmt.Errorf("get threshold: %w", err)
+		}
+
 		// Verify both users are members and voucher is trusted or admin
 		var voucherTrustLevel string
 		var voucherIsAdmin bool
-		err := tx.QueryRowContext(ctx,
+		err = tx.QueryRowContext(ctx,
 			"SELECT trust_level, is_admin FROM group_members WHERE group_id = ? AND user_id = ?",
 			groupID, voucherUserID,
 		).Scan(&voucherTrustLevel, &voucherIsAdmin)
@@ -1700,39 +1782,14 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 			return fmt.Errorf("count vouches: %w", err)
 		}
 
-		// Check threshold from the group
-		var threshold int
-		err = tx.QueryRowContext(ctx,
-			"SELECT trusted_vouch_threshold FROM `groups` WHERE id = ?",
-			groupID,
-		).Scan(&threshold)
-		if err != nil {
-			return fmt.Errorf("get threshold: %w", err)
-		}
-
 		// Promote if threshold met
 		if vouchCount >= threshold {
-			_, err = tx.ExecContext(ctx,
-				"UPDATE group_members SET trust_level = 'trusted' WHERE group_id = ? AND user_id = ?",
-				groupID, vouchedUserID,
-			)
-			if err != nil {
-				return fmt.Errorf("promote to trusted: %w", err)
-			}
-
-			// Insert membership placeholders for all applicable access tiers
-			secretRepo := NewEncryptedSecretRepository(r.db)
-			if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, vouchedUserID, groupID); err != nil {
-				return fmt.Errorf("insert membership placeholders: %w", err)
-			}
-
-			promoted = true
+			return r.promoteToTrusted(ctx, tx, groupID, vouchedUserID)
 		}
 
 		return nil
 	})
 
-	_ = promoted // available for future use (e.g., returning promotion status)
 	return err
 }
 
