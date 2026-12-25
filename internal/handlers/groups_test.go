@@ -1194,6 +1194,16 @@ func TestGroupHandler_JoinViaLink_Success(t *testing.T) {
 		t.Fatalf("Expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 
+	var joinResp struct {
+		GroupID string `json:"group_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &joinResp); err != nil {
+		t.Fatalf("Failed to decode join response: %v", err)
+	}
+	if joinResp.GroupID != group.ID {
+		t.Errorf("Expected group_id %q in join response, got %q", group.ID, joinResp.GroupID)
+	}
+
 	// Verify membership
 	isMember, _ := suite.groupRepo.IsUserMember(context.Background(), group.ID, joiner.ID)
 	if !isMember {
