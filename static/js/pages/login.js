@@ -6,7 +6,12 @@ import { login } from '../api/auth.js';
 import { ApiError } from '../api/client.js';
 import toast from '../components/toast.js';
 import { navigate } from '../app.js';
-import { hasLocalKey, restoreEncryption, initializeEncryption } from '../crypto/index.js';
+import {
+    getKeyCounter,
+    unlockForUser,
+    setPendingUnlock,
+    KEYS_LOCKED_MESSAGE,
+} from '../crypto/index.js';
 import { checkAndPerformRekeys } from '../crypto/rekey.js';
 
 /**
@@ -92,6 +97,8 @@ async function handleSubmit(event) {
     submitButton.classList.add('btn--loading');
 
     try {
+        // Read before the login request so a logout or account switch during login is noticed.
+        const counter = await getKeyCounter().catch(() => null);
         const response = await login({ email, password });
 
         // Check if email verification is required
@@ -105,6 +112,10 @@ async function handleSubmit(event) {
 
         // Check if MFA action is required
         if (response.mfa_action) {
+            // The MFA page unlocks the key once the server issues the full token.
+            if (response.user?.id) {
+                setPendingUnlock(password, response.user.id, counter);
+            }
             if (response.mfa_action === 'setup') {
                 navigate('/mfa/setup');
             } else if (response.mfa_action === 'verify') {
@@ -113,23 +124,21 @@ async function handleSubmit(event) {
             return;
         }
 
-        // Restore or initialize encryption keys. The login response reports
-        // has_encryption_keys on the user object; initializing when a backup exists
-        // would overwrite it. If restoring fails (e.g. after a password reset), the
-        // backup is left intact for Profile > Recover Encrypted Links.
-        const hasKey = await hasLocalKey();
-        if (!hasKey) {
-            if (response.user?.has_encryption_keys) {
-                await restoreEncryption(password);
-            } else {
-                await initializeEncryption(password);
-            }
+        // Restore, create or keep this account's key. Never throws.
+        const unlock = await unlockForUser(response.user, password, counter);
+        if (unlock.warning) {
+            toast.warning(unlock.warning);
+        }
+        if (unlock.status !== 'unlocked') {
+            toast.warning(KEYS_LOCKED_MESSAGE);
         }
 
         // Check for pending re-keys in background (don't block login)
-        checkAndPerformRekeys().catch(err => {
-            console.error('Background re-key check failed:', err);
-        });
+        if (unlock.status === 'unlocked') {
+            checkAndPerformRekeys().catch(err => {
+                console.error('Background re-key check failed:', err);
+            });
+        }
 
         toast.success('Welcome back!');
         navigate('/groups');

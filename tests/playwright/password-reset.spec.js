@@ -247,8 +247,9 @@ test.describe('Password reset', () => {
         };
 
         // Seed the IndexedDB with proper schema as if user was logged in
-        // (now that page is at localhost, not about:blank)
-        const seedResult = await page.evaluate((keypair) => {
+        // (now that page is at localhost, not about:blank). The record names its account, as
+        // records stored by the app do; one without a user id may be cleared at startup.
+        const seedResult = await page.evaluate(({ keypair, userId }) => {
             return new Promise((resolve, reject) => {
                 const request = indexedDB.open('crr-crypto', 1);
                 request.onupgradeneeded = (event) => {
@@ -264,6 +265,7 @@ test.describe('Password reset', () => {
                         const store = tx.objectStore('keys');
                         store.put({
                             id: 'user-keypair',
+                            userId,
                             publicKey: keypair.publicKey,
                             privateKey: keypair.privateKey,
                         });
@@ -275,7 +277,7 @@ test.describe('Password reset', () => {
                 };
                 request.onerror = () => reject(request.error);
             });
-        }, testKeypair);
+        }, { keypair: testKeypair, userId: loginResponse.user.id });
 
         // Ensure seeding was successful
         expect(seedResult).toBe(true);

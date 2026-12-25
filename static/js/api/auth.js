@@ -4,6 +4,8 @@
 
 import { get, post, del, ApiError } from './client.js';
 import { setUser, clearUser } from '../utils/store.js';
+import { clearLocalKeys } from '../crypto/keyManager.js';
+import { clearPendingUnlock } from '../crypto/index.js';
 
 /**
  * Register a new user
@@ -42,6 +44,24 @@ export async function logout() {
         await post('/auth/logout');
     } finally {
         clearUser();
+        await removeLocalKeyMaterial();
+    }
+}
+
+/**
+ * Remove this browser's private key and any password held for a two-factor login.
+ * Errors are logged so that logout and account deletion still complete.
+ */
+async function removeLocalKeyMaterial() {
+    try {
+        await clearLocalKeys();
+    } catch (error) {
+        console.error('Failed to remove the local encryption key:', error);
+    }
+    try {
+        clearPendingUnlock();
+    } catch (error) {
+        console.error('Failed to clear the pending unlock:', error);
     }
 }
 
@@ -143,6 +163,7 @@ export async function getDeletionWarnings() {
 export async function deleteAccount(password) {
     const response = await del('/users/me', { password });
     clearUser();
+    await removeLocalKeyMaterial();
     return response;
 }
 
