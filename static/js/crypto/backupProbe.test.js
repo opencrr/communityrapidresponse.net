@@ -405,7 +405,9 @@ test('a local check that fails sends no rotate', async () => {
     await failing.submitUnlock(PASSWORD);
     await failing.confirmCreate(PASSWORD);
     assert.strictEqual(server.calls.rotate, 0);
-    assert.strictEqual(failing.state.message, MESSAGES.unconfirmed);
+    assert.strictEqual(failing.state.message, MESSAGES.checkFailed);
+    assert.strictEqual(failing.state.visible, true);
+    assert.strictEqual(failing.state.showCreate, false);
 });
 
 // --- the key lock ---
@@ -463,7 +465,7 @@ test('without navigator.locks no rotate is sent', async () => {
     assert.strictEqual(km.keyLocksAvailable(), false);
     await s.confirmCreate(PASSWORD);
     assert.strictEqual(server.calls.rotate, 0);
-    assert.strictEqual(s.state.message, MESSAGES.unconfirmed);
+    assert.strictEqual(s.state.message, MESSAGES.checkFailed);
     // Stores still work without the lock.
     const { keypair } = await newAccountKey();
     assert.notStrictEqual(await storeFor('A', keypair), null);

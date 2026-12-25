@@ -195,6 +195,9 @@ export function createEncryptionKeysSection(deps = {}) {
                 });
                 if (outcome.kept) {
                     finish(MESSAGES.keptLocal, { visible: false });
+                } else if (outcome.failed || outcome.unavailable) {
+                    // Nothing was sent: handle as the probe's failure.
+                    finish(MESSAGES.checkFailed);
                 } else if (outcome.status === 'rekey-pending' && outcome.localStored) {
                     finish(MESSAGES.created, { visible: false });
                 } else if (outcome.status === 'rekey-pending') {
