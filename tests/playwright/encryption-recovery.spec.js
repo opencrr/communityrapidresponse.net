@@ -500,7 +500,8 @@ test.describe.serial('Encrypted-link recovery after password reset', () => {
 
         await page.getByRole('link', { name: 'Sign In' }).click();
         await page.waitForURL('**/login');
-        await loginWithMfaSetup(page, M3, M3.reset, () => expectNoRecoveryBeforeFullAuth(page));
+        // No pre-setup page load here: a reload would drop the in-memory pending password.
+        await loginWithMfaSetup(page, M3, M3.reset);
         cleanupPages.push({ page, password: M3.reset });
 
         // MFA setup completes the pending unlock: no backup existed, so a fresh key is created.
