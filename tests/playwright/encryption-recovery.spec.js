@@ -36,8 +36,21 @@ async function serverBackup(password) {
     };
 }
 
-/** Real full-session login body plus its Set-Cookie headers, to replay from mocked endpoints. */
-async function realSession(request) {
+/**
+ * Real full-session login body plus its Set-Cookie headers, to replay from mocked endpoints.
+ * Uses an isolated request context so the Set-Cookie never reaches the browser's cookie jar;
+ * the page stays logged out until the staged UI flow replays the session itself.
+ */
+async function realSession(playwright) {
+    const request = await playwright.request.newContext({ baseURL: 'http://localhost:3000' });
+    try {
+        return await loginForSession(request);
+    } finally {
+        await request.dispose();
+    }
+}
+
+async function loginForSession(request) {
     const response = await request.post('/api/v1/auth/login', { data: { email: 'alice@test.com', password: 'password' } });
     const body = await response.json();
     const cookies = response.headersArray().filter((h) => h.name.toLowerCase() === 'set-cookie').map((h) => h.value);
@@ -182,8 +195,8 @@ test.describe('Encryption key recovery: availability', () => {
         await expect(page).toHaveURL(/\/login/);
     });
 
-    test('MFA verification stops short of the Profile action until the full session exists', async ({ page }) => {
-        const session = await realSession(page.request);
+    test('MFA verification stops short of the Profile action until the full session exists', async ({ page, playwright }) => {
+        const session = await realSession(playwright);
         const state = await mockReset(page);
         await page.route('**/api/v1/auth/login', (route) =>
             route.fulfill({ status: 200, headers: JSON_HEADERS, body: JSON.stringify({ mfa_action: 'verify' }) }));
@@ -205,10 +218,10 @@ test.describe('Encryption key recovery: availability', () => {
 });
 
 test.describe('Encryption key recovery: reset -> login -> recovery', () => {
-    test('logged-out reset, fresh browser: restores the backup, clears fields, no password in URL', async ({ page }) => {
+    test('logged-out reset, fresh browser: restores the backup, clears fields, no password in URL', async ({ page, playwright }) => {
         const state = await mockReset(page);
         await completeReset(page, state);
-        const session = await realSession(page.request);
+        const session = await realSession(playwright);
         await page.route('**/api/v1/auth/login', (route) => route.fulfill(fullSessionResponse(session)));
         await loginUi(page);
         await expect(page).toHaveURL(/\/groups/);
@@ -223,12 +236,12 @@ test.describe('Encryption key recovery: reset -> login -> recovery', () => {
         expect(await readLocalPublicKey(page)).not.toBeNull();
     });
 
-    test('prior-session reset: the stale session is replaced by a new login before recovery', async ({ page }) => {
+    test('prior-session reset: the stale session is replaced by a new login before recovery', async ({ page, playwright }) => {
         // Session before the reset (invalidated server-side; see header note)
         await page.context().addCookies([{ name: 'token', value: 'stale-pre-reset-token', domain: 'localhost', path: '/' }]);
         const state = await mockReset(page);
         await completeReset(page, state);
-        const session = await realSession(page.request);
+        const session = await realSession(playwright);
         await page.route('**/api/v1/auth/login', (route) => route.fulfill(fullSessionResponse(session)));
         await loginUi(page);
         await expect(page).toHaveURL(/\/groups/);
@@ -238,8 +251,8 @@ test.describe('Encryption key recovery: reset -> login -> recovery', () => {
         await expect(page.locator('#recovery-result')).toContainText('restored to this browser');
     });
 
-    test('MFA setup login reaches the recovery action', async ({ page }) => {
-        const session = await realSession(page.request);
+    test('MFA setup login reaches the recovery action', async ({ page, playwright }) => {
+        const session = await realSession(playwright);
         const state = await mockReset(page);
         await page.route('**/api/v1/auth/login', (route) =>
             route.fulfill({ status: 200, headers: JSON_HEADERS, body: JSON.stringify({ mfa_action: 'setup' }) }));

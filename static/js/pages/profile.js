@@ -20,6 +20,7 @@ import {
 } from '../crypto/recoveryOutcome.js';
 import { reconcileRekeyPending } from '../crypto/rekeyReconcile.js';
 import { listMyGroups, listSignalGroups, getSignalGroupSecret } from '../api/groups.js';
+import { listMyConnections, listConnectionSignalGroups, getConnectionChatSecret } from '../api/connections.js';
 import { escapeHtml } from '../utils/html.js';
 
 /**
@@ -622,7 +623,7 @@ function bindRecoveryHandlers() {
     // Authoritative check: the marker only clears once no restricted chat is still key-pending
     const userId = getUser()?.id;
     if (isRekeyPending(userId)) {
-        reconcileRekeyPending(userId, { listMyGroups, listSignalGroups, getSignalGroupSecret }).then((state) => {
+        reconcileRekeyPending(userId, { listMyGroups, listSignalGroups, getSignalGroupSecret, listMyConnections, listConnectionSignalGroups, getConnectionChatSecret }).then((state) => {
             if (state === 'usable') document.getElementById('recovery-status')?.classList.add('hidden');
         });
     }
