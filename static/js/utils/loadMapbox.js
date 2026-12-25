@@ -39,14 +39,31 @@ function loadGL(doc, win) {
         return cacheForWin.gl;
     }
 
+    let syncError = false;
     const promise = new Promise((resolve) => {
         const link = doc.createElement('link');
         link.href = 'https://api.mapbox.com/mapbox-gl-js/v3.3.0/mapbox-gl.css';
         link.rel = 'stylesheet';
-        doc.head.appendChild(link);
 
         const script = doc.createElement('script');
         script.src = 'https://api.mapbox.com/mapbox-gl-js/v3.3.0/mapbox-gl.js';
+
+        // Store references before insertion
+        cacheForWin.glElements = { link, script };
+
+        try {
+            doc.head.appendChild(link);
+            doc.head.appendChild(script);
+        } catch (error) {
+            // If appendChild throws, clean up and reset
+            removeGL(doc, win);
+            cacheForWin.gl = null;
+            cacheForWin.glElements = null;
+            syncError = true;
+            resolve(false);
+            return;
+        }
+
         script.onload = () => {
             if (win.mapboxgl) {
                 resolve(true);
@@ -65,13 +82,12 @@ function loadGL(doc, win) {
             cacheEntry.glElements = null;
             resolve(false);
         };
-        doc.head.appendChild(script);
-
-        // Store references to these elements
-        cacheForWin.glElements = { link, script };
     });
 
-    cacheForWin.gl = promise;
+    // Only cache if no synchronous error occurred
+    if (!syncError) {
+        cacheForWin.gl = promise;
+    }
     return promise;
 }
 
@@ -85,14 +101,31 @@ function loadDraw(doc, win) {
         return cacheForWin.draw;
     }
 
+    let syncError = false;
     const promise = new Promise((resolve) => {
         const link = doc.createElement('link');
         link.href = 'https://api.mapbox.com/mapbox-gl-js/plugins/mapbox-gl-draw/v1.4.3/mapbox-gl-draw.css';
         link.rel = 'stylesheet';
-        doc.head.appendChild(link);
 
         const script = doc.createElement('script');
         script.src = 'https://api.mapbox.com/mapbox-gl-js/plugins/mapbox-gl-draw/v1.4.3/mapbox-gl-draw.js';
+
+        // Store references before insertion
+        cacheForWin.drawElements = { link, script };
+
+        try {
+            doc.head.appendChild(link);
+            doc.head.appendChild(script);
+        } catch (error) {
+            // If appendChild throws, clean up and reset
+            removeDraw(doc, win);
+            cacheForWin.draw = null;
+            cacheForWin.drawElements = null;
+            syncError = true;
+            resolve(false);
+            return;
+        }
+
         script.onload = () => {
             if (win.MapboxDraw) {
                 resolve(true);
@@ -111,13 +144,12 @@ function loadDraw(doc, win) {
             cacheEntry.drawElements = null;
             resolve(false);
         };
-        doc.head.appendChild(script);
-
-        // Store references to these elements
-        cacheForWin.drawElements = { link, script };
     });
 
-    cacheForWin.draw = promise;
+    // Only cache if no synchronous error occurred
+    if (!syncError) {
+        cacheForWin.draw = promise;
+    }
     return promise;
 }
 

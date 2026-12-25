@@ -249,3 +249,39 @@ test('stylesheet error does not affect the result', async () => {
     const result = await promise;
     assert.strictEqual(result, true);
 });
+
+test('synchronous appendChild throw cleans up and allows retry', async () => {
+    // Create a doc that throws on appendChild
+    const realDoc = createFakeDoc();
+    const docWithThrow = {
+        ...realDoc,
+        head: {
+            appendChild(element) {
+                // Throw on first call to simulate failure
+                throw new Error('appendChild failed');
+            },
+        },
+    };
+
+    const win = createFakeWindow();
+
+    // First call should return false
+    const promise1 = loadMapbox({ doc: docWithThrow, win });
+    const result1 = await promise1;
+    assert.strictEqual(result1, false);
+
+    // Now use a working doc for retry
+    const doc2 = createFakeDoc();
+    const promise2 = loadMapbox({ doc: doc2, win });
+
+    // Should have appended elements
+    assert.strictEqual(doc2.allElements.scripts.length, 1);
+    const script = doc2.allElements.scripts[0];
+
+    // Fire load with global set
+    win.mapboxgl = {};
+    script.onload();
+
+    const result2 = await promise2;
+    assert.strictEqual(result2, true);
+});
