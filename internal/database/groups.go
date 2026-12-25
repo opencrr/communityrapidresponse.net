@@ -581,7 +581,15 @@ func (r *GroupRepository) BrowseVerifiedAndUnverified(ctx context.Context, userI
 }
 
 // Update applies partial updates to a group. Only non-nil fields are updated.
-func (r *GroupRepository) Update(ctx context.Context, id string, req *models.UpdateGroupRequest) error {
+// Update updates a group with the specified fields and returns the old trusted vouch threshold
+// (or 0 if the threshold was not updated). The threshold update and any promotions happen
+// in a single transaction with a locked read of the current threshold.
+func (r *GroupRepository) Update(ctx context.Context, id string, req *models.UpdateGroupRequest) (int, error) {
+	oldThreshold, err := r.updateThresholdAndPromote(ctx, id, req)
+	if err != nil {
+		return 0, err
+	}
+
 	var setClauses []string
 	var args []interface{}
 
@@ -612,21 +620,137 @@ func (r *GroupRepository) Update(ctx context.Context, id string, req *models.Upd
 
 		result, err := r.db.ExecContext(ctx, query, args...)
 		if err != nil {
-			return err
+			return oldThreshold, err
 		}
 
 		rowsAffected, err := result.RowsAffected()
 		if err != nil {
-			return err
+			return oldThreshold, err
 		}
 		if rowsAffected == 0 {
-			return ErrGroupNotFound
+			return oldThreshold, ErrGroupNotFound
 		}
 	}
 
 	if req.TopicTags != nil {
 		if err := r.SetTopicTags(ctx, id, *req.TopicTags); err != nil {
-			return err
+			return oldThreshold, err
+		}
+	}
+
+	return oldThreshold, nil
+}
+
+// updateThresholdAndPromote updates the trusted vouch threshold for a group
+// and promotes members whose current vouch count meets the new (lower) threshold.
+// Returns the old threshold value from a locked read, for audit purposes.
+// If no threshold change is requested, returns 0 (not used).
+func (r *GroupRepository) updateThresholdAndPromote(ctx context.Context, groupID string, req *models.UpdateGroupRequest) (int, error) {
+	if req.TrustedVouchThreshold == nil {
+		return 0, nil
+	}
+
+	newThreshold := *req.TrustedVouchThreshold
+	var oldThreshold int
+
+	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		// First statement: locked read of current threshold
+		err := tx.QueryRowContext(ctx,
+			"SELECT trusted_vouch_threshold FROM `groups` WHERE id = ? FOR UPDATE",
+			groupID,
+		).Scan(&oldThreshold)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrGroupNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock and read threshold: %w", err)
+		}
+
+		// Update threshold
+		result, err := tx.ExecContext(ctx,
+			"UPDATE `groups` SET trusted_vouch_threshold = ? WHERE id = ?",
+			newThreshold, groupID,
+		)
+		if err != nil {
+			return fmt.Errorf("update threshold: %w", err)
+		}
+		rowsAffected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("rows affected: %w", err)
+		}
+		if rowsAffected == 0 {
+			return ErrGroupNotFound
+		}
+
+		// Promote members if threshold was lowered
+		if newThreshold < oldThreshold {
+			// Find members with vouch_count >= newThreshold and trust_level != 'trusted' and not admin
+			err = r.promoteMembers(ctx, tx, groupID, newThreshold)
+			if err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		return 0, err
+	}
+
+	return oldThreshold, nil
+}
+
+// promoteMembers promotes members in a group whose vouch count meets the threshold.
+// Called within a transaction; assumes the caller holds the appropriate locks.
+func (r *GroupRepository) promoteMembers(ctx context.Context, tx *sql.Tx, groupID string, threshold int) error {
+	// Find members who have enough vouches and are not already trusted
+	rows, err := tx.QueryContext(ctx, `
+		SELECT user_id, COUNT(*) as vouch_count
+		FROM group_trust_vouches
+		WHERE group_id = ?
+		GROUP BY user_id
+		HAVING vouch_count >= ?
+	`, groupID, threshold)
+	if err != nil {
+		return fmt.Errorf("find eligible members: %w", err)
+	}
+	defer rows.Close()
+
+	var memberIDs []string
+	for rows.Next() {
+		var userID string
+		var vouchCount int
+		if err := rows.Scan(&userID, &vouchCount); err != nil {
+			return fmt.Errorf("scan member: %w", err)
+		}
+		memberIDs = append(memberIDs, userID)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	// Promote each member and insert placeholders
+	for _, userID := range memberIDs {
+		// Update trust level
+		result, err := tx.ExecContext(ctx,
+			"UPDATE group_members SET trust_level = 'trusted' WHERE group_id = ? AND user_id = ? AND trust_level != 'trusted'",
+			groupID, userID,
+		)
+		if err != nil {
+			return fmt.Errorf("update member trust level: %w", err)
+		}
+		rowsAffected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("rows affected: %w", err)
+		}
+
+		// Only insert placeholders if we actually updated the member
+		if rowsAffected > 0 {
+			secretRepo := NewEncryptedSecretRepository(r.db)
+			if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
+				return fmt.Errorf("insert membership placeholders: %w", err)
+			}
 		}
 	}
 
@@ -1646,10 +1770,23 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 	var promoted bool
 
 	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		// First statement: locked read of threshold
+		var threshold int
+		err := tx.QueryRowContext(ctx,
+			"SELECT trusted_vouch_threshold FROM `groups` WHERE id = ? FOR UPDATE",
+			groupID,
+		).Scan(&threshold)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotTrustedOrAdmin
+		}
+		if err != nil {
+			return fmt.Errorf("lock and read threshold: %w", err)
+		}
+
 		// Verify both users are members and voucher is trusted or admin
 		var voucherTrustLevel string
 		var voucherIsAdmin bool
-		err := tx.QueryRowContext(ctx,
+		err = tx.QueryRowContext(ctx,
 			"SELECT trust_level, is_admin FROM group_members WHERE group_id = ? AND user_id = ?",
 			groupID, voucherUserID,
 		).Scan(&voucherTrustLevel, &voucherIsAdmin)
@@ -1698,16 +1835,6 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 		).Scan(&vouchCount)
 		if err != nil {
 			return fmt.Errorf("count vouches: %w", err)
-		}
-
-		// Check threshold from the group
-		var threshold int
-		err = tx.QueryRowContext(ctx,
-			"SELECT trusted_vouch_threshold FROM `groups` WHERE id = ?",
-			groupID,
-		).Scan(&threshold)
-		if err != nil {
-			return fmt.Errorf("get threshold: %w", err)
 		}
 
 		// Promote if threshold met

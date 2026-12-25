@@ -4902,7 +4902,7 @@ func TestGroupHandler_ListMembers_AddressVerifiedHidden(t *testing.T) {
 
 	// Disable show_address_verification
 	showFalse := false
-	err = suite.groupRepo.Update(ctx, group.ID, &models.UpdateGroupRequest{
+	_, err = suite.groupRepo.Update(ctx, group.ID, &models.UpdateGroupRequest{
 		ShowAddressVerification: &showFalse,
 	})
 	if err != nil {
@@ -4970,7 +4970,7 @@ func TestGroupHandler_ListMembers_AddressVerifiedVisibleToAdmin(t *testing.T) {
 
 	// Disable show_address_verification
 	showFalse := false
-	err = suite.groupRepo.Update(ctx, group.ID, &models.UpdateGroupRequest{
+	_, err = suite.groupRepo.Update(ctx, group.ID, &models.UpdateGroupRequest{
 		ShowAddressVerification: &showFalse,
 	})
 	if err != nil {
@@ -5568,4 +5568,417 @@ func TestGroupHandler_CreateSignalGroup_InvalidInviteLink(t *testing.T) {
 			t.Errorf("valid invite link %q: expected 201, got %d: %s", validLink, rec.Code, rec.Body.String())
 		}
 	}
+}
+
+func TestGroupHandler_Update_TrustedVouchThreshold_AdminCanSet(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	admin := suite.createPostcardVerifiedUser("threshold_admin")
+	region := suite.createTestRegion("ThresholdRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Threshold Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	defer suite.cleanup([]string{admin.ID}, []string{region.ID}, []string{group.ID})
+
+	claims := suite.claimsForUser(admin)
+
+	threshold := 1
+	updateReq := &models.UpdateGroupRequest{
+		TrustedVouchThreshold: &threshold,
+	}
+	updateBody, _ := json.Marshal(updateReq)
+
+	req := httptest.NewRequest("PUT", "/api/v1/groups/"+group.ID, bytes.NewReader(updateBody))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+
+	rec := httptest.NewRecorder()
+	suite.handler.Update(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify threshold was updated
+	updated, err := suite.groupRepo.GetByID(ctx, group.ID)
+	if err != nil {
+		t.Fatalf("Failed to get updated group: %v", err)
+	}
+	if updated.TrustedVouchThreshold != 1 {
+		t.Errorf("Expected threshold 1, got %d", updated.TrustedVouchThreshold)
+	}
+}
+
+func TestGroupHandler_Update_TrustedVouchThreshold_NonAdminForbidden(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	admin := suite.createPostcardVerifiedUser("threshold_admin2")
+	nonAdmin := suite.createPostcardVerifiedUser("threshold_nonadmin")
+	region := suite.createTestRegion("ThresholdRegion2", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+	_ = suite.regionRepo.AddUserToRegion(ctx, nonAdmin.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Threshold Group 2",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	_ = suite.groupRepo.AddMember(ctx, group.ID, nonAdmin.ID, false, false)
+	defer suite.cleanup([]string{admin.ID, nonAdmin.ID}, []string{region.ID}, []string{group.ID})
+
+	claims := suite.claimsForUser(nonAdmin)
+
+	threshold := 1
+	updateReq := &models.UpdateGroupRequest{
+		TrustedVouchThreshold: &threshold,
+	}
+	updateBody, _ := json.Marshal(updateReq)
+
+	req := httptest.NewRequest("PUT", "/api/v1/groups/"+group.ID, bytes.NewReader(updateBody))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+
+	rec := httptest.NewRecorder()
+	suite.handler.Update(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGroupHandler_Update_TrustedVouchThreshold_InvalidValues(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	admin := suite.createPostcardVerifiedUser("threshold_admin3")
+	region := suite.createTestRegion("ThresholdRegion3", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Threshold Group 3",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	defer suite.cleanup([]string{admin.ID}, []string{region.ID}, []string{group.ID})
+
+	claims := suite.claimsForUser(admin)
+
+	testCases := []int{0, 11}
+	for _, val := range testCases {
+		threshold := val
+		updateReq := &models.UpdateGroupRequest{
+			TrustedVouchThreshold: &threshold,
+		}
+		updateBody, _ := json.Marshal(updateReq)
+
+		req := httptest.NewRequest("PUT", "/api/v1/groups/"+group.ID, bytes.NewReader(updateBody))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+
+		rec := httptest.NewRecorder()
+		suite.handler.Update(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("Value %d: expected 400, got %d: %s", val, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestGroupHandler_Update_TrustedVouchThreshold_SavingCurrentReturns200(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	admin := suite.createPostcardVerifiedUser("threshold_admin4")
+	region := suite.createTestRegion("ThresholdRegion4", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Threshold Group 4",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	defer suite.cleanup([]string{admin.ID}, []string{region.ID}, []string{group.ID})
+
+	// Get the current threshold (should be default 2)
+	current, err := suite.groupRepo.GetByID(ctx, group.ID)
+	if err != nil {
+		t.Fatalf("Failed to get group: %v", err)
+	}
+	currentThreshold := current.TrustedVouchThreshold
+
+	claims := suite.claimsForUser(admin)
+
+	// Try to set it to the same value
+	updateReq := &models.UpdateGroupRequest{
+		TrustedVouchThreshold: &currentThreshold,
+	}
+	updateBody, _ := json.Marshal(updateReq)
+
+	req := httptest.NewRequest("PUT", "/api/v1/groups/"+group.ID, bytes.NewReader(updateBody))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+
+	rec := httptest.NewRecorder()
+	suite.handler.Update(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGroupHandler_Update_TrustedVouchThreshold_LoweringPromotesMembers(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	admin := suite.createPostcardVerifiedUser("threshold_admin5")
+	member := suite.createPostcardVerifiedUser("threshold_member5")
+	region := suite.createTestRegion("ThresholdRegion5", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+	_ = suite.regionRepo.AddUserToRegion(ctx, member.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Threshold Group 5",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	_ = suite.groupRepo.AddMember(ctx, group.ID, member.ID, false, false)
+	defer suite.cleanup([]string{admin.ID, member.ID}, []string{region.ID}, []string{group.ID})
+
+	// Give member one vouch
+	_ = suite.groupRepo.CreateTrustVouch(ctx, group.ID, admin.ID, member.ID)
+
+	// Now lower threshold from 2 to 1
+	claims := suite.claimsForUser(admin)
+	threshold := 1
+	updateReq := &models.UpdateGroupRequest{
+		TrustedVouchThreshold: &threshold,
+	}
+	updateBody, _ := json.Marshal(updateReq)
+
+	req := httptest.NewRequest("PUT", "/api/v1/groups/"+group.ID, bytes.NewReader(updateBody))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+
+	rec := httptest.NewRecorder()
+	suite.handler.Update(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify member was promoted
+	memberInfo, err := suite.groupRepo.GetMember(ctx, group.ID, member.ID)
+	if err != nil {
+		t.Fatalf("Failed to get member: %v", err)
+	}
+	if memberInfo.TrustLevel != "trusted" {
+		t.Errorf("Expected member to be trusted, got %s", memberInfo.TrustLevel)
+	}
+}
+
+func TestGroupHandler_Update_TrustedVouchThreshold_RaisingLeavesExisting(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	admin := suite.createPostcardVerifiedUser("threshold_admin6")
+	member := suite.createPostcardVerifiedUser("threshold_member6")
+	region := suite.createTestRegion("ThresholdRegion6", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+	_ = suite.regionRepo.AddUserToRegion(ctx, member.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Threshold Group 6",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	_ = suite.groupRepo.AddMember(ctx, group.ID, member.ID, false, false)
+
+	// First lower threshold to 1 and promote member
+	_, err = suite.groupRepo.Update(ctx, group.ID, &models.UpdateGroupRequest{
+		TrustedVouchThreshold: pointer(1),
+	})
+	if err != nil {
+		t.Fatalf("Failed to update threshold: %v", err)
+	}
+
+	// Add a vouch to promote the member
+	_ = suite.groupRepo.CreateTrustVouch(ctx, group.ID, admin.ID, member.ID)
+
+	// Verify member is promoted
+	memberBefore, _ := suite.groupRepo.GetMember(ctx, group.ID, member.ID)
+	if memberBefore.TrustLevel != "trusted" {
+		t.Fatalf("Failed to promote member")
+	}
+
+	defer suite.cleanup([]string{admin.ID, member.ID}, []string{region.ID}, []string{group.ID})
+
+	// Now raise threshold back to 2
+	claims := suite.claimsForUser(admin)
+	threshold := 2
+	updateReq := &models.UpdateGroupRequest{
+		TrustedVouchThreshold: &threshold,
+	}
+	updateBody, _ := json.Marshal(updateReq)
+
+	req := httptest.NewRequest("PUT", "/api/v1/groups/"+group.ID, bytes.NewReader(updateBody))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+
+	rec := httptest.NewRecorder()
+	suite.handler.Update(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify member is still trusted
+	memberAfter, err := suite.groupRepo.GetMember(ctx, group.ID, member.ID)
+	if err != nil {
+		t.Fatalf("Failed to get member: %v", err)
+	}
+	if memberAfter.TrustLevel != "trusted" {
+		t.Errorf("Expected member to still be trusted after raising threshold, got %s", memberAfter.TrustLevel)
+	}
+}
+
+func TestGroupHandler_Update_TrustedVouchThreshold_AuditsCorrectValues(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	admin := suite.createPostcardVerifiedUser("threshold_admin7")
+	region := suite.createTestRegion("ThresholdRegion7", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Threshold Group 7",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	defer suite.cleanup([]string{admin.ID}, []string{region.ID}, []string{group.ID})
+
+	claims := suite.claimsForUser(admin)
+
+	// First change: 2 -> 1
+	threshold1 := 1
+	updateReq1 := &models.UpdateGroupRequest{
+		TrustedVouchThreshold: &threshold1,
+	}
+	updateBody1, _ := json.Marshal(updateReq1)
+
+	req1 := httptest.NewRequest("PUT", "/api/v1/groups/"+group.ID, bytes.NewReader(updateBody1))
+	req1.Header.Set("Content-Type", "application/json")
+	req1 = req1.WithContext(middleware.ContextWithUser(req1.Context(), claims))
+
+	rec1 := httptest.NewRecorder()
+	suite.handler.Update(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("First update failed: expected 200, got %d", rec1.Code)
+	}
+
+	// Second change: 1 -> 3
+	threshold2 := 3
+	updateReq2 := &models.UpdateGroupRequest{
+		TrustedVouchThreshold: &threshold2,
+	}
+	updateBody2, _ := json.Marshal(updateReq2)
+
+	req2 := httptest.NewRequest("PUT", "/api/v1/groups/"+group.ID, bytes.NewReader(updateBody2))
+	req2.Header.Set("Content-Type", "application/json")
+	req2 = req2.WithContext(middleware.ContextWithUser(req2.Context(), claims))
+
+	rec2 := httptest.NewRecorder()
+	suite.handler.Update(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("Second update failed: expected 200, got %d", rec2.Code)
+	}
+
+	// Verify audit logs have the correct old values
+	resourceType := "group"
+	response, err := suite.auditRepo.Query(ctx, models.AuditLogFilter{
+		ResourceType: &resourceType,
+		ResourceID:   &group.ID,
+		Limit:        100,
+		Page:         1,
+	})
+	if err != nil {
+		t.Fatalf("Failed to get audit logs: %v", err)
+	}
+
+	// Find the two threshold update entries (most recent first)
+	var thresholdLogs []models.AuditLog
+	for _, log := range response.Logs {
+		if log.Action == models.AuditActionGroupUpdated {
+			if log.Details != nil && len(log.Details) > 0 {
+				var details map[string]interface{}
+				if err := json.Unmarshal(log.Details, &details); err == nil {
+					if _, hasOld := details["old_trusted_vouch_threshold"]; hasOld {
+						thresholdLogs = append(thresholdLogs, log)
+					}
+				}
+			}
+		}
+	}
+
+	if len(thresholdLogs) < 2 {
+		t.Fatalf("Expected at least 2 threshold audit logs, got %d", len(thresholdLogs))
+	}
+
+	// Most recent should have old=1, new=3
+	most_recent := thresholdLogs[0]
+	var mostRecentDetails map[string]interface{}
+	json.Unmarshal(most_recent.Details, &mostRecentDetails)
+	if mostRecentDetails["old_trusted_vouch_threshold"] != float64(1) || mostRecentDetails["new_trusted_vouch_threshold"] != float64(3) {
+		t.Errorf("Most recent: expected old=1, new=3; got old=%v, new=%v",
+			mostRecentDetails["old_trusted_vouch_threshold"],
+			mostRecentDetails["new_trusted_vouch_threshold"])
+	}
+
+	// Previous should have old=2, new=1
+	previous := thresholdLogs[1]
+	var previousDetails map[string]interface{}
+	json.Unmarshal(previous.Details, &previousDetails)
+	if previousDetails["old_trusted_vouch_threshold"] != float64(2) || previousDetails["new_trusted_vouch_threshold"] != float64(1) {
+		t.Errorf("Previous: expected old=2, new=1; got old=%v, new=%v",
+			previousDetails["old_trusted_vouch_threshold"],
+			previousDetails["new_trusted_vouch_threshold"])
+	}
+}
+
+// pointer is a helper to create a pointer to an int
+func pointer(i int) *int {
+	return &i
 }

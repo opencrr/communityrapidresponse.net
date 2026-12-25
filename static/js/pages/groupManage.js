@@ -208,6 +208,13 @@ function renderSettingsTab(group) {
                 <label class="form-label" for="edit-tags">Topic Tags</label>
                 <input type="text" class="form-input" id="edit-tags" value="${escapeHtml((group.topic_tags || []).join(', '))}" placeholder="comma-separated tags">
             </div>
+            <div class="form-group">
+                <label class="form-label" for="edit-threshold">Vouches needed to become Trusted</label>
+                <input type="number" class="form-input" id="edit-threshold" min="1" max="10" value="${group.trusted_vouch_threshold || 2}">
+                <p style="font-size: var(--font-size-sm); color: var(--color-gray-500); margin-top: var(--space-1);">
+                    Trusted members and admins can vouch for other members. A member who reaches this number becomes Trusted. Lowering it promotes members who already have enough vouches.
+                </p>
+            </div>
             <div class="form-actions" style="display: flex; gap: var(--space-3); justify-content: flex-end;">
                 <button type="submit" class="btn btn--primary" id="save-settings-btn">Save Changes</button>
             </div>
@@ -228,10 +235,13 @@ function renderSettingsTab(group) {
             const discoverableByUnverified = document.getElementById('edit-discoverable')?.checked;
             const tagsValue = document.getElementById('edit-tags')?.value;
             const topicTags = tagsValue ? tagsValue.split(',').map(t => t.trim()).filter(Boolean) : [];
+            const thresholdValue = document.getElementById('edit-threshold')?.value;
+            const threshold = thresholdValue ? parseInt(thresholdValue, 10) : undefined;
 
             try {
                 const updateData = { name, visibility, discoverable_by_unverified: discoverableByUnverified, topic_tags: topicTags };
                 if (description !== undefined) updateData.description = description;
+                if (threshold !== undefined) updateData.trusted_vouch_threshold = threshold;
 
                 await updateGroup(group.id, updateData);
                 toast.success('Group settings updated');
@@ -241,6 +251,7 @@ function renderSettingsTab(group) {
                 group.visibility = visibility;
                 group.discoverable_by_unverified = discoverableByUnverified;
                 group.topic_tags = topicTags;
+                if (threshold !== undefined) group.trusted_vouch_threshold = threshold;
             } catch (error) {
                 toast.error(error.data?.message || error.message || 'Failed to update settings');
             }

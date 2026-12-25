@@ -397,7 +397,8 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := h.groupRepo.Update(r.Context(), groupID, &req); err != nil {
+	oldThreshold, err := h.groupRepo.Update(r.Context(), groupID, &req)
+	if err != nil {
 		if errors.Is(err, database.ErrGroupNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "Group not found")
 			return
@@ -411,6 +412,8 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 		resourceType := "group"
 		// Record only which fields changed, never their (free-text) values.
 		var fields []string
+		auditData := make(map[string]interface{})
+
 		if req.Name != nil {
 			fields = append(fields, "name")
 		}
@@ -429,9 +432,14 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 		if req.ShowAddressVerification != nil {
 			fields = append(fields, "show_address_verification")
 		}
-		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionGroupUpdated, &resourceType, &groupID, map[string]interface{}{
-			"updated_fields": fields,
-		}), "group_updated")
+		if req.TrustedVouchThreshold != nil {
+			fields = append(fields, "trusted_vouch_threshold")
+			auditData["old_trusted_vouch_threshold"] = oldThreshold
+			auditData["new_trusted_vouch_threshold"] = *req.TrustedVouchThreshold
+		}
+
+		auditData["updated_fields"] = fields
+		logAuditError(r, h.auditRepo.Log(r.Context(), &claims.UserID, models.AuditActionGroupUpdated, &resourceType, &groupID, auditData), "group_updated")
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{

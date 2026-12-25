@@ -457,7 +457,7 @@ func TestGroupRepository_Update(t *testing.T) {
 
 	t.Run("updates name only", func(t *testing.T) {
 		newName := "After Update"
-		err := repo.Update(ctx, group.ID, &models.UpdateGroupRequest{
+		_, err := repo.Update(ctx, group.ID, &models.UpdateGroupRequest{
 			Name: &newName,
 		})
 		if err != nil {
@@ -475,7 +475,7 @@ func TestGroupRepository_Update(t *testing.T) {
 
 	t.Run("updates topic tags", func(t *testing.T) {
 		newTags := []string{"new-tag-1", "new-tag-2"}
-		err := repo.Update(ctx, group.ID, &models.UpdateGroupRequest{
+		_, err := repo.Update(ctx, group.ID, &models.UpdateGroupRequest{
 			TopicTags: &newTags,
 		})
 		if err != nil {
@@ -493,7 +493,7 @@ func TestGroupRepository_Update(t *testing.T) {
 
 	t.Run("returns ErrGroupNotFound for missing ID", func(t *testing.T) {
 		newName := "nope"
-		err := repo.Update(ctx, uuid.New().String(), &models.UpdateGroupRequest{
+		_, err := repo.Update(ctx, uuid.New().String(), &models.UpdateGroupRequest{
 			Name: &newName,
 		})
 		if err != ErrGroupNotFound {

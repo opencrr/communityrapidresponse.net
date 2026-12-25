@@ -79,12 +79,13 @@ type CreateGroupRequest struct {
 
 // UpdateGroupRequest is the request body for updating a group.
 type UpdateGroupRequest struct {
-	Name        *string   `json:"name" validate:"omitempty,min=3,max=255"`
-	Description *string   `json:"description" validate:"omitempty,max=2000"`
-	Visibility  *string   `json:"visibility" validate:"omitempty,oneof=listed unlisted"`
+	Name                     *string   `json:"name" validate:"omitempty,min=3,max=255"`
+	Description              *string   `json:"description" validate:"omitempty,max=2000"`
+	Visibility               *string   `json:"visibility" validate:"omitempty,oneof=listed unlisted"`
 	TopicTags                *[]string `json:"topic_tags" validate:"omitempty,max=10,dive,max=100"`
 	DiscoverableByUnverified *bool     `json:"discoverable_by_unverified"`
 	ShowAddressVerification  *bool     `json:"show_address_verification"`
+	TrustedVouchThreshold    *int      `json:"trusted_vouch_threshold" validate:"omitempty,min=1,max=10"`
 }
 
 // AccessTier defines the access level required to see a signal chat's invite link.
