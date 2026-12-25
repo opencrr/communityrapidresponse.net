@@ -67,9 +67,8 @@ test('home page only contains github http url', () => {
 	render(container);
 
 	const httpMatches = container.innerHTML.match(/https?:\/\/[^\s"]+/g) || [];
-	for (const match of httpMatches) {
-		assert.match(match, /https:\/\/github\.com/, `only github.com should have http(s), found: ${match}`);
-	}
+	assert.equal(httpMatches.length, 1, `should have exactly one HTTP URL, found ${httpMatches.length}: ${httpMatches.join(', ')}`);
+	assert.equal(httpMatches[0], 'https://github.com/opencrr/communityrapidresponse.net', `HTTP URL should be the GitHub repo, found: ${httpMatches[0]}`);
 });
 
 test('home page does not contain forbidden phrases', () => {
