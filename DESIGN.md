@@ -510,7 +510,7 @@ CREATE TABLE verification_requests (
     verification_code VARCHAR(32) UNIQUE NOT NULL,
     -- NO ADDRESS FIELDS - address is never persisted, only passed through to Postgrid
     status VARCHAR(50) NOT NULL DEFAULT 'pending', -- 'pending', 'mailed', 'verified', 'expired'
-    postgrid_request_id VARCHAR(255) NOT NULL, -- Track Postgrid API call (required for delivery status)
+    postgrid_request_id VARCHAR(255) NULL, -- Mail provider (Lob/Postgrid) postcard ID; set to NULL once the code is used
     -- Store boundary info for granting admin rights upon verification
     boundary_type VARCHAR(50) NOT NULL, -- 'city', 'town', 'county'
     boundary_name VARCHAR(255) NOT NULL,
@@ -2603,7 +2603,7 @@ modification or other out-of-band means.
 
 2. **Minimal Data Retention**
    - Only city/county boundary stored (not specific address or coordinates)
-   - Verification codes deleted after use or expiration
+   - Mail provider postcard ID cleared once the code is used; verification requests deleted 31 days after creation (a daily worker); expired/used password reset tokens deleted 24 hours after expiry or use
    - Geographic region membership only (e.g., "User is verified in Downtown neighborhood")
    - No GPS coordinates stored
 
