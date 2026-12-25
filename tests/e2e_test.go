@@ -5005,12 +5005,14 @@ func TestE2E_EncryptedChatLifecycle(t *testing.T) {
 
 		// Create restricted-tier signal group with only user1's wrapped DEK initially.
 		// user2 has not yet joined, so they are not included here.
+		user1PublicKey := suite.storeTestPublicKey(user1ID)
 		sgResp := suite.request("POST", "/api/v1/groups/"+groupID+"/signal-groups", map[string]interface{}{
-			"group_name":        "Encrypted Neighbourhood Chat",
-			"description":       "Restricted members-only chat",
-			"access_tier":       "member",
-			"encrypted_payload": "dGVzdHBheWxvYWQ=",
-			"encryption_iv":     "dGVzdGl2MTIzNDU2",
+			"recipient_public_keys": map[string]string{user1ID: user1PublicKey},
+			"group_name":            "Encrypted Neighbourhood Chat",
+			"description":           "Restricted members-only chat",
+			"access_tier":           "member",
+			"encrypted_payload":     "dGVzdHBheWxvYWQ=",
+			"encryption_iv":         "dGVzdGl2MTIzNDU2",
 			"wrapped_keys": []map[string]interface{}{
 				{"user_id": user1ID, "wrapped_dek": e2eWrappedDEK("u1")},
 			},
