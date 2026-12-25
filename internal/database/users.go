@@ -814,31 +814,6 @@ func (r *UserRepository) SetVouchVerifiedTx(ctx context.Context, tx *sql.Tx, use
 	return err
 }
 
-// RevokeVouchAndAdmin atomically revokes vouch verification, clears admin rights in
-// every region, resets the verification tier to unverified and invalidates tokens.
-// Either all of these changes commit or none do.
-func (r *UserRepository) RevokeVouchAndAdmin(ctx context.Context, userID string) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if err := r.SetVouchVerifiedTx(ctx, tx, userID, false); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE user_regions SET is_admin = FALSE WHERE user_id = ?`, userID); err != nil {
-		return err
-	}
-	if err := r.UpdateVerificationTierTx(ctx, tx, userID, models.TierUnverified); err != nil {
-		return err
-	}
-	if err := r.InvalidateTokensTx(ctx, tx, userID); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 // UpdateVerificationTierTx updates verification tier within a transaction
 func (r *UserRepository) UpdateVerificationTierTx(ctx context.Context, tx *sql.Tx, userID string, tier models.VerificationTier) error {
 	query := `UPDATE users SET verification_tier = ? WHERE id = ?`

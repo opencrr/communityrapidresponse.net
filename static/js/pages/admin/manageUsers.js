@@ -6,8 +6,6 @@
 import {
     searchUsers,
     getUsers,
-    grantVouchVerification,
-    revokeVouchVerification,
     blockUser,
     unblockUser,
     deleteUser,
@@ -38,7 +36,7 @@ export async function render(container) {
                     <p class="empty-state__description">
                         Only superusers can manage users. Superuser accounts must be created directly in the database.
                     </p>
-                    <a href="/dashboard" class="btn btn--primary" data-link>Back to Dashboard</a>
+                    <a href="/groups" class="btn btn--primary" data-link>Back to My Groups</a>
                 </div>
             </div>
         `;
@@ -49,8 +47,11 @@ export async function render(container) {
         <div class="page">
             <div class="page__container">
                 <div class="page__header">
-                    <h1 class="page__title">Manage Users</h1>
-                    <p class="page__subtitle">Search for users and manage their verification status.</p>
+                    <div style="flex: 1;">
+                        <h1 class="page__title">Manage Users</h1>
+                        <p class="page__subtitle">Search for users and manage their verification status.</p>
+                    </div>
+                    <a href="/admin/communities" class="btn btn--primary" data-link>Create Community</a>
                 </div>
 
                 <!-- Search Section -->
@@ -194,15 +195,10 @@ function renderUserRow(user) {
     if (user.postcard_verified) {
         statusBadges.push('<span class="badge badge--postcard">Postcard</span>');
     }
-    if (user.vouch_verified) {
-        statusBadges.push('<span class="badge badge--vouch">Vouched</span>');
-    }
-    if (!user.is_superuser && !user.is_blocked && !user.postcard_verified && !user.vouch_verified) {
+    if (!user.is_superuser && !user.is_blocked && !user.postcard_verified) {
         statusBadges.push('<span class="badge badge--unverified">Unverified</span>');
     }
 
-    const canGrantVouch = !user.is_superuser && !user.vouch_verified;
-    const canRevokeVouch = !user.is_superuser && user.vouch_verified;
     const canBlock = !user.is_superuser && !user.is_blocked;
     const canUnblock = !user.is_superuser && user.is_blocked;
     const canDelete = !user.is_superuser;
@@ -230,16 +226,6 @@ function renderUserRow(user) {
                     ${user.is_superuser ? `
                         <span class="text-muted">Superuser (no actions)</span>
                     ` : `
-                        ${canGrantVouch ? `
-                            <button class="btn btn--sm btn--primary grant-vouch-btn" data-user-id="${user.id}" data-user-email="${escapeHtml(user.email)}">
-                                Grant Vouch
-                            </button>
-                        ` : ''}
-                        ${canRevokeVouch ? `
-                            <button class="btn btn--sm btn--secondary revoke-vouch-btn" data-user-id="${user.id}" data-user-email="${escapeHtml(user.email)}">
-                                Revoke Vouch
-                            </button>
-                        ` : ''}
                         ${canBlock ? `
                             <button class="btn btn--sm btn--warning block-btn" data-user-id="${user.id}" data-user-email="${escapeHtml(user.email)}">
                                 Block
@@ -264,24 +250,6 @@ function renderUserRow(user) {
  * Bind event handlers for user action buttons
  */
 function bindUserActions() {
-    // Grant vouch buttons
-    document.querySelectorAll('.grant-vouch-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const userId = btn.dataset.userId;
-            const userEmail = btn.dataset.userEmail;
-            handleGrantVouch(userId, userEmail);
-        });
-    });
-
-    // Revoke vouch buttons
-    document.querySelectorAll('.revoke-vouch-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const userId = btn.dataset.userId;
-            const userEmail = btn.dataset.userEmail;
-            handleRevokeVouch(userId, userEmail);
-        });
-    });
-
     // Block buttons
     document.querySelectorAll('.block-btn').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -308,62 +276,6 @@ function bindUserActions() {
             handleDelete(userId, userEmail);
         });
     });
-}
-
-/**
- * Handle grant vouch verification
- * @param {string} userId - User ID
- * @param {string} userEmail - User email for display
- */
-async function handleGrantVouch(userId, userEmail) {
-    const confirmed = await modal.confirm({
-        title: 'Grant Vouch Verification',
-        message: `Are you sure you want to grant vouch verification to ${userEmail}? This will give them read-only access to Signal groups. If they are also postcard verified, they will gain admin access.`,
-        confirmLabel: 'Grant Vouch',
-        confirmType: 'primary',
-    });
-
-    if (!confirmed) return;
-
-    try {
-        await grantVouchVerification(userId);
-        toast.success(`Vouch verification granted to ${userEmail}`);
-        await loadUsers();
-    } catch (error) {
-        let errorMessage = 'Failed to grant vouch verification.';
-        if (error instanceof ApiError && error.message) {
-            errorMessage = error.message;
-        }
-        toast.error(errorMessage);
-    }
-}
-
-/**
- * Handle revoke vouch verification
- * @param {string} userId - User ID
- * @param {string} userEmail - User email for display
- */
-async function handleRevokeVouch(userId, userEmail) {
-    const confirmed = await modal.confirm({
-        title: 'Revoke Vouch Verification',
-        message: `Are you sure you want to revoke vouch verification from ${userEmail}? This may remove their access to Signal groups or admin privileges.`,
-        confirmLabel: 'Revoke Vouch',
-        confirmType: 'danger',
-    });
-
-    if (!confirmed) return;
-
-    try {
-        await revokeVouchVerification(userId);
-        toast.success(`Vouch verification revoked from ${userEmail}`);
-        await loadUsers();
-    } catch (error) {
-        let errorMessage = 'Failed to revoke vouch verification.';
-        if (error instanceof ApiError && error.message) {
-            errorMessage = error.message;
-        }
-        toast.error(errorMessage);
-    }
 }
 
 /**

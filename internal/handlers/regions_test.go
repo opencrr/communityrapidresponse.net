@@ -256,7 +256,7 @@ func TestRegionHandler_Update_RevokedAdminForbidden(t *testing.T) {
 	defer suite.cleanup([]string{user.ID}, []string{region.ID})
 
 	t.Run("admin with revoked vouch cannot update region", func(t *testing.T) {
-		// Revoke vouch verification (simulating what RevokeVouchVerification does)
+		// Revoke vouch verification
 		_ = suite.userRepo.SetVouchVerified(ctx, user.ID, false)
 		_ = suite.regionRepo.ClearAdminFromAllUserRegions(ctx, user.ID)
 
