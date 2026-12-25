@@ -148,7 +148,7 @@ func TestAuthHandler_ChangePassword_Concurrent_OneWinsAndMatchesBackup(t *testin
 				"current_password": testKeyPassword,
 				"new_password":     pw,
 				"key_backup": map[string]string{
-					"wrapped_private_key": "wrapped-for-" + pw, "key_salt": "salt-" + pw, "key_iv": "iv-" + pw,
+					"wrapped_private_key": "wrapped-for-" + pw, "key_salt": "salt-" + pw[:6], "key_iv": "iv-" + pw[:6],
 					"previous_wrapped_private_key": "wrapped-original",
 				},
 			})
