@@ -3,7 +3,7 @@
  * Shows the user's groups, pending invitations/proposals, and connections.
  */
 
-import { listMyGroups, listMyInvitations, respondToInvitation } from '../api/groups.js';
+import { listMyGroups, listMyInvitations, respondToInvitation, invitationResponseBody } from '../api/groups.js';
 import { listMyConnections, listPendingProposals, respondToProposal } from '../api/connections.js';
 import { getPendingRekeys, submitRekeys, getPendingGroupRotations, submitGroupRotation } from '../api/encryption.js';
 import { isPostcardVerified } from '../utils/store.js';
@@ -243,7 +243,7 @@ async function handleInvitationResponse(invitationId, action) {
     if (buttons) buttons.forEach(btn => btn.disabled = true);
 
     try {
-        await respondToInvitation(invitationId, { action });
+        await respondToInvitation(invitationId, invitationResponseBody(action));
         toast.success(action === 'accept' ? 'Invitation accepted' : 'Invitation declined');
 
         if (cardEl) cardEl.remove();

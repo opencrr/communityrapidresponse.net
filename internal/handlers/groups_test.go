@@ -107,6 +107,10 @@ func setupGroupTestSuite(t *testing.T) *GroupTestSuite {
 	return suite
 }
 
+func boolPtr(b bool) *bool {
+	return &b
+}
+
 func (s *GroupTestSuite) createTestUser(username string, tier models.VerificationTier, isSuperuser bool) *models.User {
 	ctx := context.Background()
 	user := &models.User{
@@ -1663,7 +1667,7 @@ func TestGroupHandler_RespondToInvitation_Accept(t *testing.T) {
 	defer suite.cleanup([]string{admin.ID, invitee.ID}, []string{region.ID}, []string{group.ID})
 
 	claims := suite.claimsForUser(invitee)
-	respondBody := models.RespondToGroupInvitationRequest{Accept: true}
+	respondBody := models.RespondToGroupInvitationRequest{Accept: boolPtr(true)}
 	bodyBytes, _ := json.Marshal(respondBody)
 
 	req := httptest.NewRequest("POST", "/groups/invitations/"+invitation.ID+"/respond", bytes.NewReader(bodyBytes))
@@ -1718,7 +1722,7 @@ func TestGroupHandler_RespondToInvitation_Decline(t *testing.T) {
 	defer suite.cleanup([]string{admin.ID, invitee.ID}, []string{region.ID}, []string{group.ID})
 
 	claims := suite.claimsForUser(invitee)
-	respondBody := models.RespondToGroupInvitationRequest{Accept: false}
+	respondBody := models.RespondToGroupInvitationRequest{Accept: boolPtr(false)}
 	bodyBytes, _ := json.Marshal(respondBody)
 
 	req := httptest.NewRequest("POST", "/groups/invitations/"+invitation.ID+"/respond", bytes.NewReader(bodyBytes))
@@ -3233,7 +3237,7 @@ func TestGroupHandler_RespondToInvitation_UnverifiedUserCanAccept(t *testing.T) 
 	defer suite.cleanup([]string{admin.ID, unverifiedInvitee.ID}, []string{region.ID}, []string{group.ID})
 
 	claims := suite.claimsForUser(unverifiedInvitee)
-	respondBody := models.RespondToGroupInvitationRequest{Accept: true}
+	respondBody := models.RespondToGroupInvitationRequest{Accept: boolPtr(true)}
 	bodyBytes, _ := json.Marshal(respondBody)
 
 	req := httptest.NewRequest("POST", "/groups/invitations/"+invitation.ID+"/respond", bytes.NewReader(bodyBytes))
@@ -3665,7 +3669,7 @@ func TestGroupHandler_GroupBanSurvivesDeletionAndReregistration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateInvitation failed: %v", err)
 	}
-	acceptBody, _ := json.Marshal(models.RespondToGroupInvitationRequest{Accept: true})
+	acceptBody, _ := json.Marshal(models.RespondToGroupInvitationRequest{Accept: boolPtr(true)})
 	acceptReq := httptest.NewRequest("POST", "/groups/invitations/"+inv.ID+"/respond", bytes.NewReader(acceptBody))
 	acceptReq.Header.Set("Content-Type", "application/json")
 	q := acceptReq.URL.Query()
@@ -3818,7 +3822,7 @@ func TestGroupHandler_RespondToInvitation_RejectedAcceptStaysPending(t *testing.
 	defer suite.cleanup([]string{admin.ID, inviter.ID, blockedUser.ID, staleUser.ID}, []string{region.ID}, []string{group.ID})
 
 	respondAccept := func(invitationID string, u *models.User) int {
-		body, _ := json.Marshal(models.RespondToGroupInvitationRequest{Accept: true})
+		body, _ := json.Marshal(models.RespondToGroupInvitationRequest{Accept: boolPtr(true)})
 		req := httptest.NewRequest("POST", "/api/v1/group-invitations/"+invitationID+"/respond?id="+invitationID, bytes.NewReader(body))
 		req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(u)))
 		rec := httptest.NewRecorder()
@@ -3897,7 +3901,7 @@ func TestGroupHandler_RespondToInvitation_InsertFailureRollsBack(t *testing.T) {
 		t.Fatalf("AddMember failed: %v", err)
 	}
 
-	body, _ := json.Marshal(models.RespondToGroupInvitationRequest{Accept: true})
+	body, _ := json.Marshal(models.RespondToGroupInvitationRequest{Accept: boolPtr(true)})
 	req := httptest.NewRequest("POST", "/api/v1/group-invitations/"+inv.ID+"/respond?id="+inv.ID, bytes.NewReader(body))
 	req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(invitee)))
 	rec := httptest.NewRecorder()
@@ -3912,6 +3916,116 @@ func TestGroupHandler_RespondToInvitation_InsertFailureRollsBack(t *testing.T) {
 	}
 	if string(got.Status) != "pending" {
 		t.Errorf("failed accept must roll back; invitation should stay pending, got %q", got.Status)
+	}
+}
+
+// TestGroupHandler_RespondToInvitation_MissingAcceptReturns400 verifies that an empty body or missing accept field returns 400.
+func TestGroupHandler_RespondToInvitation_MissingAcceptReturns400(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	ctx := context.Background()
+
+	admin := suite.createTestUser("grpmissing_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	invitee := suite.createTestUser("grpmissing_invitee", models.TierVouched, false)
+	invitee.VouchVerified = true
+	region := suite.createTestRegion("GrpMissingRegion", models.RegionTypeCity, nil)
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Missing Accept Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+
+	invitation, err := suite.groupRepo.CreateInvitation(ctx, group.ID, invitee.ID, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create invitation: %v", err)
+	}
+
+	defer suite.cleanup([]string{admin.ID, invitee.ID}, []string{region.ID}, []string{group.ID})
+
+	claims := suite.claimsForUser(invitee)
+
+	req := httptest.NewRequest("POST", "/groups/invitations/"+invitation.ID+"/respond", bytes.NewReader([]byte("{}")))
+	req.Header.Set("Content-Type", "application/json")
+	q := req.URL.Query()
+	q.Set("id", invitation.ID)
+	req.URL.RawQuery = q.Encode()
+	ctx = middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.RespondToInvitation(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("Expected 400 for missing accept field, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	got, err := suite.groupRepo.GetInvitation(ctx, invitation.ID)
+	if err != nil {
+		t.Fatalf("GetInvitation failed: %v", err)
+	}
+	if string(got.Status) != "pending" {
+		t.Errorf("missing accept must not change invitation; should stay pending, got %q", got.Status)
+	}
+}
+
+// TestGroupHandler_RespondToInvitation_WrongFieldFormatReturns400 verifies that action field returns 400.
+func TestGroupHandler_RespondToInvitation_WrongFieldFormatReturns400(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	ctx := context.Background()
+
+	admin := suite.createTestUser("grpwrongfmt_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	invitee := suite.createTestUser("grpwrongfmt_invitee", models.TierVouched, false)
+	invitee.VouchVerified = true
+	region := suite.createTestRegion("GrpWrongFmtRegion", models.RegionTypeCity, nil)
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	createReq := &models.CreateGroupRequest{
+		Name:       "Wrong Format Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}
+	group, err := suite.groupRepo.Create(ctx, createReq, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+
+	invitation, err := suite.groupRepo.CreateInvitation(ctx, group.ID, invitee.ID, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create invitation: %v", err)
+	}
+
+	defer suite.cleanup([]string{admin.ID, invitee.ID}, []string{region.ID}, []string{group.ID})
+
+	claims := suite.claimsForUser(invitee)
+
+	req := httptest.NewRequest("POST", "/groups/invitations/"+invitation.ID+"/respond", bytes.NewReader([]byte(`{"action":"accept"}`)))
+	req.Header.Set("Content-Type", "application/json")
+	q := req.URL.Query()
+	q.Set("id", invitation.ID)
+	req.URL.RawQuery = q.Encode()
+	ctx = middleware.ContextWithUser(req.Context(), claims)
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	suite.handler.RespondToInvitation(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("Expected 400 for wrong field format, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	got, err := suite.groupRepo.GetInvitation(ctx, invitation.ID)
+	if err != nil {
+		t.Fatalf("GetInvitation failed: %v", err)
+	}
+	if string(got.Status) != "pending" {
+		t.Errorf("wrong format must not change invitation; should stay pending, got %q", got.Status)
 	}
 }
 

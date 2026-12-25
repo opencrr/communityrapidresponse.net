@@ -25,6 +25,11 @@ export async function joinViaLink(token) { return post('/groups/join', { token }
 export async function createInvitation(groupId, data) { return post(`/groups/${groupId}/invitations`, data); }
 export async function listMyInvitations() { return get('/group-invitations'); }
 export async function respondToInvitation(id, data) { return post(`/group-invitations/${id}/respond`, data); }
+export function invitationResponseBody(action) {
+	if (action === 'accept') return { accept: true };
+	if (action === 'decline') return { accept: false };
+	throw new Error(`Invalid action: ${action}`);
+}
 
 // Signal groups
 export async function createSignalGroup(groupId, data) { return post(`/groups/${groupId}/signal-groups`, data); }
