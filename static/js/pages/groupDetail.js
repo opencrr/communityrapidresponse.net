@@ -9,6 +9,7 @@ import { getPrivateKey, decryptSecret, encryptForMembers } from '../crypto/index
 import { getOwnerGroupPublicKeys, reportUndecryptable } from '../api/encryption.js';
 import { navigate } from '../app.js';
 import { escapeHtml, safeUrl } from '../utils/html.js';
+import { getMemberRoleBadge } from '../utils/roles.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
 
@@ -79,13 +80,16 @@ async function renderGroupDetail(container, group) {
         ? ''
         : `<span class="badge badge--default">${escapeHtml(group.status)}</span>`;
 
+    const breadcrumbLink = isMember ? '/groups' : '/discover';
+    const breadcrumbLabel = isMember ? 'My Groups' : 'Discover';
+
     container.innerHTML = `
         <div class="page">
             <div class="page__container">
                 <div class="region-detail">
                     <!-- Breadcrumb -->
                     <nav class="region-detail__breadcrumb">
-                        <a href="/groups/browse" data-link>Browse Groups</a>
+                        <a href="${escapeHtml(breadcrumbLink)}" data-link>${escapeHtml(breadcrumbLabel)}</a>
                         &rsaquo; ${escapeHtml(group.name)}
                     </nav>
 
@@ -579,13 +583,12 @@ async function loadMembers(groupId) {
         section.innerHTML = `
             <h2 class="group-detail__section-title">Members (${members.length})</h2>
             <div class="card">
-                <div class="card__body">
+                <div class="card__body" style="overflow-x: auto;">
                     <table style="width: 100%; border-collapse: collapse; text-align: left;">
                         <thead>
                             <tr style="border-bottom: 2px solid var(--color-gray-200);">
                                 <th style="padding: var(--space-2) var(--space-3);">Username</th>
                                 <th style="padding: var(--space-2) var(--space-3);">Role</th>
-                                <th style="padding: var(--space-2) var(--space-3);">Status</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -596,14 +599,7 @@ async function loadMembers(groupId) {
                                         ${member.is_founding_member ? '<span class="badge badge--default" style="margin-left: var(--space-1);">Founder</span>' : ''}
                                     </td>
                                     <td style="padding: var(--space-2) var(--space-3);">
-                                        ${member.role === 'admin'
-                                            ? '<span class="badge badge--info">Admin</span>'
-                                            : member.role === 'trusted'
-                                                ? '<span class="badge badge--warning">Trusted</span>'
-                                                : 'Member'}
-                                    </td>
-                                    <td style="padding: var(--space-2) var(--space-3);">
-                                        ${member.is_founding_member ? '<span class="badge badge--default">Founding</span>' : ''}
+                                        ${getMemberRoleBadge(member.is_admin, member.trust_level)}
                                     </td>
                                 </tr>
                             `).join('')}

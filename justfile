@@ -695,7 +695,9 @@ build-frontend: _check-esbuild
     esbuild static/css/main.css \
         --bundle \
         --minify \
+        --loader:.woff2=file \
         --entry-names='[name]-[hash]' \
+        --asset-names='[name]-[hash]' \
         --outdir=static/dist
 
     # Find generated hashed filenames
