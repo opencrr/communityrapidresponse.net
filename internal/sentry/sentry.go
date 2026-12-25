@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
 
 	gosentry "github.com/getsentry/sentry-go"
 	"github.com/getsentry/sentry-go/attribute"
@@ -20,7 +21,55 @@ var meter gosentry.Meter
 var (
 	tokenPattern = regexp.MustCompile(`(?i)access_token\s*=\s*[^\s&"']+`)
 	coordPattern = regexp.MustCompile(`(?i)(lat|lon|lng)\s*=\s*[^\s&"']+`)
+
+	// URL patterns for token parameter and join path
+	urlTokenParamPattern = regexp.MustCompile(`(?i)token\s*=\s*[^&#]+`)
+	urlJoinPathPattern   = regexp.MustCompile(`/api/v1/groups/join/[^?#]+`)
+
+	// Free-text patterns for token parameter and join path
+	textTokenParamPattern = regexp.MustCompile(`(?i)token\s*=\s*[^\s"']+`)
+	textJoinPathPattern   = regexp.MustCompile(`/api/v1/groups/join/[^\s?#"']+`)
 )
+
+// scrubURLField scrubs sensitive data from URL-type fields using both existing patterns and URL-specific patterns.
+func scrubURLField(value string) string {
+	value = tokenPattern.ReplaceAllString(value, "***")
+	value = coordPattern.ReplaceAllString(value, "***")
+	value = replaceTokenParamInURL(value)
+	value = urlJoinPathPattern.ReplaceAllString(value, "/api/v1/groups/join/[redacted]")
+	return value
+}
+
+// replaceTokenParamInURL replaces the value of token query parameters with ***, preserving the parameter name and case.
+func replaceTokenParamInURL(input string) string {
+	return urlTokenParamPattern.ReplaceAllStringFunc(input, func(match string) string {
+		eqIdx := strings.Index(match, "=")
+		if eqIdx == -1 {
+			return match
+		}
+		return match[:eqIdx+1] + "***"
+	})
+}
+
+// scrubTextField scrubs sensitive data from free-text fields using both existing patterns and text-specific patterns.
+func scrubTextField(value string) string {
+	value = tokenPattern.ReplaceAllString(value, "***")
+	value = coordPattern.ReplaceAllString(value, "***")
+	value = replaceTokenParamInText(value)
+	value = textJoinPathPattern.ReplaceAllString(value, "/api/v1/groups/join/[redacted]")
+	return value
+}
+
+// replaceTokenParamInText replaces the value of token query parameters with ***, preserving the parameter name and case (text version).
+func replaceTokenParamInText(input string) string {
+	return textTokenParamPattern.ReplaceAllStringFunc(input, func(match string) string {
+		eqIdx := strings.Index(match, "=")
+		if eqIdx == -1 {
+			return match
+		}
+		return match[:eqIdx+1] + "***"
+	})
+}
 
 // beforeSend scrubs sensitive data from Sentry events to prevent leaking API keys, addresses, and coordinates.
 func beforeSend(event *gosentry.Event, hint *gosentry.EventHint) *gosentry.Event {
@@ -30,36 +79,69 @@ func beforeSend(event *gosentry.Event, hint *gosentry.EventHint) *gosentry.Event
 
 	// Scrub in event message
 	if event.Message != "" {
-		event.Message = tokenPattern.ReplaceAllString(event.Message, "***")
-		event.Message = coordPattern.ReplaceAllString(event.Message, "***")
+		event.Message = scrubTextField(event.Message)
 	}
 
 	// Scrub in exception values
 	for i := range event.Exception {
 		ex := &event.Exception[i]
 		if ex.Value != "" {
-			ex.Value = tokenPattern.ReplaceAllString(ex.Value, "***")
-			ex.Value = coordPattern.ReplaceAllString(ex.Value, "***")
+			ex.Value = scrubTextField(ex.Value)
 		}
 		if ex.Module != "" {
-			ex.Module = tokenPattern.ReplaceAllString(ex.Module, "***")
-			ex.Module = coordPattern.ReplaceAllString(ex.Module, "***")
+			ex.Module = scrubTextField(ex.Module)
 		}
 	}
 
 	// Scrub in request URL
 	if event.Request != nil && event.Request.URL != "" {
-		event.Request.URL = tokenPattern.ReplaceAllString(event.Request.URL, "***")
-		event.Request.URL = coordPattern.ReplaceAllString(event.Request.URL, "***")
+		event.Request.URL = scrubURLField(event.Request.URL)
 	}
 
 	// Scrub in request query string (sentry-go stores RawQuery here)
 	if event.Request != nil && event.Request.QueryString != "" {
-		event.Request.QueryString = tokenPattern.ReplaceAllString(event.Request.QueryString, "***")
-		event.Request.QueryString = coordPattern.ReplaceAllString(event.Request.QueryString, "***")
+		event.Request.QueryString = scrubURLField(event.Request.QueryString)
+	}
+
+	// Scrub in request headers
+	if event.Request != nil && event.Request.Headers != nil {
+		for key, value := range event.Request.Headers {
+			if value != "" {
+				event.Request.Headers[key] = scrubURLField(value)
+			}
+		}
+	}
+
+	// Scrub in transaction name
+	if event.Transaction != "" {
+		event.Transaction = scrubURLField(event.Transaction)
 	}
 
 	return event
+}
+
+// beforeSendTransaction scrubs sensitive data from Sentry transaction events (performance monitoring).
+func beforeSendTransaction(transaction *gosentry.Event, hint *gosentry.EventHint) *gosentry.Event {
+	if transaction == nil {
+		return nil
+	}
+
+	// Apply the same scrubbing as beforeSend
+	transaction = beforeSend(transaction, hint)
+	if transaction == nil {
+		return nil
+	}
+
+	// Also scrub span descriptions
+	if transaction.Spans != nil {
+		for i := range transaction.Spans {
+			if transaction.Spans[i] != nil && transaction.Spans[i].Description != "" {
+				transaction.Spans[i].Description = scrubTextField(transaction.Spans[i].Description)
+			}
+		}
+	}
+
+	return transaction
 }
 
 // Init initializes the Sentry SDK. If cfg.DSN is empty, Sentry is disabled (no-op).
@@ -70,13 +152,14 @@ func Init(cfg *config.SentryConfig) error {
 	}
 
 	opts := gosentry.ClientOptions{
-		Dsn:              cfg.DSN,
-		Environment:      cfg.Environment,
-		Release:          cfg.Release,
-		TracesSampleRate: cfg.TracesSampleRate,
-		EnableTracing:    cfg.TracesSampleRate > 0,
-		Debug:            cfg.Debug,
-		BeforeSend:       beforeSend,
+		Dsn:                   cfg.DSN,
+		Environment:           cfg.Environment,
+		Release:               cfg.Release,
+		TracesSampleRate:      cfg.TracesSampleRate,
+		EnableTracing:         cfg.TracesSampleRate > 0,
+		Debug:                 cfg.Debug,
+		BeforeSend:            beforeSend,
+		BeforeSendTransaction: beforeSendTransaction,
 	}
 
 	err := gosentry.Init(opts)
