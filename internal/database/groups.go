@@ -706,10 +706,10 @@ func (r *GroupRepository) updateThresholdAndPromote(ctx context.Context, groupID
 func (r *GroupRepository) promoteMembers(ctx context.Context, tx *sql.Tx, groupID string, threshold int) error {
 	// Find members who have enough vouches and are not already trusted
 	rows, err := tx.QueryContext(ctx, `
-		SELECT user_id, COUNT(*) as vouch_count
+		SELECT vouched_user_id, COUNT(*) as vouch_count
 		FROM group_trust_vouches
 		WHERE group_id = ?
-		GROUP BY user_id
+		GROUP BY vouched_user_id
 		HAVING vouch_count >= ?
 	`, groupID, threshold)
 	if err != nil {

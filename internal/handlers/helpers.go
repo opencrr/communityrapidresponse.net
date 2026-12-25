@@ -260,8 +260,8 @@ func getPathParam(r *http.Request, name string) string {
 
 	switch {
 	case strings.HasPrefix(path, "/api/v1/groups/") && name == "id":
-		if len(parts) > 2 {
-			return parts[2]
+		if len(parts) > 3 {
+			return parts[3]
 		}
 	case strings.HasPrefix(path, "/api/v1/groups/") && name == "user_id":
 		if len(parts) > 4 && parts[3] == "blocked-users" {
@@ -275,16 +275,16 @@ func getPathParam(r *http.Request, name string) string {
 			return parts[4]
 		}
 	case strings.HasPrefix(path, "/api/v1/communities/") && name == "id":
-		if len(parts) > 2 {
-			return parts[2]
+		if len(parts) > 3 {
+			return parts[3]
 		}
 	case strings.HasPrefix(path, "/api/v1/schools/") && name == "id":
-		if len(parts) > 2 {
-			return parts[2]
+		if len(parts) > 3 {
+			return parts[3]
 		}
 	case strings.HasPrefix(path, "/api/v1/school-districts/") && name == "id":
-		if len(parts) > 2 {
-			return parts[2]
+		if len(parts) > 3 {
+			return parts[3]
 		}
 	}
 	return ""
