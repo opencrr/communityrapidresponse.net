@@ -89,6 +89,29 @@ func (s *adminTestSuite) cleanup(userIDs ...string) {
 	}
 }
 
+func (s *adminTestSuite) getOrderedUserRegions(userID string) ([]models.UserRegion, error) {
+	rows, err := s.db.QueryContext(context.Background(), `
+		SELECT id, user_id, region_id, is_admin, verification_status, verified_at
+		FROM user_regions
+		WHERE user_id = ?
+		ORDER BY region_id
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var regions []models.UserRegion
+	for rows.Next() {
+		var r models.UserRegion
+		if err := rows.Scan(&r.ID, &r.UserID, &r.RegionID, &r.IsAdmin, &r.VerificationStatus, &r.VerifiedAt); err != nil {
+			return nil, err
+		}
+		regions = append(regions, r)
+	}
+	return regions, rows.Err()
+}
+
 // =============================================================================
 // ListUsers Tests
 // =============================================================================
@@ -353,56 +376,89 @@ func TestAdminHandler_GetUser(t *testing.T) {
 }
 
 // =============================================================================
-// GrantVouchVerification Tests
+// Removed vouch endpoints
 // =============================================================================
 
 func TestAdminHandler_VouchedEndpoints405(t *testing.T) {
 	suite := setupAdminTestSuite(t)
 
-	_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@admintest.com'")
+	_, err := suite.db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@admintest.com'")
+	if err != nil {
+		t.Fatalf("Failed to delete test users: %v", err)
+	}
 
 	superuser := suite.createTestUser("vouch405_super", true, false)
 
 	// User for grant test: postcard-verified, vouch_verified false, with pending and verified regions
 	grantUser := suite.createTestUser("vouch405_grant", false, false)
-	_ = suite.userRepo.SetPostcardVerified(context.Background(), grantUser.ID, true)
+	err = suite.userRepo.SetPostcardVerified(context.Background(), grantUser.ID, true)
+	if err != nil {
+		t.Fatalf("Failed to set postcard_verified: %v", err)
+	}
 
-	// Create region for grant user test
-	grantRegionID := suite.createTestRegionForAdmin(t, "Grant Test Region", models.RegionTypeState, nil)
+	// Create two different regions for grant user test
+	grantPendingRegionID := suite.createTestRegionForAdmin(t, "Grant Pending Region", models.RegionTypeState, nil)
+	grantVerifiedRegionID := suite.createTestRegionForAdmin(t, "Grant Verified Region", models.RegionTypeState, nil)
 
 	// Add a pending user_region entry for grant user
 	fixedTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	_, _ = suite.db.ExecContext(context.Background(), `
+	_, err = suite.db.ExecContext(context.Background(), `
 		INSERT INTO user_regions (id, user_id, region_id, verification_status, is_admin, verified_at)
 		VALUES (?, ?, ?, 'pending', FALSE, ?)
-	`, uuid.New().String(), grantUser.ID, grantRegionID, fixedTime)
+	`, uuid.New().String(), grantUser.ID, grantPendingRegionID, fixedTime)
+	if err != nil {
+		t.Fatalf("Failed to insert pending region: %v", err)
+	}
 
-	// Add a verified user_region entry with is_admin false
-	_, _ = suite.db.ExecContext(context.Background(), `
+	// Add a verified user_region entry with is_admin false in a different region
+	_, err = suite.db.ExecContext(context.Background(), `
 		INSERT INTO user_regions (id, user_id, region_id, verification_status, is_admin, verified_at)
 		VALUES (?, ?, ?, 'verified', FALSE, ?)
-	`, uuid.New().String(), grantUser.ID, grantRegionID, fixedTime)
+	`, uuid.New().String(), grantUser.ID, grantVerifiedRegionID, fixedTime)
+	if err != nil {
+		t.Fatalf("Failed to insert verified region: %v", err)
+	}
 
 	// User for revoke test: vouch_verified true, non-zero verification_tier, verified region with admin
 	revokeUser := suite.createTestUser("vouch405_revoke", false, false)
-	_ = suite.userRepo.SetVouchVerified(context.Background(), revokeUser.ID, true)
-	_ = suite.userRepo.UpdateVerificationTier(context.Background(), revokeUser.ID, models.TierPostcard)
+	err = suite.userRepo.SetVouchVerified(context.Background(), revokeUser.ID, true)
+	if err != nil {
+		t.Fatalf("Failed to set vouch_verified: %v", err)
+	}
+	err = suite.userRepo.UpdateVerificationTier(context.Background(), revokeUser.ID, models.TierPostcard)
+	if err != nil {
+		t.Fatalf("Failed to update verification_tier: %v", err)
+	}
 
 	// Create region for revoke user test
 	revokeRegionID := suite.createTestRegionForAdmin(t, "Revoke Test Region", models.RegionTypeState, nil)
 
 	// Add a verified user_region entry with is_admin true
-	_, _ = suite.db.ExecContext(context.Background(), `
+	_, err = suite.db.ExecContext(context.Background(), `
 		INSERT INTO user_regions (id, user_id, region_id, verification_status, is_admin, verified_at)
 		VALUES (?, ?, ?, 'verified', TRUE, ?)
 	`, uuid.New().String(), revokeUser.ID, revokeRegionID, fixedTime)
+	if err != nil {
+		t.Fatalf("Failed to insert admin region: %v", err)
+	}
 
 	defer func() {
 		suite.cleanup(superuser.ID, grantUser.ID, revokeUser.ID)
-		_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE id = ? OR id = ?", grantRegionID, revokeRegionID)
+		_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM geographic_regions WHERE id IN (?, ?, ?)", grantPendingRegionID, grantVerifiedRegionID, revokeRegionID)
 	}()
 
 	t.Run("POST /grant-vouch returns 405", func(t *testing.T) {
+		// Snapshot state before request
+		grantUserBefore, err := suite.userRepo.GetByID(context.Background(), grantUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to get grant user before: %v", err)
+		}
+
+		grantRowsBefore, err := suite.getOrderedUserRegions(grantUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to get grant user rows before: %v", err)
+		}
+
 		router := &Router{admin: suite.handler}
 		req := httptest.NewRequest("POST", "/api/v1/admin/users/"+grantUser.ID+"/grant-vouch", nil)
 
@@ -422,21 +478,56 @@ func TestAdminHandler_VouchedEndpoints405(t *testing.T) {
 		}
 
 		// Verify state unchanged
-		var pendingCount int
-		suite.db.QueryRowContext(context.Background(), `
-			SELECT COUNT(*) FROM user_regions WHERE user_id = ? AND verification_status = 'pending'
-		`, grantUser.ID).Scan(&pendingCount)
-		if pendingCount != 1 {
-			t.Errorf("Expected 1 pending region, got %d", pendingCount)
+		grantUserAfter, err := suite.userRepo.GetByID(context.Background(), grantUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to get grant user after: %v", err)
 		}
 
-		user, _ := suite.userRepo.GetByID(context.Background(), grantUser.ID)
-		if user.VouchVerified {
-			t.Error("Expected vouch_verified to remain false")
+		if grantUserBefore.VouchVerified != grantUserAfter.VouchVerified {
+			t.Errorf("vouch_verified changed: before %v, after %v", grantUserBefore.VouchVerified, grantUserAfter.VouchVerified)
+		}
+		if grantUserBefore.PostcardVerified != grantUserAfter.PostcardVerified {
+			t.Errorf("postcard_verified changed: before %v, after %v", grantUserBefore.PostcardVerified, grantUserAfter.PostcardVerified)
+		}
+		if grantUserBefore.VerificationTier != grantUserAfter.VerificationTier {
+			t.Errorf("verification_tier changed: before %v, after %v", grantUserBefore.VerificationTier, grantUserAfter.VerificationTier)
+		}
+
+		grantRowsAfter, err := suite.getOrderedUserRegions(grantUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to get grant user rows after: %v", err)
+		}
+
+		if len(grantRowsBefore) != len(grantRowsAfter) {
+			t.Errorf("Row count changed: before %d, after %d", len(grantRowsBefore), len(grantRowsAfter))
+		}
+		for i := range grantRowsBefore {
+			if i < len(grantRowsAfter) {
+				if grantRowsBefore[i].VerificationStatus != grantRowsAfter[i].VerificationStatus {
+					t.Errorf("Row %d: verification_status changed: before %s, after %s", i, grantRowsBefore[i].VerificationStatus, grantRowsAfter[i].VerificationStatus)
+				}
+				if grantRowsBefore[i].IsAdmin != grantRowsAfter[i].IsAdmin {
+					t.Errorf("Row %d: is_admin changed: before %v, after %v", i, grantRowsBefore[i].IsAdmin, grantRowsAfter[i].IsAdmin)
+				}
+				if grantRowsBefore[i].VerifiedAt != grantRowsAfter[i].VerifiedAt {
+					t.Errorf("Row %d: verified_at changed: before %v, after %v", i, grantRowsBefore[i].VerifiedAt, grantRowsAfter[i].VerifiedAt)
+				}
+			}
 		}
 	})
 
 	t.Run("POST /revoke-vouch returns 405", func(t *testing.T) {
+		// Snapshot state before request
+		revokeUserBefore, err := suite.userRepo.GetByID(context.Background(), revokeUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to get revoke user before: %v", err)
+		}
+
+		revokeRowsBefore, err := suite.getOrderedUserRegions(revokeUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to get revoke user rows before: %v", err)
+		}
+
 		router := &Router{admin: suite.handler}
 		req := httptest.NewRequest("POST", "/api/v1/admin/users/"+revokeUser.ID+"/revoke-vouch", nil)
 
@@ -456,20 +547,41 @@ func TestAdminHandler_VouchedEndpoints405(t *testing.T) {
 		}
 
 		// Verify state unchanged
-		var adminCount int
-		suite.db.QueryRowContext(context.Background(), `
-			SELECT COUNT(*) FROM user_regions WHERE user_id = ? AND is_admin = TRUE
-		`, revokeUser.ID).Scan(&adminCount)
-		if adminCount != 1 {
-			t.Errorf("Expected 1 admin region, got %d", adminCount)
+		revokeUserAfter, err := suite.userRepo.GetByID(context.Background(), revokeUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to get revoke user after: %v", err)
 		}
 
-		user, _ := suite.userRepo.GetByID(context.Background(), revokeUser.ID)
-		if !user.VouchVerified {
-			t.Error("Expected vouch_verified to remain true")
+		if revokeUserBefore.VouchVerified != revokeUserAfter.VouchVerified {
+			t.Errorf("vouch_verified changed: before %v, after %v", revokeUserBefore.VouchVerified, revokeUserAfter.VouchVerified)
 		}
-		if user.VerificationTier != models.TierPostcard {
-			t.Errorf("Expected TierPostcard, got %v", user.VerificationTier)
+		if revokeUserBefore.PostcardVerified != revokeUserAfter.PostcardVerified {
+			t.Errorf("postcard_verified changed: before %v, after %v", revokeUserBefore.PostcardVerified, revokeUserAfter.PostcardVerified)
+		}
+		if revokeUserBefore.VerificationTier != revokeUserAfter.VerificationTier {
+			t.Errorf("verification_tier changed: before %v, after %v", revokeUserBefore.VerificationTier, revokeUserAfter.VerificationTier)
+		}
+
+		revokeRowsAfter, err := suite.getOrderedUserRegions(revokeUser.ID)
+		if err != nil {
+			t.Fatalf("Failed to get revoke user rows after: %v", err)
+		}
+
+		if len(revokeRowsBefore) != len(revokeRowsAfter) {
+			t.Errorf("Row count changed: before %d, after %d", len(revokeRowsBefore), len(revokeRowsAfter))
+		}
+		for i := range revokeRowsBefore {
+			if i < len(revokeRowsAfter) {
+				if revokeRowsBefore[i].VerificationStatus != revokeRowsAfter[i].VerificationStatus {
+					t.Errorf("Row %d: verification_status changed: before %s, after %s", i, revokeRowsBefore[i].VerificationStatus, revokeRowsAfter[i].VerificationStatus)
+				}
+				if revokeRowsBefore[i].IsAdmin != revokeRowsAfter[i].IsAdmin {
+					t.Errorf("Row %d: is_admin changed: before %v, after %v", i, revokeRowsBefore[i].IsAdmin, revokeRowsAfter[i].IsAdmin)
+				}
+				if revokeRowsBefore[i].VerifiedAt != revokeRowsAfter[i].VerifiedAt {
+					t.Errorf("Row %d: verified_at changed: before %v, after %v", i, revokeRowsBefore[i].VerifiedAt, revokeRowsAfter[i].VerifiedAt)
+				}
+			}
 		}
 	})
 }
