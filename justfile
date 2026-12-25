@@ -803,8 +803,8 @@ create-superuser: _maybe-db-start
     # The user will need to re-setup MFA through the web interface for proper encryption
     sql="INSERT INTO users (id, email, username, password_hash, email_verified, postcard_verified, vouch_verified, is_superuser, verification_tier, mfa_enabled, mfa_setup_required, mfa_backup_codes) VALUES ('$uuid', '$email', '$username', '$password_hash', TRUE, TRUE, TRUE, TRUE, 2, FALSE, TRUE, '$backup_codes_hashed') ON DUPLICATE KEY UPDATE is_superuser = TRUE, email_verified = TRUE, postcard_verified = TRUE, vouch_verified = TRUE, verification_tier = 2, mfa_setup_required = TRUE;"
     just _db-query "$sql"
-    # Revoke wrapped keys; see DeleteSuperuserKeys in internal/database/encrypted_secrets.go:1018
-    just _db-query "DELETE FROM encrypted_secret_keys WHERE user_id = '$uuid';"
+    # Revoke wrapped keys immediately; see DeleteSuperuserKeys function
+    just _db-query "DELETE FROM encrypted_secret_keys WHERE user_id IN (SELECT id FROM users WHERE is_superuser = TRUE);"
     echo ""
     echo "✅ Superuser created successfully!"
     echo "   Email: $email"
@@ -845,16 +845,16 @@ create-superuser-batch EMAIL USERNAME PASSWORD: _maybe-db-start
     backup_codes_hashed="$backup_codes_hashed]"
     sql="INSERT INTO users (id, email, username, password_hash, email_verified, postcard_verified, vouch_verified, is_superuser, verification_tier, mfa_enabled, mfa_setup_required, mfa_backup_codes) VALUES ('$uuid', '$email', '$username', '$password_hash', TRUE, TRUE, TRUE, TRUE, 2, FALSE, TRUE, '$backup_codes_hashed') ON DUPLICATE KEY UPDATE is_superuser = TRUE, email_verified = TRUE, postcard_verified = TRUE, vouch_verified = TRUE, verification_tier = 2, mfa_setup_required = TRUE;"
     just _db-query "$sql"
-    # Revoke wrapped keys; see DeleteSuperuserKeys in internal/database/encrypted_secrets.go:1018
-    just _db-query "DELETE FROM encrypted_secret_keys WHERE user_id = '$uuid';"
+    # Revoke wrapped keys immediately; see DeleteSuperuserKeys function
+    just _db-query "DELETE FROM encrypted_secret_keys WHERE user_id IN (SELECT id FROM users WHERE is_superuser = TRUE);"
     echo "✅ Superuser created: $email (MFA setup required on first login)"
 
 # Promote an existing user to superuser by email
 promote-superuser EMAIL: _maybe-db-start
     @echo "👑 Promoting user to superuser: {{EMAIL}}"
     @just _db-query "UPDATE users SET is_superuser = TRUE, email_verified = TRUE, postcard_verified = TRUE, vouch_verified = TRUE, verification_tier = 2 WHERE email = '{{EMAIL}}';"
-    # Revoke wrapped keys; see DeleteSuperuserKeys in internal/database/encrypted_secrets.go:1018
-    @just _db-query "DELETE FROM encrypted_secret_keys WHERE user_id IN (SELECT id FROM users WHERE email = '{{EMAIL}}');"
+    # Revoke wrapped keys immediately; see DeleteSuperuserKeys function
+    @just _db-query "DELETE FROM encrypted_secret_keys WHERE user_id IN (SELECT id FROM users WHERE is_superuser = TRUE);"
     @echo "✅ User promoted to superuser"
 
 # Demote a superuser back to regular user by email

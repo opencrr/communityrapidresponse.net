@@ -89,11 +89,11 @@ emergency vouch grants.
 
 **Key revocation on superuser promotion**: When a user is promoted to superuser
 (by setting `is_superuser = TRUE`), all encrypted_secret_keys rows (wrapped or
-placeholder) held by that user are immediately revoked. This prevents the
-superuser from holding wrapped keys to any secrets. The revocation does not
-recall plaintext already decrypted in a browser or other clients. Superuser key
-revocation is enforced regardless of how `is_superuser` was set, because
-promotion is a database-only operation with no application event hook.
+placeholder) held by that user are revoked. This prevents the superuser from
+holding wrapped keys to any secrets. The revocation does not recall plaintext
+already decrypted in a browser or other clients. CLI recipes revoke keys
+immediately; direct database modifications are revoked at server startup or by
+the periodic worker at the configured interval (default: 1 hour).
 
 ### Geographic Hierarchy
 

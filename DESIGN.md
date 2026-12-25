@@ -2568,11 +2568,13 @@ prevents any superuser from holding wrapped keys to any Signal group or
 connection secrets.
 
 **Guarantees**:
-- Key revocation is enforced automatically and immediately when `is_superuser`
-  is set, regardless of how the flag was set (direct database operation, CLI
-  recipe, or application endpoint).
-- Revocation is idempotent and runs periodically in the background to cover any
-  edge cases.
+- CLI recipes (`just create-superuser`, `just promote-superuser`, etc.) revoke
+  keys immediately after setting the `is_superuser` flag.
+- Direct database modifications are covered by the application's periodic
+  superuser key revocation worker, which runs at startup and then at a
+  configurable interval (default: 1 hour via `SUPERUSER_KEY_REVOCATION_INTERVAL`).
+- Promotion is a database-only operation; there is no application API endpoint
+  that sets `is_superuser`.
 - Superusers who already have plaintext decrypted in their browser or other
   clients can continue using that plaintext; revocation only prevents them from
   receiving wrapped keys and cannot recall already-decrypted material.
@@ -2582,12 +2584,11 @@ connection secrets.
 - Changes to the superuser's own `user_encryption_keys` keypair.
 - Revocation of Open-tier plaintext links.
 
-**Implementation**: The database recipes (`just create-superuser`,
-`just promote-superuser`, etc.) delete wrapped keys immediately after setting
-the `is_superuser` flag. The application also runs `DeleteSuperuserKeys()`
-periodically as a background worker to catch any wrapped keys held by users who
-were promoted outside the application (e.g., via direct database modification or
-legacy tooling).
+**Implementation**: The CLI recipes delete wrapped keys immediately by running
+the same query as `DeleteSuperuserKeys()` in internal/database/encrypted_secrets.go.
+The application runs `DeleteSuperuserKeys()` periodically as a background worker
+to revoke any wrapped keys held by users who were promoted via direct database
+modification or other out-of-band means.
 
 ### Data Privacy
 
