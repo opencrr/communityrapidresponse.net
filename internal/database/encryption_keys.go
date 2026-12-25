@@ -9,12 +9,19 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
+	"strings"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
 
 var ErrEncryptionKeyNotFound = errors.New("encryption key not found")
+
+// ErrEncryptionKeyExists is returned when a first upload finds keys already stored.
+var ErrEncryptionKeyExists = errors.New("encryption keys already exist")
 
 func isValidPublicKey(publicKeyStr string) bool {
 	decoded, err := base64.StdEncoding.DecodeString(publicKeyStr)
@@ -53,7 +60,8 @@ func NewEncryptionKeyRepository(db *DB) *EncryptionKeyRepository {
 	return &EncryptionKeyRepository{db: db}
 }
 
-// Create stores a new user encryption key
+// Create stores or replaces a user's encryption key outside any handler flow. Request handlers use
+// CreateTx (never overwrites) or ReplaceKeysTx; this upsert exists for fixtures and tooling.
 func (r *EncryptionKeyRepository) Create(ctx context.Context, key *models.UserEncryptionKey) error {
 	now := time.Now().UTC()
 	key.CreatedAt = now
@@ -82,7 +90,8 @@ func (r *EncryptionKeyRepository) Create(ctx context.Context, key *models.UserEn
 	return err
 }
 
-// CreateTx stores a new user encryption key within a transaction
+// CreateTx stores a user's first encryption key within a transaction. It never overwrites:
+// if a row already exists, including one inserted concurrently, it returns ErrEncryptionKeyExists.
 func (r *EncryptionKeyRepository) CreateTx(ctx context.Context, tx *sql.Tx, key *models.UserEncryptionKey) error {
 	now := time.Now().UTC()
 	key.CreatedAt = now
@@ -91,12 +100,6 @@ func (r *EncryptionKeyRepository) CreateTx(ctx context.Context, tx *sql.Tx, key 
 	query := `
 		INSERT INTO user_encryption_keys (user_id, public_key, wrapped_private_key, key_salt, key_iv, created_at, rotated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE
-			public_key = VALUES(public_key),
-			wrapped_private_key = VALUES(wrapped_private_key),
-			key_salt = VALUES(key_salt),
-			key_iv = VALUES(key_iv),
-			rotated_at = VALUES(rotated_at)
 	`
 
 	_, err := tx.ExecContext(ctx, query,
@@ -108,7 +111,153 @@ func (r *EncryptionKeyRepository) CreateTx(ctx context.Context, tx *sql.Tx, key 
 		key.CreatedAt,
 		key.RotatedAt,
 	)
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+		return ErrEncryptionKeyExists
+	}
 	return err
+}
+
+// GetByUserIDForUpdateTx reads and locks a user's key row within a transaction.
+func (r *EncryptionKeyRepository) GetByUserIDForUpdateTx(ctx context.Context, tx *sql.Tx, userID string) (*models.UserEncryptionKey, error) {
+	query := `
+		SELECT user_id, public_key, wrapped_private_key, key_salt, key_iv, created_at, rotated_at
+		FROM user_encryption_keys
+		WHERE user_id = ?
+		FOR UPDATE
+	`
+
+	key := &models.UserEncryptionKey{}
+	err := tx.QueryRowContext(ctx, query, userID).Scan(
+		&key.UserID,
+		&key.PublicKey,
+		&key.WrappedPrivateKey,
+		&key.KeySalt,
+		&key.KeyIV,
+		&key.CreatedAt,
+		&key.RotatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrEncryptionKeyNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+// UpdateBackupTx replaces the wrapped private key backup within a transaction. The public key is
+// never changed.
+func (r *EncryptionKeyRepository) UpdateBackupTx(ctx context.Context, tx *sql.Tx, userID, wrappedPrivateKey, keySalt, keyIV string) error {
+	query := `
+		UPDATE user_encryption_keys
+		SET wrapped_private_key = ?, key_salt = ?, key_iv = ?
+		WHERE user_id = ?
+	`
+	result, err := tx.ExecContext(ctx, query, wrappedPrivateKey, keySalt, keyIV, userID)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		// A same-value update reports 0 affected rows; confirm the row is still there.
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM user_encryption_keys WHERE user_id = ?`, userID).Scan(&exists); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrEncryptionKeyNotFound
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// ReplaceKeysTx replaces an existing key row (public key and backup) within a transaction.
+func (r *EncryptionKeyRepository) ReplaceKeysTx(ctx context.Context, tx *sql.Tx, key *models.UserEncryptionKey) error {
+	key.RotatedAt = time.Now().UTC()
+	query := `
+		UPDATE user_encryption_keys
+		SET public_key = ?, wrapped_private_key = ?, key_salt = ?, key_iv = ?, rotated_at = ?
+		WHERE user_id = ?
+	`
+	result, err := tx.ExecContext(ctx, query,
+		key.PublicKey, key.WrappedPrivateKey, key.KeySalt, key.KeyIV, key.RotatedAt, key.UserID)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrEncryptionKeyNotFound
+	}
+	return nil
+}
+
+// LockPublicKeysTx locks the users rows and then the user_encryption_keys rows of userIDs, each in
+// user-id order, and returns the stored public keys by user id. Users with no key row are absent
+// from the result. Callers use it before taking any other lock so that writers wrapping for, or
+// replacing, a public key serialize on the same rows in the same order.
+func LockPublicKeysTx(ctx context.Context, tx *sql.Tx, userIDs []string) (map[string]string, error) {
+	seen := make(map[string]bool, len(userIDs))
+	ids := make([]string, 0, len(userIDs))
+	for _, id := range userIDs {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	keys := make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return keys, nil
+	}
+	sort.Strings(ids)
+
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]interface{}, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+
+	// #nosec G202 -- only "?" placeholders are interpolated; values are bound
+	userRows, err := tx.QueryContext(ctx, `SELECT id FROM users WHERE id IN (`+placeholders+`) ORDER BY id FOR UPDATE`, args...)
+	if err != nil {
+		return nil, err
+	}
+	for userRows.Next() {
+		var id string
+		if err := userRows.Scan(&id); err != nil {
+			_ = userRows.Close()
+			return nil, err
+		}
+	}
+	if err := userRows.Err(); err != nil {
+		_ = userRows.Close()
+		return nil, err
+	}
+	_ = userRows.Close()
+
+	// #nosec G202 -- only "?" placeholders are interpolated; values are bound
+	keyRows, err := tx.QueryContext(ctx, `SELECT user_id, public_key FROM user_encryption_keys WHERE user_id IN (`+placeholders+`) ORDER BY user_id FOR UPDATE`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = keyRows.Close() }()
+	for keyRows.Next() {
+		var id, pub string
+		if err := keyRows.Scan(&id, &pub); err != nil {
+			return nil, err
+		}
+		keys[id] = pub
+	}
+	if err := keyRows.Err(); err != nil {
+		return nil, err
+	}
+	return keys, nil
 }
 
 // GetByUserID retrieves encryption keys for a user

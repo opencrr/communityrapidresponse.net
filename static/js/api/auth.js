@@ -109,10 +109,13 @@ export async function resetPassword(data) {
  * @param {Object} data - Password change data
  * @param {string} data.current_password - Current password
  * @param {string} data.new_password - New password (min 12 characters)
+ * @param {Object} [data.key_backup] - Re-wrapped encryption backup applied in the same transaction:
+ *   { wrapped_private_key, key_salt, key_iv, previous_wrapped_private_key }
+ * @param {Object} [headers] - Extra headers, e.g. { 'X-Expected-User-ID': id }
  * @returns {Promise<Object>} Success response
  */
-export async function changePassword(data) {
-    return await post('/auth/change-password', data);
+export async function changePassword(data, headers) {
+    return await post('/auth/change-password', data, headers);
 }
 
 /**

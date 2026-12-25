@@ -1436,11 +1436,17 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
-		if err := h.signalGroupRepo.CreateForOwnerGroupTx(r.Context(), tx, signalGroup); err != nil {
-			return err
-		}
-
 		if accessTier != models.AccessTierOpen {
+			// Lock the recipients' users and key rows (in user-id order) before any other lock or
+			// write, then check eligibility and that every wrap used the currently stored key.
+			recipientIDs := make([]string, 0, len(req.WrappedKeys))
+			for _, wk := range req.WrappedKeys {
+				recipientIDs = append(recipientIDs, wk.UserID)
+			}
+			storedKeys, lockErr := database.LockPublicKeysTx(r.Context(), tx, recipientIDs)
+			if lockErr != nil {
+				return lockErr
+			}
 			if accessTier == models.AccessTierResident {
 				for _, wk := range req.WrappedKeys {
 					eligible, eligErr := h.groupRepo.IsResidentChatRecipientEligibleTx(r.Context(), tx, groupID, wk.UserID)
@@ -1452,6 +1458,18 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 					}
 				}
 			}
+			for _, wk := range req.WrappedKeys {
+				if cur, ok := storedKeys[wk.UserID]; !ok || req.RecipientPublicKeys[wk.UserID] != cur {
+					return errRecipientKeysChanged
+				}
+			}
+		}
+
+		if err := h.signalGroupRepo.CreateForOwnerGroupTx(r.Context(), tx, signalGroup); err != nil {
+			return err
+		}
+
+		if accessTier != models.AccessTierOpen {
 			secretRepo := database.NewEncryptedSecretRepository(h.db)
 			secret := &models.EncryptedSecret{
 				SecretType:       models.SecretTypeSignalInvite,
@@ -1466,6 +1484,10 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 		}
 		return nil
 	}); err != nil {
+		if errors.Is(err, errRecipientKeysChanged) {
+			writeError(w, http.StatusConflict, "recipient_keys_changed", "A member's encryption keys changed. Please submit again.")
+			return
+		}
 		if errors.Is(err, errIneligibleResidentRecipient) {
 			writeError(w, http.StatusBadRequest, "invalid_recipient", "wrapped_keys includes a user who is not eligible for this Resident chat")
 			return
@@ -1494,6 +1516,8 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 }
 
 var errIneligibleResidentRecipient = errors.New("wrapped_keys includes a user who is not eligible for this Resident chat")
+
+var errRecipientKeysChanged = errors.New("recipient public keys changed")
 
 // ListSignalGroups handles GET /api/v1/groups/:id/signal-groups
 func (h *GroupHandler) ListSignalGroups(w http.ResponseWriter, r *http.Request) {

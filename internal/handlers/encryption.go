@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"crypto/rsa"
 	"crypto/x509"
 	"database/sql"
@@ -10,6 +11,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
@@ -103,11 +106,73 @@ func validateWrappedDEK(wrappedDEK string) error {
 	return nil
 }
 
+// expectedUserHeader lets a client bind a request to the account it was prepared for.
+const expectedUserHeader = "X-Expected-User-ID"
+
+// checkExpectedUser rejects a request prepared for a different account than the authenticated one
+// (409 account_changed). It returns false after writing the response.
+func checkExpectedUser(w http.ResponseWriter, r *http.Request, claims *middleware.Claims) bool {
+	expected := r.Header.Get(expectedUserHeader)
+	if expected != "" && expected != claims.UserID {
+		writeError(w, http.StatusConflict, "account_changed", "You are signed in as a different account than this request was prepared for")
+		return false
+	}
+	return true
+}
+
+// keyWriteError is returned from a key-write transaction to roll it back with a specific response.
+type keyWriteError struct {
+	status  int
+	code    string
+	message string
+}
+
+func (e *keyWriteError) Error() string { return e.code + ": " + e.message }
+
+var (
+	errKeyInvalidPassword = &keyWriteError{http.StatusForbidden, "invalid_password", "Current password is incorrect"}
+	errKeyBackupChanged   = &keyWriteError{http.StatusConflict, "key_backup_changed", "Your encryption backup changed. Reload and try again."}
+	errKeysExist          = &keyWriteError{http.StatusConflict, "keys_exist", "Encryption keys already exist for this account"}
+	errTokenRevoked       = &keyWriteError{http.StatusUnauthorized, "token_revoked", "Your session has been invalidated. Please log in again."}
+)
+
+// writeKeyWriteError writes err as a keyWriteError response and reports whether it was one.
+func writeKeyWriteError(w http.ResponseWriter, err error) bool {
+	var kwe *keyWriteError
+	if errors.As(err, &kwe) {
+		writeError(w, kwe.status, kwe.code, kwe.message)
+		return true
+	}
+	return false
+}
+
+// lockUserForKeyWrite locks the caller's user row, rejects a token that token_invalidated_at has
+// invalidated (same comparison as the auth middleware), and checks password against the locked hash.
+func (h *EncryptionHandler) lockUserForKeyWrite(ctx context.Context, tx *sql.Tx, claims *middleware.Claims, password string) error {
+	locked, err := h.userRepo.LockForUpdateTx(ctx, tx, claims.UserID)
+	if errors.Is(err, database.ErrUserNotFound) {
+		return errTokenRevoked
+	}
+	if err != nil {
+		return err
+	}
+	if locked.TokenInvalidatedAt != nil && claims.IssuedAt != nil && !claims.IssuedAt.After(*locked.TokenInvalidatedAt) {
+		return errTokenRevoked
+	}
+	if password == "" || bcrypt.CompareHashAndPassword([]byte(locked.PasswordHash), []byte(password)) != nil {
+		return errKeyInvalidPassword
+	}
+	return nil
+}
+
 // UploadKeys handles POST /api/v1/encryption/keys — upload public key + wrapped backup
 func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetUserFromContext(r.Context())
 	if claims == nil {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
+		return
+	}
+	if !checkExpectedUser(w, r, claims) {
 		return
 	}
 
@@ -140,42 +205,34 @@ func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 		KeyIV:             req.KeyIV,
 	}
 
-	// Check if user already has encryption keys (for first-upload detection)
-	_, existingErr := h.encryptionKeyRepo.GetByUserID(r.Context(), claims.UserID)
-	if existingErr != nil && !errors.Is(existingErr, database.ErrEncryptionKeyNotFound) {
-		writeServerError(w, r, existingErr, "Failed to check existing encryption keys", "encryption", "upload_keys")
+	// Group memberships are read outside the transaction; they only drive placeholder rows.
+	userGroups, err := h.groupRepo.GetUserGroups(r.Context(), claims.UserID)
+	if err != nil {
+		writeServerError(w, r, err, "Failed to get user groups", "encryption", "upload_keys")
 		return
 	}
-	isFirstUpload := errors.Is(existingErr, database.ErrEncryptionKeyNotFound)
 
-	// Get user groups outside transaction (only needed on first upload)
-	var userGroups []*models.Group
-	if isFirstUpload {
-		var err error
-		userGroups, err = h.groupRepo.GetUserGroups(r.Context(), claims.UserID)
-		if err != nil {
-			writeServerError(w, r, err, "Failed to get user groups", "encryption", "upload_keys")
-			return
-		}
-	}
-
-	// Run key insert and placeholder inserts atomically in a single transaction
+	// Create only: the insert never overwrites, so a concurrent or repeated first upload gets 409.
 	if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
-		if err := h.encryptionKeyRepo.CreateTx(r.Context(), tx, key); err != nil {
+		if err := h.lockUserForKeyWrite(r.Context(), tx, claims, req.CurrentPassword); err != nil {
 			return err
 		}
-
-		// Create placeholders only on first upload, for all groups the user is a member of
-		if isFirstUpload {
-			for _, group := range userGroups {
-				if err := h.encryptedSecretRepo.InsertMembershipPlaceholders(r.Context(), tx, claims.UserID, group.ID); err != nil {
-					return err
-				}
+		if err := h.encryptionKeyRepo.CreateTx(r.Context(), tx, key); err != nil {
+			if errors.Is(err, database.ErrEncryptionKeyExists) {
+				return errKeysExist
+			}
+			return err
+		}
+		for _, group := range userGroups {
+			if err := h.encryptedSecretRepo.InsertMembershipPlaceholders(r.Context(), tx, claims.UserID, group.ID); err != nil {
+				return err
 			}
 		}
-
 		return nil
 	}); err != nil {
+		if writeKeyWriteError(w, err) {
+			return
+		}
 		writeServerError(w, r, err, "Failed to store keys and create placeholders", "encryption", "upload_keys")
 		return
 	}
@@ -190,6 +247,10 @@ func (h *EncryptionHandler) GetKeys(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetUserFromContext(r.Context())
 	if claims == nil {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
+		return
+	}
+
+	if !checkExpectedUser(w, r, claims) {
 		return
 	}
 
@@ -219,6 +280,9 @@ func (h *EncryptionHandler) UpdateKeys(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
 		return
 	}
+	if !checkExpectedUser(w, r, claims) {
+		return
+	}
 
 	var req models.UpdateEncryptionKeyRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -236,9 +300,24 @@ func (h *EncryptionHandler) UpdateKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.encryptionKeyRepo.Update(r.Context(), claims.UserID, req.WrappedPrivateKey, req.KeySalt, req.KeyIV); err != nil {
+	if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
+		if err := h.lockUserForKeyWrite(r.Context(), tx, claims, req.CurrentPassword); err != nil {
+			return err
+		}
+		stored, err := h.encryptionKeyRepo.GetByUserIDForUpdateTx(r.Context(), tx, claims.UserID)
+		if err != nil {
+			return err
+		}
+		if req.PreviousWrappedPrivateKey == "" || req.PreviousWrappedPrivateKey != stored.WrappedPrivateKey {
+			return errKeyBackupChanged
+		}
+		return h.encryptionKeyRepo.UpdateBackupTx(r.Context(), tx, claims.UserID, req.WrappedPrivateKey, req.KeySalt, req.KeyIV)
+	}); err != nil {
 		if errors.Is(err, database.ErrEncryptionKeyNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "No encryption keys found to update")
+			return
+		}
+		if writeKeyWriteError(w, err) {
 			return
 		}
 		writeServerError(w, r, err, "Failed to update encryption keys", "encryption", "update_keys")
@@ -255,6 +334,9 @@ func (h *EncryptionHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetUserFromContext(r.Context())
 	if claims == nil {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
+		return
+	}
+	if !checkExpectedUser(w, r, claims) {
 		return
 	}
 
@@ -287,20 +369,43 @@ func (h *EncryptionHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 		KeyIV:             req.KeyIV,
 	}
 
-	if err := h.encryptionKeyRepo.Create(r.Context(), key); err != nil {
+	if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
+		if err := h.lockUserForKeyWrite(r.Context(), tx, claims, req.CurrentPassword); err != nil {
+			return err
+		}
+		stored, err := h.encryptionKeyRepo.GetByUserIDForUpdateTx(r.Context(), tx, claims.UserID)
+		if errors.Is(err, database.ErrEncryptionKeyNotFound) {
+			return errKeyBackupChanged
+		}
+		if err != nil {
+			return err
+		}
+		if req.PreviousPublicKey == "" || req.PreviousWrappedPrivateKey == "" ||
+			req.PreviousPublicKey != stored.PublicKey || req.PreviousWrappedPrivateKey != stored.WrappedPrivateKey {
+			return errKeyBackupChanged
+		}
+		if err := h.encryptionKeyRepo.ReplaceKeysTx(r.Context(), tx, key); err != nil {
+			return err
+		}
+		// Flag all existing wrapped DEKs for this user as needing re-key. A failure here rolls the
+		// rotation back, so a replaced public key never exists without its rows flagged.
+		if h.encryptedSecretRepo != nil {
+			if err := h.encryptedSecretRepo.FlagRekeyForUserTx(r.Context(), tx, claims.UserID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		if writeKeyWriteError(w, err) {
+			return
+		}
 		writeServerError(w, r, err, "Failed to rotate encryption keys", "encryption", "rotate_keys")
 		return
 	}
 
-	// Flag all existing wrapped DEKs for this user as needing re-key
-	if h.encryptedSecretRepo != nil {
-		if err := h.encryptedSecretRepo.FlagRekeyForUser(r.Context(), claims.UserID); err != nil {
-			// Log but don't fail - the key rotation itself succeeded
-			slog.ErrorContext(r.Context(), "failed to flag re-keys after key rotation", "user_id", claims.UserID, "error", err)
-		} else if h.notificationService != nil {
-			if err := h.notificationService.QueueRekeyingNeededEvent(r.Context(), claims.UserID); err != nil {
-				slog.ErrorContext(r.Context(), "failed to queue rekey notification", "user_id", claims.UserID, "error", err)
-			}
+	if h.encryptedSecretRepo != nil && h.notificationService != nil {
+		if err := h.notificationService.QueueRekeyingNeededEvent(r.Context(), claims.UserID); err != nil {
+			slog.ErrorContext(r.Context(), "failed to queue rekey notification", "user_id", claims.UserID, "error", err)
 		}
 	}
 
@@ -590,21 +695,50 @@ func (h *EncryptionHandler) SubmitRekeys(w http.ResponseWriter, r *http.Request)
 		allowed[p.SecretID+"\x00"+p.TargetUserID] = true
 	}
 
-	successCount := 0
+	// Lock the targets' users and key rows (in user-id order, before any other lock), then accept
+	// only wraps made for the key currently stored. A wrap for a replaced key is skipped and the
+	// row stays flagged.
+	targetIDs := make([]string, 0, len(req.Rekeys))
 	for _, entry := range req.Rekeys {
-		if entry.SecretID == "" || entry.TargetUserID == "" || entry.WrappedDEK == "" {
-			continue
-		}
-		if !allowed[entry.SecretID+"\x00"+entry.TargetUserID] {
-			slog.WarnContext(r.Context(), "rejecting re-key: pair not in caller's pending set", "secret_id", entry.SecretID, "target_user_id", entry.TargetUserID, "caller_id", claims.UserID)
-			continue
-		}
+		targetIDs = append(targetIDs, entry.TargetUserID)
+	}
 
-		if err := h.encryptedSecretRepo.SubmitRekey(r.Context(), entry.SecretID, claims.UserID, entry.TargetUserID, entry.WrappedDEK); err != nil {
-			slog.ErrorContext(r.Context(), "failed to submit re-key", "secret_id", entry.SecretID, "target_user_id", entry.TargetUserID, "error", err)
-			continue
+	var accepted []models.RekeyEntry
+	if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
+		accepted = accepted[:0]
+		stored, err := database.LockPublicKeysTx(r.Context(), tx, targetIDs)
+		if err != nil {
+			return err
 		}
+		for _, entry := range req.Rekeys {
+			if entry.SecretID == "" || entry.TargetUserID == "" || entry.WrappedDEK == "" {
+				continue
+			}
+			if !allowed[entry.SecretID+"\x00"+entry.TargetUserID] {
+				slog.WarnContext(r.Context(), "rejecting re-key: pair not in caller's pending set", "secret_id", entry.SecretID, "target_user_id", entry.TargetUserID, "caller_id", claims.UserID)
+				continue
+			}
+			if cur, ok := stored[entry.TargetUserID]; !ok || entry.TargetPublicKey == "" || entry.TargetPublicKey != cur {
+				slog.WarnContext(r.Context(), "rejecting re-key: wrapped for a replaced public key", "secret_id", entry.SecretID, "target_user_id", entry.TargetUserID, "caller_id", claims.UserID)
+				continue
+			}
 
+			if err := h.encryptedSecretRepo.SubmitRekeyTx(r.Context(), tx, entry.SecretID, claims.UserID, entry.TargetUserID, entry.WrappedDEK); err != nil {
+				if errors.Is(err, database.ErrNoPendingRekey) {
+					slog.ErrorContext(r.Context(), "failed to submit re-key", "secret_id", entry.SecretID, "target_user_id", entry.TargetUserID, "error", err)
+					continue
+				}
+				return err
+			}
+			accepted = append(accepted, entry)
+		}
+		return nil
+	}); err != nil {
+		writeServerError(w, r, err, "Failed to submit re-keys", "encryption", "submit_rekeys")
+		return
+	}
+
+	for _, entry := range accepted {
 		if h.auditRepo != nil {
 			auditDetails := map[string]interface{}{
 				"target_user_id": entry.TargetUserID,
@@ -614,9 +748,8 @@ func (h *EncryptionHandler) SubmitRekeys(w http.ResponseWriter, r *http.Request)
 				slog.WarnContext(r.Context(), "failed to log rekey audit", "error", err)
 			}
 		}
-
-		successCount++
 	}
+	successCount := len(accepted)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"rekeyed": successCount,
@@ -697,7 +830,11 @@ func (h *EncryptionHandler) SubmitGroupRotation(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	if err := h.encryptedSecretRepo.SubmitGroupRotation(r.Context(), req.SecretID, claims.UserID, req.EncryptedPayload, req.EncryptionIV, req.WrappedKeys); err != nil {
+	if err := h.encryptedSecretRepo.SubmitGroupRotationChecked(r.Context(), req.SecretID, claims.UserID, req.EncryptedPayload, req.EncryptionIV, req.WrappedKeys, req.RecipientPublicKeys); err != nil {
+		if errors.Is(err, database.ErrRecipientKeysChanged) {
+			writeError(w, http.StatusConflict, "recipient_keys_changed", "A recipient's encryption keys changed. Reload and try again.")
+			return
+		}
 		msg := err.Error()
 		if strings.Contains(msg, "no pending group rotation") {
 			writeError(w, http.StatusForbidden, "forbidden", "No pending group rotation found for this secret")

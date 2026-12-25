@@ -29,6 +29,28 @@ import * as encryptionAPI from '../api/encryption.js';
 import { ApiError } from '../api/client.js';
 
 /**
+ * Messages for refusals the server gives to credential-bound key writes. Returns null for other errors.
+ * @param {*} err
+ * @returns {string|null}
+ */
+function keyWriteRefusalMessage(err) {
+    if (!(err instanceof ApiError)) {
+        return null;
+    }
+    const code = err.data && err.data.error;
+    if (err.status === 403 && code === 'invalid_password') {
+        return 'Password not accepted; local keys unchanged';
+    }
+    if (err.status === 409 && (code === 'key_backup_changed' || code === 'keys_exist')) {
+        return 'Key backup changed; local keys unchanged';
+    }
+    if (err.status === 409 && code === 'account_changed') {
+        return 'Signed in as a different account; local keys unchanged';
+    }
+    return null;
+}
+
+/**
  * Initialize encryption for a new user (during registration)
  * Generates keypair, stores locally, backs up to server
  * @param {string} password - user's password for key backup
@@ -46,6 +68,7 @@ export async function initializeEncryption(password) {
             wrapped_private_key: backup.wrappedKey,
             key_salt: backup.salt,
             key_iv: backup.iv,
+            current_password: password,
         });
 
         // Store in IndexedDB
@@ -84,60 +107,6 @@ export async function restoreEncryption(password) {
         return true;
     } catch (err) {
         console.error('Failed to restore encryption keys:', err);
-        return false;
-    }
-}
-
-/**
- * Re-wrap private key backup with a new password (on password change)
- * @param {string} newPassword
- * @returns {Promise<boolean>}
- */
-export async function rewrapBackup(newPassword) {
-    try {
-        const keypair = await loadFromIndexedDB();
-        if (!keypair) {
-            return false;
-        }
-
-        const backup = await backupPrivateKey(keypair.privateKey, newPassword);
-        await encryptionAPI.updateKeys({
-            wrapped_private_key: backup.wrappedKey,
-            key_salt: backup.salt,
-            key_iv: backup.iv,
-        });
-
-        return true;
-    } catch (err) {
-        console.error('Failed to re-wrap encryption backup:', err);
-        return false;
-    }
-}
-
-/**
- * Rotate encryption keys (on password reset — generates new keypair)
- * @param {string} newPassword
- * @returns {Promise<boolean>}
- */
-export async function rotateKeys(newPassword) {
-    try {
-        await clearLocalKeys();
-
-        const keypair = await generateBackupableKeypair();
-        const publicKeyBase64 = await exportPublicKey(keypair.publicKey);
-        const backup = await backupPrivateKey(keypair.privateKey, newPassword);
-
-        await encryptionAPI.rotateKeys({
-            public_key: publicKeyBase64,
-            wrapped_private_key: backup.wrappedKey,
-            key_salt: backup.salt,
-            key_iv: backup.iv,
-        });
-
-        await storeInIndexedDB(keypair);
-        return true;
-    } catch (err) {
-        console.error('Failed to rotate encryption keys:', err);
         return false;
     }
 }
@@ -332,6 +301,8 @@ export async function recoverEncryptionAfterPasswordReset(password, deps = {}) {
                     wrapped_private_key: backup.wrappedKey,
                     key_salt: backup.salt,
                     key_iv: backup.iv,
+                    current_password: password,
+                    previous_wrapped_private_key: serverBackup.wrapped_private_key,
                 });
 
                 // Local storage update is not needed; key already exists
@@ -343,6 +314,16 @@ export async function recoverEncryptionAfterPasswordReset(password, deps = {}) {
                 };
             } catch (rewrapErr) {
                 console.error('Failed to rewrap local key on server:', rewrapErr);
+
+                const refusal = keyWriteRefusalMessage(rewrapErr);
+                if (refusal) {
+                    return {
+                        status: 'failure',
+                        message: refusal,
+                        localStored: true,
+                        partial: false
+                    };
+                }
 
                 // Check if error is transient (auth/network)
                 if (rewrapErr instanceof ApiError && (rewrapErr.status === 401 || rewrapErr.status === 403)) {
@@ -387,15 +368,29 @@ export async function recoverEncryptionAfterPasswordReset(password, deps = {}) {
  * Generates a new keypair, rotates on server, and replaces local keys only after
  * server accepts the rotation. Stores new keys first to avoid losing access if storage fails.
  *
- * @param {string} newPassword
- * @param {object} [deps] - optional injected rotateKeys/loadFromIndexedDB/storeInIndexedDB (for tests)
+ * The server checks the password against the account and the previous values against the stored
+ * backup, so a rotation prepared against a backup that has since changed is refused (409).
+ *
+ * @param {string} newPassword - the account's current password (also wraps the new backup)
+ * @param {object} [deps] - optional injected rotateKeys/loadFromIndexedDB/storeInIndexedDB (for tests);
+ *   previousBackup is the server backup ({public_key, wrapped_private_key}) the caller fetched
  * @returns {Promise<{status: string, message: string, localStored: boolean, partial: boolean}>}
  */
 export async function regenerateEncryptionKeysAfterReset(newPassword, deps = {}) {
     const rotateKeys = deps.rotateKeys || encryptionAPI.rotateKeys;
     const loadLocal = deps.loadFromIndexedDB || loadFromIndexedDB;
     const storeLocal = deps.storeInIndexedDB || storeInIndexedDB;
+    const previousBackup = deps.previousBackup;
     let oldKeypair = null;
+
+    if (!previousBackup || !previousBackup.public_key || !previousBackup.wrapped_private_key) {
+        return {
+            status: 'failure',
+            message: 'No server backup to replace; nothing was sent',
+            localStored: false,
+            partial: false
+        };
+    }
 
     try {
         // Save the old keypair in case we need to recover
@@ -412,9 +407,22 @@ export async function regenerateEncryptionKeysAfterReset(newPassword, deps = {})
                 wrapped_private_key: backup.wrappedKey,
                 key_salt: backup.salt,
                 key_iv: backup.iv,
+                current_password: newPassword,
+                previous_public_key: previousBackup.public_key,
+                previous_wrapped_private_key: previousBackup.wrapped_private_key,
             });
         } catch (err) {
             console.error('Failed to rotate keys on server:', err);
+
+            const refusal = keyWriteRefusalMessage(err);
+            if (refusal) {
+                return {
+                    status: 'failure',
+                    message: refusal,
+                    localStored: !!oldKeypair,
+                    partial: false
+                };
+            }
 
             // Check if error is transient
             if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {

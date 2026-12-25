@@ -2751,6 +2751,13 @@ func TestGroupHandler_CreateSignalGroup_RestrictedTierWithValidBundle(t *testing
 		{UserID: user.ID, WrappedDEK: generateTestWrappedDEK()},
 	}
 
+	userPublicKey := generateTestRSA2048PublicKey(t)
+	if err := database.NewEncryptionKeyRepository(suite.db).Create(ctx, &models.UserEncryptionKey{
+		UserID: user.ID, PublicKey: userPublicKey, WrappedPrivateKey: "wrapped", KeySalt: "salt", KeyIV: "iv",
+	}); err != nil {
+		t.Fatalf("store encryption key: %v", err)
+	}
+
 	claims := suite.claimsForUser(user)
 	body := models.CreateGroupSignalGroupRequest{
 		GroupName:        "Trusted Chat",
@@ -2758,6 +2765,7 @@ func TestGroupHandler_CreateSignalGroup_RestrictedTierWithValidBundle(t *testing
 		EncryptedPayload: &payload,
 		EncryptionIV:     &iv,
 		WrappedKeys:      wrappedKeys,
+		RecipientPublicKeys: map[string]string{user.ID: userPublicKey},
 	}
 	bodyBytes, _ := json.Marshal(body)
 

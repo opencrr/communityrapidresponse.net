@@ -180,6 +180,9 @@ type CreateGroupSignalGroupRequest struct {
 	EncryptedPayload *string           `json:"encrypted_payload,omitempty"`
 	EncryptionIV     *string           `json:"encryption_iv,omitempty"`
 	WrappedKeys      []WrappedKeyEntry `json:"wrapped_keys,omitempty"`
+	// RecipientPublicKeys maps every user id in WrappedKeys to the public key used for the wrap
+	// (required for every restricted tier).
+	RecipientPublicKeys map[string]string `json:"recipient_public_keys,omitempty"`
 }
 
 // GroupResource represents a resource link attached to a group.

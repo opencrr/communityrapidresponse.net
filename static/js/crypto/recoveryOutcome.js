@@ -20,6 +20,14 @@ function failureReason(result) {
             return 'Your session could not be confirmed. Sign in again, then retry.';
         case 'Network error; local keys unchanged':
             return 'The server could not be reached. Check your connection.';
+        case 'Password not accepted; local keys unchanged':
+            return 'The password you entered is not your account password.';
+        case 'Key backup changed; local keys unchanged':
+            return 'Your key backup changed while this was in progress, for example from another device. Reload the page and try again.';
+        case 'Signed in as a different account; local keys unchanged':
+            return 'You are now signed in as a different account. Reload the page.';
+        case 'No server backup to replace; nothing was sent':
+            return 'The current key backup could not be read, so nothing was sent. Reload the page and try again.';
         case 'Failed to update server backup; local keys unchanged':
             return 'The server did not accept your updated key backup.';
         case 'Failed to rotate keys on server; local keys unchanged':

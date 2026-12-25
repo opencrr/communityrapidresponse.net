@@ -19,6 +19,8 @@ type CreateEncryptionKeyRequest struct {
 	WrappedPrivateKey string `json:"wrapped_private_key" validate:"required"`
 	KeySalt           string `json:"key_salt" validate:"required"`
 	KeyIV             string `json:"key_iv" validate:"required"`
+	// CurrentPassword is checked against the locked password hash; the backup must be wrapped with it.
+	CurrentPassword string `json:"current_password"`
 }
 
 // UpdateEncryptionKeyRequest is the request body for re-wrapping the private key (e.g. password change)
@@ -26,6 +28,9 @@ type UpdateEncryptionKeyRequest struct {
 	WrappedPrivateKey string `json:"wrapped_private_key" validate:"required"`
 	KeySalt           string `json:"key_salt" validate:"required"`
 	KeyIV             string `json:"key_iv" validate:"required"`
+	CurrentPassword   string `json:"current_password"`
+	// PreviousWrappedPrivateKey must equal the stored backup; otherwise another device re-wrapped it.
+	PreviousWrappedPrivateKey string `json:"previous_wrapped_private_key"`
 }
 
 // RotateEncryptionKeyRequest is the request body for uploading a new keypair (e.g. password reset).
@@ -35,6 +40,11 @@ type RotateEncryptionKeyRequest struct {
 	WrappedPrivateKey string `json:"wrapped_private_key" validate:"required"`
 	KeySalt           string `json:"key_salt" validate:"required"`
 	KeyIV             string `json:"key_iv" validate:"required"`
+	CurrentPassword   string `json:"current_password"`
+	// PreviousPublicKey and PreviousWrappedPrivateKey must equal the stored values; otherwise the
+	// rotation was prepared against a backup that has since changed.
+	PreviousPublicKey         string `json:"previous_public_key"`
+	PreviousWrappedPrivateKey string `json:"previous_wrapped_private_key"`
 }
 
 // EncryptionKeyResponse is returned when fetching own wrapped backup
@@ -57,6 +67,8 @@ type RekeyEntry struct {
 	SecretID     string `json:"secret_id"`
 	TargetUserID string `json:"target_user_id"`
 	WrappedDEK   string `json:"wrapped_dek"`
+	// TargetPublicKey is the public key the DEK was wrapped for; it must equal the stored key.
+	TargetPublicKey string `json:"target_public_key"`
 }
 
 // SubmitRekeysRequest is the request body for submitting re-keyed DEKs

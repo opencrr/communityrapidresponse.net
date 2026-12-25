@@ -104,6 +104,8 @@ type SubmitGroupRotationRequest struct {
 	EncryptedPayload string            `json:"encrypted_payload"`
 	EncryptionIV     string            `json:"encryption_iv"`
 	WrappedKeys      []WrappedKeyEntry `json:"wrapped_keys"`
+	// RecipientPublicKeys maps every user id in WrappedKeys to the public key used for the wrap.
+	RecipientPublicKeys map[string]string `json:"recipient_public_keys"`
 }
 
 // --- Response types ---

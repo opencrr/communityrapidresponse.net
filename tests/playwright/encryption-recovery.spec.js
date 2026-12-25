@@ -182,7 +182,8 @@ async function establishKeys(page, password) {
             hasBackup = false;
         }
         if (hasBackup) {
-            return (await cryptoApi.regenerateEncryptionKeysAfterReset(pw)).status;
+            const previousBackup = await encryptionApi.getKeys();
+            return (await cryptoApi.regenerateEncryptionKeysAfterReset(pw, { previousBackup })).status;
         }
         return (await cryptoApi.initializeEncryption(pw)) ? 'initialized' : 'failed';
     }, password);
@@ -317,6 +318,7 @@ test.describe.serial('Encrypted-link recovery after password reset', () => {
                 encrypted_payload: encrypted.ciphertext,
                 encryption_iv: encrypted.iv,
                 wrapped_keys: encrypted.wrappedKeys,
+                recipient_public_keys: Object.fromEntries(keys.map((k) => [k.user_id, k.public_key])),
             });
             return keys.length;
         }, { groupId: GROUP_ID, name: CHAT_NAME, link: INVITE_LINK });

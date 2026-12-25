@@ -3103,6 +3103,7 @@ func TestE2E_GroupSignalGroups(t *testing.T) {
 		}
 
 		// Admin creates signal group
+		adminPublicKey := suite.storeTestPublicKey(userID)
 		sgResp := suite.request("POST", "/api/v1/groups/"+groupID+"/signal-groups", map[string]interface{}{
 			"group_name":        "General Chat",
 			"description":       "Main chat channel",
@@ -3112,6 +3113,7 @@ func TestE2E_GroupSignalGroups(t *testing.T) {
 			"wrapped_keys": []map[string]interface{}{
 				{"user_id": userID, "wrapped_dek": e2eWrappedDEK("a")},
 			},
+			"recipient_public_keys": map[string]string{userID: adminPublicKey},
 		}, token)
 		defer func() { _ = sgResp.Body.Close() }()
 
@@ -3243,6 +3245,8 @@ func TestE2E_GroupSignalGroups(t *testing.T) {
 		// (see TestE2E / TestGroupHandler unlisted-visibility tests).
 		_, _ = suite.db.ExecContext(ctx, "UPDATE `groups` SET visibility = 'listed' WHERE id = ?", groupID)
 
+		adminPublicKey := suite.storeTestPublicKey(adminID)
+
 		// Create 3 signal groups with different tiers
 		for _, sg := range []struct {
 			name string
@@ -3262,6 +3266,7 @@ func TestE2E_GroupSignalGroups(t *testing.T) {
 				body["wrapped_keys"] = []map[string]interface{}{
 					{"user_id": adminID, "wrapped_dek": e2eWrappedDEK("a")},
 				}
+				body["recipient_public_keys"] = map[string]string{adminID: adminPublicKey}
 			}
 			resp := suite.request("POST", "/api/v1/groups/"+groupID+"/signal-groups", body, adminToken)
 			defer func() { _ = resp.Body.Close() }()
@@ -5000,12 +5005,14 @@ func TestE2E_EncryptedChatLifecycle(t *testing.T) {
 
 		// Create restricted-tier signal group with only user1's wrapped DEK initially.
 		// user2 has not yet joined, so they are not included here.
+		user1PublicKey := suite.storeTestPublicKey(user1ID)
 		sgResp := suite.request("POST", "/api/v1/groups/"+groupID+"/signal-groups", map[string]interface{}{
-			"group_name":        "Encrypted Neighbourhood Chat",
-			"description":       "Restricted members-only chat",
-			"access_tier":       "member",
-			"encrypted_payload": "dGVzdHBheWxvYWQ=",
-			"encryption_iv":     "dGVzdGl2MTIzNDU2",
+			"recipient_public_keys": map[string]string{user1ID: user1PublicKey},
+			"group_name":            "Encrypted Neighbourhood Chat",
+			"description":           "Restricted members-only chat",
+			"access_tier":           "member",
+			"encrypted_payload":     "dGVzdHBheWxvYWQ=",
+			"encryption_iv":         "dGVzdGl2MTIzNDU2",
 			"wrapped_keys": []map[string]interface{}{
 				{"user_id": user1ID, "wrapped_dek": e2eWrappedDEK("u1")},
 			},
@@ -5124,6 +5131,19 @@ func TestE2E_EncryptedChatLifecycle(t *testing.T) {
 
 // e2eWrappedDEK returns a base64 value decoding to exactly 256 bytes (the
 // RSA-2048 ciphertext length the server requires), distinct per seed.
+// storeTestPublicKey stores a key row for the user and returns its public key, so restricted-tier
+// chats can be created for the user (the server compares recipient_public_keys with stored keys).
+func (s *E2ETestSuite) storeTestPublicKey(userID string) string {
+	s.t.Helper()
+	publicKey := "e2e-public-key-" + userID
+	if err := s.encryptionKeyRepo.Create(context.Background(), &models.UserEncryptionKey{
+		UserID: userID, PublicKey: publicKey, WrappedPrivateKey: "e2e-wrapped", KeySalt: "e2e-salt", KeyIV: "e2e-iv",
+	}); err != nil {
+		s.t.Fatalf("store test public key: %v", err)
+	}
+	return publicKey
+}
+
 func e2eWrappedDEK(seed string) string {
 	b := make([]byte, 256)
 	copy(b, seed)

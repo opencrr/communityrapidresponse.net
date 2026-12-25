@@ -34,6 +34,9 @@ async function mockClearLocalKeys() {
     mockIndexedDBStore = null;
 }
 
+// Server backup the caller fetched before regenerating
+const PREVIOUS_BACKUP = { public_key: 'previous-public-key', wrapped_private_key: 'previous-wrapped' };
+
 // Mock API client
 const MockApiError = ApiError;
 
@@ -459,9 +462,13 @@ test('regenerate keys: generate, upload to server, then store locally', async (t
         rotateKeysCalled = true;
         assert(data.public_key, 'should have public key');
         assert(data.wrapped_private_key, 'should have wrapped private key');
+        assert.strictEqual(data.current_password, newPassword, 'should send the password as current_password');
+        assert.strictEqual(data.previous_public_key, PREVIOUS_BACKUP.public_key);
+        assert.strictEqual(data.previous_wrapped_private_key, PREVIOUS_BACKUP.wrapped_private_key);
     };
 
     const result = await regenerateEncryptionKeysAfterReset(newPassword, {
+        previousBackup: PREVIOUS_BACKUP,
         rotateKeys: trackingRotateKeys,
         generateBackupableKeypair: generateBackupableKeypair,
         exportPublicKey: exportPublicKey,
@@ -477,6 +484,40 @@ test('regenerate keys: generate, upload to server, then store locally', async (t
     assert(mockIndexedDBStore, 'should have stored new keypair');
 });
 
+test('regenerate keys: without the previous backup, fail and send nothing', async (t) => {
+    const oldKeypair = await generateBackupableKeypair();
+    mockIndexedDBStore = oldKeypair;
+
+    let sent = false;
+    const result = await regenerateEncryptionKeysAfterReset('newpass123', {
+        rotateKeys: async () => { sent = true; },
+        loadFromIndexedDB: mockLoadFromIndexedDB,
+        storeInIndexedDB: mockStoreInIndexedDB,
+    });
+
+    assert.strictEqual(result.status, 'failure');
+    assert.strictEqual(sent, false, 'must not call the server');
+    assert.strictEqual(mockIndexedDBStore, oldKeypair, 'local key must be unchanged');
+});
+
+test('regenerate keys: a 409 from the server leaves local keys unchanged', async (t) => {
+    const oldKeypair = await generateBackupableKeypair();
+    mockIndexedDBStore = oldKeypair;
+
+    const result = await regenerateEncryptionKeysAfterReset('newpass123', {
+        previousBackup: PREVIOUS_BACKUP,
+        rotateKeys: async () => {
+            throw new MockApiError('key_backup_changed', 409, { error: 'key_backup_changed' });
+        },
+        loadFromIndexedDB: mockLoadFromIndexedDB,
+        storeInIndexedDB: mockStoreInIndexedDB,
+    });
+
+    assert.strictEqual(result.status, 'failure');
+    assert.strictEqual(result.message, 'Key backup changed; local keys unchanged');
+    assert.strictEqual(mockIndexedDBStore, oldKeypair);
+});
+
 test('regenerate keys: return failure if server rotation fails, preserving old keys', async (t) => {
     const newPassword = 'newpass123';
 
@@ -490,6 +531,7 @@ test('regenerate keys: return failure if server rotation fails, preserving old k
     };
 
     const result = await regenerateEncryptionKeysAfterReset(newPassword, {
+        previousBackup: PREVIOUS_BACKUP,
         rotateKeys: failingRotateKeys,
         generateBackupableKeypair: generateBackupableKeypair,
         exportPublicKey: exportPublicKey,
@@ -512,6 +554,7 @@ test('regenerate keys: return partial success if storage fails after server rota
     };
 
     const result = await regenerateEncryptionKeysAfterReset(newPassword, {
+        previousBackup: PREVIOUS_BACKUP,
         rotateKeys: mockRotateKeys,
         generateBackupableKeypair: generateBackupableKeypair,
         exportPublicKey: exportPublicKey,
@@ -664,4 +707,65 @@ test('recovery: decryptable but identity-mismatched server backup with no local 
     assert.strictEqual(result.status, 'regeneration-required');
     assert.strictEqual(result.localStored, false);
     assert.strictEqual(mockIndexedDBStore, null);
+});
+
+test('recovery: the preserved rewrap names the password and the backup it replaces', async (t) => {
+    const password = 'testpass123';
+
+    const localKeypair = await generateBackupableKeypair();
+    mockIndexedDBStore = localKeypair;
+    const publicKeyBase64 = await exportPublicKey(localKeypair.publicKey);
+
+    // The server backup has the local key's identity but cannot be decrypted.
+    mockApiClient = {
+        getKeysResponse: {
+            public_key: publicKeyBase64,
+            wrapped_private_key: 'invalid_backup_data',
+            key_salt: 'invalid_salt',
+            key_iv: 'invalid_iv',
+        },
+        getKeysError: null,
+    };
+
+    let sent = null;
+    const result = await recoverEncryptionAfterPasswordReset(password, {
+        getKeys: mockGetKeys,
+        loadFromIndexedDB: mockLoadFromIndexedDB,
+        storeInIndexedDB: mockStoreInIndexedDB,
+        updateKeys: async (data) => { sent = data; },
+    });
+
+    assert.strictEqual(result.status, 'preserved');
+    assert.strictEqual(sent.current_password, password);
+    assert.strictEqual(sent.previous_wrapped_private_key, 'invalid_backup_data');
+    assert.strictEqual(sent.public_key, undefined, 'the public key is never sent');
+});
+
+test('recovery: a refused rewrap (stale backup) reports failure and keeps local keys', async (t) => {
+    const password = 'testpass123';
+
+    const localKeypair = await generateBackupableKeypair();
+    mockIndexedDBStore = localKeypair;
+    const publicKeyBase64 = await exportPublicKey(localKeypair.publicKey);
+
+    mockApiClient = {
+        getKeysResponse: {
+            public_key: publicKeyBase64,
+            wrapped_private_key: 'invalid_backup_data',
+            key_salt: 'invalid_salt',
+            key_iv: 'invalid_iv',
+        },
+        getKeysError: null,
+    };
+
+    const result = await recoverEncryptionAfterPasswordReset(password, {
+        getKeys: mockGetKeys,
+        loadFromIndexedDB: mockLoadFromIndexedDB,
+        storeInIndexedDB: mockStoreInIndexedDB,
+        updateKeys: async () => { throw new MockApiError('key_backup_changed', 409, { error: 'key_backup_changed' }); },
+    });
+
+    assert.strictEqual(result.status, 'failure');
+    assert.strictEqual(result.message, 'Key backup changed; local keys unchanged');
+    assert.strictEqual(mockIndexedDBStore, localKeypair);
 });
