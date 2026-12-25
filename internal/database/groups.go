@@ -633,7 +633,7 @@ func (r *GroupRepository) UpdateReturningOldThreshold(ctx context.Context, id st
 		}
 
 		if len(setClauses) > 0 {
-			query := "UPDATE `groups` SET " + strings.Join(setClauses, ", ") + " WHERE id = ?"
+			query := strings.Join([]string{"UPDATE `groups` SET", strings.Join(setClauses, ", "), "WHERE id = ?"}, " ")
 			if _, err := tx.ExecContext(ctx, query, append(args, id)...); err != nil {
 				return err
 			}
