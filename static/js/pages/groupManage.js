@@ -205,6 +205,13 @@ function renderSettingsTab(group) {
                 </p>
             </div>
             <div class="form-group">
+                <label class="form-label" for="edit-trusted-threshold">Vouches needed to become Trusted</label>
+                <input type="number" class="form-input" id="edit-trusted-threshold" min="1" max="10" value="${escapeHtml(String(group.trusted_vouch_threshold ?? 2))}" required>
+                <p style="font-size: var(--font-size-sm); color: var(--color-gray-500); margin-top: var(--space-1);">
+                    Trusted members and admins can vouch for other members. A member who reaches this number becomes Trusted. Lowering it promotes members who already have enough vouches.
+                </p>
+            </div>
+            <div class="form-group">
                 <label class="form-label" for="edit-tags">Topic Tags</label>
                 <input type="text" class="form-input" id="edit-tags" value="${escapeHtml((group.topic_tags || []).join(', '))}" placeholder="comma-separated tags">
             </div>
@@ -226,12 +233,14 @@ function renderSettingsTab(group) {
             const description = document.getElementById('edit-description')?.value?.trim();
             const visibility = form.querySelector('input[name="edit-visibility"]:checked')?.value;
             const discoverableByUnverified = document.getElementById('edit-discoverable')?.checked;
+            const trustedThreshold = parseInt(document.getElementById('edit-trusted-threshold')?.value, 10);
             const tagsValue = document.getElementById('edit-tags')?.value;
             const topicTags = tagsValue ? tagsValue.split(',').map(t => t.trim()).filter(Boolean) : [];
 
             try {
                 const updateData = { name, visibility, discoverable_by_unverified: discoverableByUnverified, topic_tags: topicTags };
                 if (description !== undefined) updateData.description = description;
+                if (!Number.isNaN(trustedThreshold)) updateData.trusted_vouch_threshold = trustedThreshold;
 
                 await updateGroup(group.id, updateData);
                 toast.success('Group settings updated');
@@ -241,6 +250,7 @@ function renderSettingsTab(group) {
                 group.visibility = visibility;
                 group.discoverable_by_unverified = discoverableByUnverified;
                 group.topic_tags = topicTags;
+                if (!Number.isNaN(trustedThreshold)) group.trusted_vouch_threshold = trustedThreshold;
             } catch (error) {
                 toast.error(error.data?.message || error.message || 'Failed to update settings');
             }
@@ -451,8 +461,9 @@ function renderInvitationsTab(groupId) {
         <h3 style="font-weight: 600; margin-bottom: var(--space-4);">Invite a User</h3>
         <div style="display: flex; gap: var(--space-3); align-items: flex-end;">
             <div class="form-group" style="flex: 1; margin-bottom: 0;">
-                <label class="form-label" for="invite-identifier">Username or Email</label>
-                <input type="text" class="form-input" id="invite-identifier" placeholder="Enter username or email">
+                <label class="form-label" for="invite-identifier">Username</label>
+                <input type="text" class="form-input" id="invite-identifier" placeholder="Their username">
+                <p style="font-size: var(--font-size-sm); color: var(--color-gray-500); margin-top: var(--space-1);">Ask them for their username. Usernames are shown on their profile.</p>
             </div>
             <button class="btn btn--primary" id="send-invite-btn">Send Invitation</button>
         </div>
@@ -461,15 +472,15 @@ function renderInvitationsTab(groupId) {
     const sendBtn = document.getElementById('send-invite-btn');
     if (sendBtn) {
         sendBtn.addEventListener('click', async () => {
-            const identifier = document.getElementById('invite-identifier')?.value?.trim();
-            if (!identifier) {
-                toast.error('Please enter a username or email');
+            const username = document.getElementById('invite-identifier')?.value?.trim();
+            if (!username) {
+                toast.error('Please enter a username');
                 return;
             }
             sendBtn.disabled = true;
             sendBtn.textContent = 'Sending...';
             try {
-                await createInvitation(groupId, { user_identifier: identifier });
+                await createInvitation(groupId, { username });
                 toast.success('Invitation sent');
                 document.getElementById('invite-identifier').value = '';
             } catch (error) {

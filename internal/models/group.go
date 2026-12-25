@@ -85,6 +85,7 @@ type UpdateGroupRequest struct {
 	TopicTags                *[]string `json:"topic_tags" validate:"omitempty,max=10,dive,max=100"`
 	DiscoverableByUnverified *bool     `json:"discoverable_by_unverified"`
 	ShowAddressVerification  *bool     `json:"show_address_verification"`
+	TrustedVouchThreshold    *int      `json:"trusted_vouch_threshold" validate:"omitempty,min=1,max=10"`
 }
 
 // AccessTier defines the access level required to see a signal chat's invite link.
@@ -161,7 +162,8 @@ type GroupInvitationWithDetails struct {
 
 // CreateGroupInvitationRequest is the request body for inviting a user to a group.
 type CreateGroupInvitationRequest struct {
-	UserID string `json:"user_id" validate:"required"`
+	UserID   *string `json:"user_id,omitempty"`
+	Username *string `json:"username,omitempty"`
 }
 
 // RespondToGroupInvitationRequest is the request body for accepting/declining a group invitation.
