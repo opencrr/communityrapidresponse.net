@@ -273,16 +273,20 @@ async function initCreateRegionMap(parentId) {
                 fitToBounds(map, { type: 'Feature', geometry: adminBoundary }, { maxZoom: 12 });
             }
 
-            if (parentId) {
-                await showParentRegionBoundary(parentId);
-            }
-
-            // Initialize drawing tools (visible in draw mode)
+            // Initialize drawing tools first (before async boundary load)
             drawInstance = initDraw(map, {
                 onCreate: handlePolygonCreate,
                 onUpdate: handlePolygonUpdate,
                 onDelete: handlePolygonDelete,
             });
+
+            // Show parent boundary using current parent_id value from the select
+            const currentParentId = document.getElementById('parent_id')?.value;
+            if (currentParentId) {
+                await showParentRegionBoundary(currentParentId);
+                // Recheck token after the async call
+                if (token !== renderToken) return;
+            }
         },
     });
 }

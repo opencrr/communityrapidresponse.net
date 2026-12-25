@@ -2,7 +2,7 @@ const cache = new WeakMap();
 
 function getCache(win) {
     if (!cache.has(win)) {
-        cache.set(win, { gl: null, draw: null });
+        cache.set(win, { gl: null, draw: null, glElements: null, drawElements: null });
     }
     return cache.get(win);
 }
@@ -51,17 +51,24 @@ function loadGL(doc, win) {
             if (win.mapboxgl) {
                 resolve(true);
             } else {
-                removeGL(doc);
-                cache.delete(win);
+                removeGL(doc, win);
+                const cacheEntry = getCache(win);
+                cacheEntry.gl = null;
+                cacheEntry.glElements = null;
                 resolve(false);
             }
         };
         script.onerror = () => {
-            removeGL(doc);
-            cache.delete(win);
+            removeGL(doc, win);
+            const cacheEntry = getCache(win);
+            cacheEntry.gl = null;
+            cacheEntry.glElements = null;
             resolve(false);
         };
         doc.head.appendChild(script);
+
+        // Store references to these elements
+        cacheForWin.glElements = { link, script };
     });
 
     cacheForWin.gl = promise;
@@ -90,51 +97,42 @@ function loadDraw(doc, win) {
             if (win.MapboxDraw) {
                 resolve(true);
             } else {
-                removeDraw(doc);
-                cache.delete(win);
+                removeDraw(doc, win);
+                const cacheEntry = getCache(win);
+                cacheEntry.draw = null;
+                cacheEntry.drawElements = null;
                 resolve(false);
             }
         };
         script.onerror = () => {
-            removeDraw(doc);
-            cache.delete(win);
+            removeDraw(doc, win);
+            const cacheEntry = getCache(win);
+            cacheEntry.draw = null;
+            cacheEntry.drawElements = null;
             resolve(false);
         };
         doc.head.appendChild(script);
+
+        // Store references to these elements
+        cacheForWin.drawElements = { link, script };
     });
 
     cacheForWin.draw = promise;
     return promise;
 }
 
-function removeGL(doc) {
-    const links = Array.from(doc.querySelectorAll('link'));
-    links.forEach(link => {
-        if (link.href && link.href.includes('mapbox-gl.css')) {
-            link.remove();
-        }
-    });
-
-    const scripts = Array.from(doc.querySelectorAll('script'));
-    scripts.forEach(script => {
-        if (script.src && script.src.includes('mapbox-gl.js') && !script.src.includes('/draw/')) {
-            script.remove();
-        }
-    });
+function removeGL(doc, win) {
+    const cacheEntry = getCache(win);
+    if (cacheEntry.glElements) {
+        cacheEntry.glElements.link?.remove();
+        cacheEntry.glElements.script?.remove();
+    }
 }
 
-function removeDraw(doc) {
-    const links = Array.from(doc.querySelectorAll('link'));
-    links.forEach(link => {
-        if (link.href && link.href.includes('mapbox-gl-draw.css')) {
-            link.remove();
-        }
-    });
-
-    const scripts = Array.from(doc.querySelectorAll('script'));
-    scripts.forEach(script => {
-        if (script.src && script.src.includes('mapbox-gl-draw.js')) {
-            script.remove();
-        }
-    });
+function removeDraw(doc, win) {
+    const cacheEntry = getCache(win);
+    if (cacheEntry.drawElements) {
+        cacheEntry.drawElements.link?.remove();
+        cacheEntry.drawElements.script?.remove();
+    }
 }

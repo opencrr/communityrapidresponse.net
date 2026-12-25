@@ -74,7 +74,7 @@ export function initMap(options = {}) {
                 <div class="empty-state__icon">&#x1F5FA;</div>
                 <h3 class="empty-state__title">Map Unavailable</h3>
                 <p class="empty-state__description">
-                    Mapbox access token not configured. Please set the MAPBOX_ACCESS_TOKEN environment variable.
+                    Mapbox access token not configured. Please set MAPBOX_ACCESS_TOKEN.
                 </p>
             </div>
         `;

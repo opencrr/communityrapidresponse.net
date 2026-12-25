@@ -62,8 +62,13 @@ test('one call appends GL JS and resolves true after load with global set', asyn
     const win2 = createFakeWindow();
     const promise = loadMapbox({ doc: doc2, win: win2 });
 
-    // Simulate load event on script
+    // Check that GL v3.3.0 URLs are used
+    const link = doc2.allElements.links[0];
     const script = doc2.allElements.scripts[0];
+    assert.strictEqual(link.href, 'https://api.mapbox.com/mapbox-gl-js/v3.3.0/mapbox-gl.css');
+    assert.strictEqual(script.src, 'https://api.mapbox.com/mapbox-gl-js/v3.3.0/mapbox-gl.js');
+
+    // Simulate load event on script
     win2.mapboxgl = {};
     script.onload();
 
@@ -104,6 +109,10 @@ test('draw: true appends Draw tags only after GL JS loads', async () => {
     assert.strictEqual(doc.allElements.links.length, 1);
     assert.strictEqual(doc.allElements.scripts.length, 1);
 
+    // Check GL v3.3.0 URLs
+    assert.strictEqual(doc.allElements.links[0].href, 'https://api.mapbox.com/mapbox-gl-js/v3.3.0/mapbox-gl.css');
+    assert.strictEqual(doc.allElements.scripts[0].src, 'https://api.mapbox.com/mapbox-gl-js/v3.3.0/mapbox-gl.js');
+
     // Simulate GL JS load
     const glScript = doc.allElements.scripts[0];
     win.mapboxgl = {};
@@ -114,6 +123,10 @@ test('draw: true appends Draw tags only after GL JS loads', async () => {
 
     assert.strictEqual(doc.allElements.links.length, 2);
     assert.strictEqual(doc.allElements.scripts.length, 2);
+
+    // Check Draw v1.4.3 URLs
+    assert.strictEqual(doc.allElements.links[1].href, 'https://api.mapbox.com/mapbox-gl-js/plugins/mapbox-gl-draw/v1.4.3/mapbox-gl-draw.css');
+    assert.strictEqual(doc.allElements.scripts[1].src, 'https://api.mapbox.com/mapbox-gl-js/plugins/mapbox-gl-draw/v1.4.3/mapbox-gl-draw.js');
 
     // Simulate Draw load
     const drawScript = doc.allElements.scripts[1];
@@ -210,25 +223,29 @@ test('loadMapbox() with no arguments in Node resolves false', async () => {
     assert.strictEqual(result, false);
 });
 
-test('stylesheet error does not settle the promise before script loads', async () => {
+test('stylesheet error does not affect the result', async () => {
     const doc = createFakeDoc();
     const win = createFakeWindow();
 
     const promise = loadMapbox({ doc, win });
 
-    // Even if stylesheet somehow loaded, the promise should not settle
-    // Promise should still be pending until script fires load/error
+    // Fire error on stylesheet - should be ignored
+    const link = doc.allElements.links[0];
+    if (link.onerror) {
+        link.onerror();
+    }
+
+    // Promise should still be pending, not settled
     let settled = false;
     promise.then(() => { settled = true; });
     await new Promise(r => setImmediate(r));
-
-    // Promise should not have settled yet
     assert.strictEqual(settled, false);
 
-    // Now fire load on script without setting global
+    // Now fire load on script with global set
     const script = doc.allElements.scripts[0];
+    win.mapboxgl = {};
     script.onload();
 
     const result = await promise;
-    assert.strictEqual(result, false);
+    assert.strictEqual(result, true);
 });
