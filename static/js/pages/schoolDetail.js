@@ -215,6 +215,7 @@ function bindEvents(school) {
             joinBtn.textContent = 'Joining...';
             try {
                 const result = await joinSchool(school.id);
+                if (token !== renderToken) return;
                 toast.success('School group created! Redirecting...');
                 // Navigate to the new group page
                 if (result.group_id) {
