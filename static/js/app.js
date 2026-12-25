@@ -50,7 +50,7 @@ import { capturePendingJoin, postLoginPath } from './utils/inviteLink.js';
 // - requiresAdmin: requires BOTH postcard AND vouch verification
 // - requiresSuperuser: requires superuser status (database-created accounts only)
 const routes = [
-    { path: '/', page: homePage, auth: false },
+    { path: '/', page: homePage, auth: false, guestOnly: true },
     { path: '/help', page: helpPage, auth: false },
     { path: '/about', page: aboutPage, auth: false },
     { path: '/privacy', page: privacyPage, auth: false },
