@@ -40,6 +40,8 @@ import discoveryPage from './pages/discovery.js';
 import connectionsListPage from './pages/connectionsList.js';
 import connectionDetailPage from './pages/connectionDetail.js';
 import groupInvitationsPage from './pages/groupInvitations.js';
+import joinPage from './pages/join.js';
+import { capturePendingJoin, postLoginPath } from './utils/inviteLink.js';
 
 // Route definitions
 // - auth: requires login
@@ -77,6 +79,7 @@ const routes = [
     { path: '/connections', page: connectionsListPage, auth: true },
     { path: '/connections/:id', page: connectionDetailPage, auth: true },
     { path: '/invitations', page: groupInvitationsPage, auth: true },
+    { path: '/join', page: joinPage, auth: true },
     { path: '/admin/communities', page: createRegionPage, auth: true, requiresAdmin: true },
     { path: '/admin/users', page: manageUsersPage, auth: true, requiresSuperuser: true },
     { path: '/admin/audit-logs', page: auditLogsPage, auth: true, requiresSuperuser: true },
@@ -89,6 +92,8 @@ let currentRoute = null;
  * Initialize the application
  */
 async function init() {
+    capturePendingJoin();
+
     // Check authentication status
     try {
         await getCurrentUser();
@@ -169,6 +174,8 @@ export function navigate(path, state = {}) {
  * Handle route changes
  */
 async function handleRouteChange() {
+    capturePendingJoin();
+
     const path = window.location.pathname;
 
     // Find matching route
@@ -196,7 +203,7 @@ async function handleRouteChange() {
 
     // Check guest-only routes
     if (route.guestOnly && isAuthenticated()) {
-        navigate('/groups');
+        navigate(postLoginPath());
         return;
     }
 

@@ -6,6 +6,7 @@ import { verify, verifyWithBackupCode } from '../api/mfa.js';
 import { ApiError } from '../api/client.js';
 import toast from '../components/toast.js';
 import { navigate } from '../app.js';
+import { postLoginPath } from '../utils/inviteLink.js';
 import { clearPendingUnlock } from '../crypto/index.js';
 import { unlockAfterMfa } from '../utils/mfaUnlock.js';
 
@@ -162,7 +163,7 @@ async function handleTOTPVerify(event) {
         await unlockAfterMfa(response.user);
 
         toast.success('Welcome back!');
-        navigate('/groups');
+        navigate(postLoginPath());
     } catch (error) {
         let errorMessage = 'Failed to verify code. Please try again.';
 
@@ -224,7 +225,7 @@ async function handleBackupVerify(event) {
         await unlockAfterMfa(response.user);
 
         toast.success('Welcome back!');
-        navigate('/groups');
+        navigate(postLoginPath());
     } catch (error) {
         let errorMessage = 'Failed to verify backup code. Please try again.';
 
