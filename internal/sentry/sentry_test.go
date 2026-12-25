@@ -275,3 +275,243 @@ func TestBeforeSendScrubsQueryString(t *testing.T) {
 		t.Fatalf("beforeSend should scrub token in QueryString, got: %s", result.Request.QueryString)
 	}
 }
+
+// --- Token Parameter Scrubbing ---
+
+func TestBeforeSendScrubsTokenParameter(t *testing.T) {
+	event := &gosentry.Event{
+		Request: &gosentry.Request{
+			URL: "https://example.test/api/v1/auth/verify-email?token=abc123&x=1",
+		},
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if result.Request.URL != "https://example.test/api/v1/auth/verify-email?token=***&x=1" {
+		t.Fatalf("beforeSend should replace token value with ***, got: %s", result.Request.URL)
+	}
+}
+
+func TestBeforeSendScrubsTokenParameterCaseInsensitive(t *testing.T) {
+	event := &gosentry.Event{
+		Request: &gosentry.Request{
+			QueryString: "Token=abc",
+		},
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if result.Request.QueryString != "Token=***" {
+		t.Fatalf("beforeSend should replace Token value with ***, preserving case, got: %s", result.Request.QueryString)
+	}
+}
+
+func TestBeforeSendScrubsJoinPath(t *testing.T) {
+	event := &gosentry.Event{
+		Request: &gosentry.Request{
+			URL: "https://example.test/api/v1/groups/join/k7Qp2xR",
+		},
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if result.Request.URL != "https://example.test/api/v1/groups/join/[redacted]" {
+		t.Fatalf("beforeSend should replace join path token with [redacted], got: %s", result.Request.URL)
+	}
+}
+
+func TestBeforeSendScrubsJoinPathInTransaction(t *testing.T) {
+	event := &gosentry.Event{
+		Transaction: "/api/v1/groups/join/k7Qp2xR",
+	}
+
+	result := beforeSendTransaction(event, nil)
+	if result == nil {
+		t.Fatal("beforeSendTransaction should not return nil")
+	}
+
+	if result.Transaction != "/api/v1/groups/join/[redacted]" {
+		t.Fatalf("beforeSendTransaction should scrub transaction name, got: %s", result.Transaction)
+	}
+}
+
+func TestBeforeSendLeavesUnrelatedTransaction(t *testing.T) {
+	event := &gosentry.Event{
+		Transaction: "/api/v1/groups/abc/members",
+	}
+
+	result := beforeSendTransaction(event, nil)
+	if result == nil {
+		t.Fatal("beforeSendTransaction should not return nil")
+	}
+
+	if result.Transaction != "/api/v1/groups/abc/members" {
+		t.Fatalf("beforeSendTransaction should not modify unrelated transaction, got: %s", result.Transaction)
+	}
+}
+
+func TestBeforeSendTransactionScrubsSpanDescription(t *testing.T) {
+	event := &gosentry.Event{
+		Spans: []*gosentry.Span{
+			{
+				Description: "GET /x?token=abc",
+			},
+		},
+	}
+
+	result := beforeSendTransaction(event, nil)
+	if result == nil {
+		t.Fatal("beforeSendTransaction should not return nil")
+	}
+
+	if len(result.Spans) == 0 {
+		t.Fatal("beforeSendTransaction should preserve span structure")
+	}
+
+	if !strings.Contains(result.Spans[0].Description, "token=***") {
+		t.Fatalf("beforeSendTransaction should scrub token in span description, got: %s", result.Spans[0].Description)
+	}
+}
+
+func TestBeforeSendScrubsTokenWithSpecialCharacters(t *testing.T) {
+	event := &gosentry.Event{
+		Request: &gosentry.Request{
+			QueryString: "token=ab'c d&x=1",
+		},
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if result.Request.QueryString != "token=***&x=1" {
+		t.Fatalf("beforeSend should replace entire token value including special chars, got: %s", result.Request.QueryString)
+	}
+}
+
+func TestBeforeSendScrubsMessageWithToken(t *testing.T) {
+	event := &gosentry.Event{
+		Message: `Get "https://example.test/x?token=abc": EOF`,
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if result.Message != `Get "https://example.test/x?token=***": EOF` {
+		t.Fatalf("beforeSend should scrub token in message, got: %s", result.Message)
+	}
+}
+
+func TestBeforeSendScrubsRefererHeader(t *testing.T) {
+	event := &gosentry.Event{
+		Request: &gosentry.Request{
+			Headers: map[string]string{
+				"Referer": "https://example.test/reset-password?token=abc",
+			},
+		},
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if result.Request.Headers["Referer"] != "https://example.test/reset-password?token=***" {
+		t.Fatalf("beforeSend should scrub token in Referer header, got: %s", result.Request.Headers["Referer"])
+	}
+}
+
+func TestBeforeSendTransactionNil(t *testing.T) {
+	result := beforeSendTransaction(nil, nil)
+	if result != nil {
+		t.Fatal("beforeSendTransaction should return nil for nil input")
+	}
+}
+
+func TestBeforeSendTransactionScrubsTokenInURLs(t *testing.T) {
+	event := &gosentry.Event{
+		Request: &gosentry.Request{
+			URL: "https://example.test/api/v1/auth/verify-email?token=xyz789",
+		},
+		Spans: []*gosentry.Span{
+			{
+				Description: "GET /api/v1/auth/validate-reset-token?token=secret",
+			},
+		},
+	}
+
+	result := beforeSendTransaction(event, nil)
+	if result == nil {
+		t.Fatal("beforeSendTransaction should not return nil")
+	}
+
+	if !strings.Contains(result.Request.URL, "token=***") {
+		t.Fatalf("beforeSendTransaction should scrub token in URL, got: %s", result.Request.URL)
+	}
+	if !strings.Contains(result.Spans[0].Description, "token=***") {
+		t.Fatalf("beforeSendTransaction should scrub token in span, got: %s", result.Spans[0].Description)
+	}
+}
+
+func TestBeforeSendDoesNotScrubCsrfToken(t *testing.T) {
+	event := &gosentry.Event{
+		Request: &gosentry.Request{
+			QueryString: "csrf_token=abc&x=1",
+		},
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if result.Request.QueryString != "csrf_token=abc&x=1" {
+		t.Fatalf("beforeSend should not scrub csrf_token parameter, got: %s", result.Request.QueryString)
+	}
+}
+
+func TestBeforeSendPreservesURLTailInMessage(t *testing.T) {
+	event := &gosentry.Event{
+		Message: `Get "https://example.test/x?token=abc&x=1": EOF`,
+	}
+
+	result := beforeSend(event, nil)
+	if result == nil {
+		t.Fatal("beforeSend should not return nil")
+	}
+
+	if result.Message != `Get "https://example.test/x?token=***&x=1": EOF` {
+		t.Fatalf("beforeSend should preserve &x=1 after token value in message, got: %s", result.Message)
+	}
+}
+
+func TestBeforeSendTransactionScrubsRefererHeader(t *testing.T) {
+	event := &gosentry.Event{
+		Request: &gosentry.Request{
+			Headers: map[string]string{
+				"Referer": "https://example.test/reset-password?token=abc",
+			},
+		},
+	}
+
+	result := beforeSendTransaction(event, nil)
+	if result == nil {
+		t.Fatal("beforeSendTransaction should not return nil")
+	}
+
+	if result.Request.Headers["Referer"] != "https://example.test/reset-password?token=***" {
+		t.Fatalf("beforeSendTransaction should scrub token in Referer header, got: %s", result.Request.Headers["Referer"])
+	}
+}
