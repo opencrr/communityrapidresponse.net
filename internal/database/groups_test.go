@@ -2102,8 +2102,8 @@ func TestGroupTierMembershipPredicateInclusionSet(t *testing.T) {
 
 	// The resident must also hold a verified area membership in the group's region
 	if _, err := db.ExecContext(ctx,
-		"INSERT INTO user_regions (user_id, region_id, verification_status, is_admin) VALUES (?, ?, 'verified', FALSE)",
-		verifiedResidentID, regionID,
+		"INSERT INTO user_regions (id, user_id, region_id, verification_status, is_admin) VALUES (?, ?, ?, 'verified', FALSE)",
+		uuid.New().String(), verifiedResidentID, regionID,
 	); err != nil {
 		t.Fatalf("Failed to add verified user_regions row: %v", err)
 	}

@@ -357,14 +357,14 @@ func TestResidentChatEligibility(t *testing.T) {
 				}
 			}
 		}
-		if want := []string{uIn, uIn2}; !sameIDs(recipients, want) {
+		if want := []string{uIn, uIn2, uLate}; !sameIDs(recipients, want) {
 			t.Errorf("rotation recipients %v, want %v", recipients, want)
 		}
 		if err := secretRepo.SubmitGroupRotation(ctx, residentSecret.ID, uDeep, "p2", "iv2_12345678901", []models.WrappedKeyEntry{{UserID: uDeep, WrappedDEK: "x"}}); err == nil {
 			t.Error("ineligible caller's rotation accepted")
 		}
 		if err := secretRepo.SubmitGroupRotation(ctx, residentSecret.ID, uIn2, "p2", "iv2_12345678901", []models.WrappedKeyEntry{
-			{UserID: uIn, WrappedDEK: "r_in"}, {UserID: uIn2, WrappedDEK: "r_in2"},
+			{UserID: uIn, WrappedDEK: "r_in"}, {UserID: uIn2, WrappedDEK: "r_in2"}, {UserID: uLate, WrappedDEK: "r_late"},
 		}); err != nil {
 			t.Fatalf("rotation without ineligible recipients failed: %v", err)
 		}
@@ -381,7 +381,7 @@ func TestResidentChatEligibility(t *testing.T) {
 			}
 			rows = append(rows, id)
 		}
-		if want := []string{uIn, uIn2}; !sameIDs(rows, want) {
+		if want := []string{uIn, uIn2, uLate}; !sameIDs(rows, want) {
 			t.Errorf("key rows after rotation %v, want %v", rows, want)
 		}
 	})
