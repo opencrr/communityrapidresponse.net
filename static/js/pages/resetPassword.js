@@ -101,8 +101,8 @@ function renderResetForm(container, token) {
                             <p style="color: var(--color-text-secondary); margin-bottom: 1rem;">
                                 Your password has been updated. Please sign in with your new password.
                             </p>
-                            <p style="color: var(--color-text-secondary); font-size: 0.9rem; margin-bottom: 1rem;">
-                                Your encrypted content and keys are handled separately. After signing in, you may need to recover your encryption keys if you don't have them locally.
+                            <p id="reset-encryption-instructions" style="color: var(--color-text-secondary); font-size: 0.9rem; margin-bottom: 1rem;">
+                                Encrypted group links are protected by your encryption keys, not by your password, so they may not open yet. After signing in, go to Profile, then Account Settings, and choose Recover Encrypted Links. You will be asked for your new password there.
                             </p>
                             <a href="/login" class="btn btn--primary" data-link>Sign In</a>
                         </div>

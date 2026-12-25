@@ -86,6 +86,15 @@ export async function getPendingRekeys() {
 }
 
 /**
+ * Count the current user's encrypted secrets still waiting to be re-shared
+ * GET /api/v1/encryption/key-status
+ * @returns {Promise<{pending_secrets: number}>}
+ */
+export async function getKeyStatus() {
+    return get('/encryption/key-status');
+}
+
+/**
  * Submit re-keyed wrapped DEKs
  * POST /api/v1/encryption/rekey
  * @param {Object} data - { rekeys: [{ secret_id, target_user_id, wrapped_dek }] }

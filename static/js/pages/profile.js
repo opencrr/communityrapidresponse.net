@@ -11,8 +11,19 @@ import { ApiError } from '../api/client.js';
 import toast from '../components/toast.js';
 import * as modal from '../components/modal.js';
 import { navigate } from '../app.js';
-import { rewrapBackup } from '../crypto/index.js';
+import {
+    rewrapBackup,
+    recoverEncryptionAfterPasswordReset,
+    regenerateEncryptionKeysAfterReset,
+} from '../crypto/index.js';
+import { checkAndPerformRekeys } from '../crypto/rekey.js';
+import { describeRecoveryOutcome, describeRegenerationOutcome, describePendingStatus } from '../crypto/recoveryOutcome.js';
+import { getKeys, getKeyStatus } from '../api/encryption.js';
 import { escapeHtml } from '../utils/html.js';
+
+// Password held only while the key-regeneration confirmation is open; cleared on every exit path.
+let heldRecoveryPassword = null;
+let regenerationModalOpen = false;
 
 /**
  * Render the profile page
@@ -93,6 +104,7 @@ export async function render(container) {
     `;
 
     bindEventHandlers();
+    await refreshPendingStatus();
 }
 
 /**
@@ -250,6 +262,63 @@ function renderSettingsSection() {
 
             <div class="profile-settings-item">
                 <div>
+                    <strong>Recover Encrypted Links</strong>
+                    <p class="profile-settings-desc">After a password reset, restore your encryption key in this browser so encrypted group links can open.</p>
+                </div>
+                <button type="button" class="btn btn--outline btn--sm" id="show-recovery-form-btn">Recover</button>
+            </div>
+            <div id="encryption-pending-status" class="profile-settings-panel hidden" role="status">
+                <div class="alert alert--info">
+                    <div class="alert__content">
+                        <p><strong>Encrypted links pending</strong></p>
+                        <p id="encryption-pending-text"></p>
+                    </div>
+                </div>
+            </div>
+            <div id="recovery-result" class="profile-settings-panel hidden" role="status"></div>
+            <div id="recovery-section" class="profile-settings-panel hidden">
+                <form id="recovery-form">
+                    <p class="form-hint">
+                        Enter your current account password. It is used only in this browser to unlock your
+                        encryption key backup, or to protect it again, and it is not stored.
+                    </p>
+                    <div class="form-group">
+                        <label for="recovery-password" class="form-label form-label--required">Current Password</label>
+                        <input
+                            type="password"
+                            id="recovery-password"
+                            name="recovery_password"
+                            class="form-input"
+                            required
+                            autocomplete="current-password"
+                        >
+                    </div>
+                    <div class="form-group">
+                        <label for="recovery-password-confirm" class="form-label form-label--required">Confirm Current Password</label>
+                        <input
+                            type="password"
+                            id="recovery-password-confirm"
+                            name="recovery_password_confirm"
+                            class="form-input"
+                            required
+                            autocomplete="current-password"
+                        >
+                        <p class="form-hint">Entering it twice prevents a typo from protecting your backup with a password you don't know.</p>
+                    </div>
+                    <div id="recovery-error" class="form-error hidden"></div>
+                    <div class="profile-settings-actions">
+                        <button type="submit" class="btn btn--primary btn--sm" id="recovery-btn">
+                            Recover
+                        </button>
+                        <button type="button" class="btn btn--ghost btn--sm" id="cancel-recovery-btn">
+                            Cancel
+                        </button>
+                    </div>
+                </form>
+            </div>
+
+            <div class="profile-settings-item">
+                <div>
                     <strong>Multi-Factor Authentication</strong>
                     <p class="profile-settings-desc">Manage your MFA settings.</p>
                 </div>
@@ -325,10 +394,264 @@ function bindEventHandlers() {
         passwordForm.addEventListener('submit', handleChangePassword);
     }
 
+    // Encrypted-link recovery form
+    const showRecoveryBtn = document.getElementById('show-recovery-form-btn');
+    const cancelRecoveryBtn = document.getElementById('cancel-recovery-btn');
+    const recoverySection = document.getElementById('recovery-section');
+
+    if (showRecoveryBtn && recoverySection) {
+        showRecoveryBtn.addEventListener('click', () => {
+            recoverySection.classList.remove('hidden');
+            showRecoveryBtn.classList.add('hidden');
+            document.getElementById('recovery-password')?.focus();
+        });
+    }
+
+    if (cancelRecoveryBtn && recoverySection && showRecoveryBtn) {
+        cancelRecoveryBtn.addEventListener('click', () => {
+            recoverySection.classList.add('hidden');
+            showRecoveryBtn.classList.remove('hidden');
+            document.getElementById('recovery-form')?.reset();
+            setRecoveryError('');
+        });
+    }
+
+    const recoveryForm = document.getElementById('recovery-form');
+    if (recoveryForm) {
+        recoveryForm.addEventListener('submit', handleRecovery);
+    }
+
     // Delete account button
     const deleteButton = document.getElementById('delete-account-btn');
     if (deleteButton) {
         deleteButton.addEventListener('click', handleDeleteAccount);
+    }
+}
+
+/**
+ * Show or hide the authoritative count of encrypted links still waiting to be re-shared.
+ * Recomputed from the server on every render, so it stays until the links are usable.
+ */
+async function refreshPendingStatus() {
+    let pendingCount = 0;
+    try {
+        const status = await getKeyStatus();
+        pendingCount = status?.pending_secrets || 0;
+    } catch (error) {
+        console.error('Failed to fetch encryption key status:', error);
+        return;
+    }
+
+    const statusEl = document.getElementById('encryption-pending-status');
+    const textEl = document.getElementById('encryption-pending-text');
+    if (!statusEl || !textEl) return;
+
+    const text = describePendingStatus(pendingCount);
+    textEl.textContent = text || '';
+    statusEl.classList.toggle('hidden', !text);
+}
+
+/**
+ * Show an outcome message under the recovery action.
+ * @param {{tone: string, title: string, detail: string}|null} outcome
+ */
+function showRecoveryResult(outcome) {
+    const resultEl = document.getElementById('recovery-result');
+    if (!resultEl) return;
+
+    if (!outcome) {
+        resultEl.classList.add('hidden');
+        resultEl.innerHTML = '';
+        delete resultEl.dataset.tone;
+        return;
+    }
+
+    const toneClass = {
+        success: 'alert--success',
+        warning: 'alert--warning',
+        error: 'alert--danger',
+        info: 'alert--info',
+    }[outcome.tone] || 'alert--info';
+    resultEl.dataset.tone = outcome.tone;
+    resultEl.innerHTML = `
+        <div class="alert ${toneClass}">
+            <div class="alert__content">
+                <p><strong>${escapeHtml(outcome.title)}</strong></p>
+                <p>${escapeHtml(outcome.detail)}</p>
+            </div>
+        </div>
+    `;
+    resultEl.classList.remove('hidden');
+}
+
+function setRecoveryError(message) {
+    const errorEl = document.getElementById('recovery-error');
+    if (!errorEl) return;
+    errorEl.textContent = message;
+    errorEl.classList.toggle('hidden', !message);
+}
+
+function setRecoveryBusy(busy) {
+    const button = document.getElementById('recovery-btn');
+    if (!button) return;
+    button.disabled = busy;
+    button.classList.toggle('btn--loading', busy);
+}
+
+/**
+ * Collapse the form after the attempt reached a final outcome.
+ */
+function closeRecoveryForm() {
+    document.getElementById('recovery-section')?.classList.add('hidden');
+    document.getElementById('show-recovery-form-btn')?.classList.remove('hidden');
+}
+
+/**
+ * GET /encryption/keys answers 404 when the account has no backup; report that to the
+ * recovery helper as "no backup" rather than as a failed request.
+ */
+async function getKeysOrNull() {
+    try {
+        return await getKeys();
+    } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+            return null;
+        }
+        throw error;
+    }
+}
+
+/**
+ * Handle the recovery form. The full session cookie authorizes the key API calls; this
+ * form does not check the password against the account. The password is read once,
+ * the fields are cleared immediately, and the value lives only for this attempt.
+ * @param {Event} event - Submit event
+ */
+async function handleRecovery(event) {
+    event.preventDefault();
+
+    const form = event.target;
+    let password = form.recovery_password.value;
+    const confirmation = form.recovery_password_confirm.value;
+    form.reset();
+
+    setRecoveryError('');
+    showRecoveryResult(null);
+
+    if (!password) {
+        setRecoveryError('Enter your current password.');
+        return;
+    }
+    if (password !== confirmation) {
+        password = null;
+        setRecoveryError('The passwords do not match. Nothing was changed; enter your current password twice.');
+        return;
+    }
+
+    setRecoveryBusy(true);
+    let awaitingConfirmation = false;
+    try {
+        const result = await recoverEncryptionAfterPasswordReset(password, { getKeys: getKeysOrNull });
+
+        if (result.status === 'regeneration-required') {
+            awaitingConfirmation = true;
+            confirmRegeneration(password);
+            return;
+        }
+
+        showRecoveryResult(describeRecoveryOutcome(result));
+        if (result.status !== 'failure') {
+            closeRecoveryForm();
+        }
+        if (result.localStored && result.status !== 'failure') {
+            checkAndPerformRekeys().catch(err => console.error('Background re-key check failed:', err));
+        }
+        await refreshPendingStatus();
+    } finally {
+        password = null;
+        if (!awaitingConfirmation) {
+            setRecoveryBusy(false);
+        }
+    }
+}
+
+/**
+ * Ask for explicit consent before replacing the account keys.
+ * @param {string} password - held until the user confirms or cancels
+ */
+function confirmRegeneration(password) {
+    heldRecoveryPassword = password;
+    regenerationModalOpen = true;
+
+    const cancelRegeneration = () => {
+        heldRecoveryPassword = null;
+        regenerationModalOpen = false;
+        setRecoveryBusy(false);
+        showRecoveryResult({
+            tone: 'info',
+            title: 'Nothing was changed',
+            detail: 'Your keys and key backup were left as they were. Check your password and try again whenever you are ready.',
+        });
+    };
+
+    modal.showModal({
+        title: 'Generate new encryption keys?',
+        closeOnBackdrop: false,
+        content: `
+            <div id="regenerate-keys-dialog">
+                <p>Your encryption key backup could not be unlocked with the password you entered, and this browser has no usable copy of your key.</p>
+                <p>If you may have mistyped your password, cancel and try again. Nothing has been changed yet.</p>
+                <p>If you're sure the password is correct, for example because your backup was protected by your password from before the reset, you can generate new keys. Your old key backup will be replaced and can't be used again.</p>
+                <p>With new keys, encrypted links shared with you stay unavailable until another eligible member of each group or connection opens the app and re-shares access with you. This can take time, and a link stays unavailable while no eligible member is active.</p>
+            </div>
+        `,
+        actions: [
+            {
+                label: 'Cancel',
+                type: 'secondary',
+                onClick: cancelRegeneration,
+            },
+            {
+                label: 'Generate New Keys',
+                type: 'danger',
+                onClick: () => {
+                    const heldPassword = heldRecoveryPassword;
+                    heldRecoveryPassword = null;
+                    regenerationModalOpen = false;
+                    runRegeneration(heldPassword);
+                },
+            },
+        ],
+        // Escape or the close button: treat as cancel unless an action already ran.
+        onClose: () => {
+            if (regenerationModalOpen) {
+                cancelRegeneration();
+            }
+        },
+    });
+}
+
+/**
+ * Rotate keys after explicit consent and report exactly what happened.
+ * @param {string} password
+ */
+async function runRegeneration(password) {
+    showRecoveryResult({
+        tone: 'info',
+        title: 'Generating new keys…',
+        detail: 'Keep this page open until this finishes.',
+    });
+    try {
+        const result = await regenerateEncryptionKeysAfterReset(password);
+        password = null;
+        showRecoveryResult(describeRegenerationOutcome(result));
+        if (result.status !== 'failure') {
+            closeRecoveryForm();
+        }
+        await refreshPendingStatus();
+    } finally {
+        password = null;
+        setRecoveryBusy(false);
     }
 }
 
@@ -518,7 +841,12 @@ async function handleDeleteAccount() {
 
 
 export function cleanup() {
-    // No cleanup needed
+    heldRecoveryPassword = null;
+    document.getElementById('recovery-form')?.reset();
+    if (regenerationModalOpen) {
+        regenerationModalOpen = false;
+        modal.closeModal();
+    }
 }
 
 export default { render, cleanup };

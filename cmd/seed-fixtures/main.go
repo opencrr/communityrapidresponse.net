@@ -31,6 +31,7 @@ const (
 	userLiam   = "user-liam"
 	userMaya   = "user-maya"
 	userNoah   = "user-noah"
+	userOlivia = "user-olivia"
 
 	// Regions
 	regionWashington     = "region-washington"
@@ -116,6 +117,8 @@ func main() {
 		{userLiam, "liam", "liam@test.com", 0, false, false, false},
 		{userMaya, "maya", "maya@test.com", 0, false, false, false},
 		{userNoah, "noah", "noah@test.com", 0, false, false, false},
+		// Reserved for tests/playwright/encryption-recovery.spec.js, which resets her password every run.
+		{userOlivia, "olivia", "olivia@test.com", 0, false, false, false},
 	}
 
 	for _, u := range users {
@@ -388,6 +391,7 @@ func main() {
 		// Chicago Disaster Prep
 		{groupChicagoDP, userHeidi, true, true},
 		{groupChicagoDP, userIvan, false, false},
+		{groupChicagoDP, userOlivia, false, false},
 		// The Secret Society
 		{groupSecretSociety, userKarl, true, true},
 		{groupSecretSociety, userDave, false, false},
@@ -762,6 +766,7 @@ func printSummary() {
 	fmt.Println("  liam     (tier 0)            - unverified, member of Open Hub + Seattle MA")
 	fmt.Println("  maya     (tier 0)            - unverified, member of Open Hub")
 	fmt.Println("  noah     (tier 0)            - unverified, member of Portland MA")
+	fmt.Println("  olivia   (tier 0)            - member of Chicago Disaster Prep; encryption-recovery spec resets her password")
 	fmt.Println()
 	fmt.Println("Groups (show_address_verification: T=address verification enabled):")
 	fmt.Println("  Seattle Mutual Aid       (active, listed, discoverable, T)")
