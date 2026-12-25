@@ -1247,11 +1247,11 @@ func TestEncryptionHandler_SubmitRekeys_Success(t *testing.T) {
 			AddRow("secret-2", "target-user-2", "pub-2", "caller-dek-2", "group-2", "Group 2", nil))
 
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-user-1", "target-user-1").
+		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-user-1", "target-user-1", "user-123").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek2, sqlmock.AnyArg(), "secret-2", "target-user-2", "target-user-2").
+		WithArgs(dek2, sqlmock.AnyArg(), "secret-2", "target-user-2", "target-user-2", "user-123").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Audit log expectations for the two rekey submissions
@@ -1376,14 +1376,14 @@ func TestEncryptionHandler_SubmitRekeys_PartialFailures(t *testing.T) {
 
 	// First entry: in pending set, succeeds
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-1", "target-1").
+		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-1", "target-1", "user-123").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Second entry: skipped (empty SecretID) — no UPDATE
 
 	// Third entry: in pending set, but DB returns error on update
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek3, sqlmock.AnyArg(), "secret-3", "target-3", "target-3").
+		WithArgs(dek3, sqlmock.AnyArg(), "secret-3", "target-3", "target-3", "user-123").
 		WillReturnError(context.DeadlineExceeded)
 
 	// Audit log expectation only for the first (successful) entry
@@ -3215,6 +3215,7 @@ func TestEncryptionHandler_GetPendingGroupRotations_ExcludesSuperuserCaller(t *t
 			"AND esk_self.wrapped_dek != '' " +
 			"AND u_self.is_superuser = FALSE " +
 			"AND u.is_superuser = FALSE " +
+			"AND .* " +
 			"ORDER BY es.id, esk_all.user_id").
 		WithArgs("superuser-123").
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -3310,12 +3311,12 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion(t *testing.T) {
 
 	// Ordinary member rekey succeeds
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(ordinaryDEK, sqlmock.AnyArg(), "secret-1", "ordinary-user", "ordinary-user").
+		WithArgs(ordinaryDEK, sqlmock.AnyArg(), "secret-1", "ordinary-user", "ordinary-user", "user-123").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Mocked 0-row UPDATE for the superuser pair
 	suite.secretMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(superuserDEK, sqlmock.AnyArg(), "secret-2", "superuser-user", "superuser-user").
+		WithArgs(superuserDEK, sqlmock.AnyArg(), "secret-2", "superuser-user", "superuser-user", "user-123").
 		WillReturnResult(sqlmock.NewResult(0, 0)) // 0 rows affected = rejection
 
 	// Audit log only for ordinary member (0-row update is not audited)

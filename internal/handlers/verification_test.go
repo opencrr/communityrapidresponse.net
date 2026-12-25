@@ -3447,3 +3447,98 @@ func TestVerificationHandler_VerifyCode_GraduatesProvisionalGroup(t *testing.T) 
 		t.Error("Expected verified founding joiner to be admin after graduation")
 	}
 }
+
+func TestVerificationHandler_VerifyCode_InsertsResidentPlaceholders(t *testing.T) {
+	suite := setupVerificationTestSuiteWithDB(t)
+	ctx := context.Background()
+	groupRepo := database.NewGroupRepository(suite.db)
+	sgRepo := database.NewSignalGroupRepository(suite.db)
+	secretRepo := database.NewEncryptedSecretRepository(suite.db)
+
+	creator := suite.createTestUser("verif_ph_creator", models.TierUnverified)
+	joiner := suite.createTestUser("verif_ph_joiner", models.TierUnverified)
+	inArea := suite.createTestRegion("Verify Placeholder In Area", models.RegionTypeCity, nil, creator.ID)
+	// Placeholders are only inserted for users who have encryption keys.
+	if _, err := suite.db.ExecContext(ctx, "INSERT INTO user_encryption_keys (user_id, public_key, wrapped_private_key, key_salt, key_iv) VALUES (?, 'pk', 'wpk', 'salt', 'iv')", joiner.ID); err != nil {
+		t.Fatalf("Failed to create joiner encryption keys: %v", err)
+	}
+	otherArea := suite.createTestRegion("Verify Placeholder Other Area", models.RegionTypeCity, nil, creator.ID)
+
+	newGroup := func(name, regionID string) *models.Group {
+		g, err := groupRepo.Create(ctx, &models.CreateGroupRequest{Name: name, RegionIDs: []string{regionID}}, creator.ID)
+		if err != nil {
+			t.Fatalf("Failed to create group %s: %v", name, err)
+		}
+		if err := groupRepo.JoinGroupTransactional(ctx, g.ID, joiner.ID); err != nil {
+			t.Fatalf("Failed to join group %s: %v", name, err)
+		}
+		return g
+	}
+	inGroup := newGroup("Verify PH In Group", inArea.ID)
+	otherGroup := newGroup("Verify PH Other Group", otherArea.ID)
+
+	newResidentChat := func(groupID, name string) string {
+		sg := &models.SignalGroup{OwnerGroupID: &groupID, GroupName: name, CreatedBy: &creator.ID, AccessTier: models.AccessTierResident}
+		if err := sgRepo.CreateForOwnerGroup(ctx, sg); err != nil {
+			t.Fatalf("Failed to create signal group: %v", err)
+		}
+		secret := &models.EncryptedSecret{
+			SecretType: models.SecretTypeSignalInvite, SignalGroupID: &sg.ID,
+			EncryptedPayload: "payload", EncryptionIV: "iv_123456789012", UpdatedBy: creator.ID,
+		}
+		if err := secretRepo.Create(ctx, secret, []models.WrappedKeyEntry{{UserID: creator.ID, WrappedDEK: "dek_creator"}}); err != nil {
+			t.Fatalf("Failed to create secret: %v", err)
+		}
+		return secret.ID
+	}
+	inSecret := newResidentChat(inGroup.ID, "Verify PH In Chat")
+	otherSecret := newResidentChat(otherGroup.ID, "Verify PH Other Chat")
+
+	defer func() {
+		for _, id := range []string{inSecret, otherSecret} {
+			_, _ = suite.db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id = ?", id)
+			_, _ = suite.db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id = ?", id)
+		}
+		for _, id := range []string{inGroup.ID, otherGroup.ID} {
+			_, _ = suite.db.ExecContext(ctx, "DELETE FROM signal_groups WHERE owner_group_id = ?", id)
+			_, _ = suite.db.ExecContext(ctx, "DELETE FROM group_members WHERE group_id = ?", id)
+			_, _ = suite.db.ExecContext(ctx, "DELETE FROM group_regions WHERE group_id = ?", id)
+			_, _ = suite.db.ExecContext(ctx, "DELETE FROM `groups` WHERE id = ?", id)
+		}
+		_, _ = suite.db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id = ?", joiner.ID)
+		suite.cleanup(creator.ID, joiner.ID)
+		suite.cleanupRegions(inArea.ID, otherArea.ID)
+	}()
+
+	code := "plhd1234"
+	suite.createVerificationRequest(joiner.ID, inArea.ID, code, models.VerificationStatusMailed)
+
+	bodyBytes, _ := json.Marshal(map[string]interface{}{"verification_code": code})
+	req := httptest.NewRequest("POST", "/api/v1/verification/postcard/verify", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), &middleware.Claims{
+		UserID:           joiner.ID,
+		Email:            joiner.Email,
+		VerificationTier: models.TierUnverified,
+	}))
+	rec := httptest.NewRecorder()
+	suite.handler.VerifyCode(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected status 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var needed bool
+	if err := suite.db.QueryRowContext(ctx, "SELECT rekey_needed FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?", inSecret, joiner.ID).Scan(&needed); err != nil {
+		t.Fatalf("Expected a placeholder for the in-area Resident chat: %v", err)
+	}
+	if !needed {
+		t.Error("Expected placeholder rekey_needed = true")
+	}
+	var n int
+	if err := suite.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?", otherSecret, joiner.ID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("Expected no placeholder for the other-area Resident chat, got %d", n)
+	}
+}

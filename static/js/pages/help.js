@@ -151,7 +151,7 @@ export async function render(container) {
                         </p>
                         <ul>
                             <li><strong>Open</strong> &mdash; Any registered user (if the group is discoverable)</li>
-                            <li><strong>Resident</strong> &mdash; Users with a verified address in the group's area</li>
+                            <li><strong>Resident</strong> &mdash; Users with a verified address in the group's area (for Signal chats, group members only)</li>
                             <li><strong>Member</strong> &mdash; Group members</li>
                             <li><strong>Trusted</strong> &mdash; Trusted members and admins</li>
                             <li><strong>Admin only</strong> &mdash; Just the admins</li>

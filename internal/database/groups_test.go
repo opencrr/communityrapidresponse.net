@@ -1953,7 +1953,9 @@ func TestUserMeetsAccessTier(t *testing.T) {
 		{"open_unauthenticated", models.AccessTierOpen, false, false, nil, false},
 
 		// Resident tier
-		{"resident_verified", models.AccessTierResident, true, true, nil, true},
+		{"resident_member_verified", models.AccessTierResident, true, true, regularMember, true},
+		{"resident_nonmember_verified", models.AccessTierResident, true, true, nil, false},
+		{"resident_member_not_verified", models.AccessTierResident, true, false, regularMember, false},
 		{"resident_not_verified", models.AccessTierResident, true, false, nil, false},
 		{"resident_unauthenticated", models.AccessTierResident, false, false, nil, false},
 
@@ -2098,7 +2100,16 @@ func TestGroupTierMembershipPredicateInclusionSet(t *testing.T) {
 	regionID := createGroupTestRegion(t, db, "Tier Test Region")
 	var groupIDs []string
 
+	// The resident must also hold a verified area membership in the group's region
+	if _, err := db.ExecContext(ctx,
+		"INSERT INTO user_regions (id, user_id, region_id, verification_status, is_admin) VALUES (?, ?, ?, 'verified', FALSE)",
+		uuid.New().String(), verifiedResidentID, regionID,
+	); err != nil {
+		t.Fatalf("Failed to add verified user_regions row: %v", err)
+	}
+
 	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_regions WHERE region_id = ?", regionID)
 		cleanupGroupTest(t, db, groupIDs, []string{adminUserID, trustedUserID, regularUserID, verifiedResidentID, nonMemberUserID}, []string{regionID})
 	})
 
@@ -4357,7 +4368,7 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		}
 
 		// Now submit the rekey to fill the placeholder
-		if err := secretRepo.SubmitRekey(ctx, secretMember.ID, user2, "dek_u2_mem"); err != nil {
+		if err := secretRepo.SubmitRekey(ctx, secretMember.ID, user1, user2, "dek_u2_mem"); err != nil {
 			t.Fatalf("SubmitRekey failed: %v", err)
 		}
 
@@ -4547,7 +4558,7 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 			t.Fatalf("expected user5 placeholder in user1's pending rekeys")
 		}
 
-		if err := secretRepo.SubmitRekey(ctx, secretMember.ID, user5, "dek_u5_mem"); err != nil {
+		if err := secretRepo.SubmitRekey(ctx, secretMember.ID, user1, user5, "dek_u5_mem"); err != nil {
 			t.Fatalf("SubmitRekey failed: %v", err)
 		}
 		if err := db.QueryRowContext(ctx,

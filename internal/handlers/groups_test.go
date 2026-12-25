@@ -5488,7 +5488,7 @@ func TestGroupHandler_GetSignalGroupSecret_KeyPendingAfterRekey(t *testing.T) {
 
 	// Perform rekey using the actual SubmitRekey repo method (the handler would call this)
 	wrappedDEK := base64.StdEncoding.EncodeToString(make([]byte, 256))
-	if err := suite.encryptedSecretRepo.SubmitRekey(ctx, secret.ID, member.ID, wrappedDEK); err != nil {
+	if err := suite.encryptedSecretRepo.SubmitRekey(ctx, secret.ID, admin.ID, member.ID, wrappedDEK); err != nil {
 		t.Fatalf("SubmitRekey failed: %v", err)
 	}
 
@@ -5681,5 +5681,139 @@ func TestGroupHandler_CreateSignalGroup_InvalidInviteLink(t *testing.T) {
 		if rec.Code != http.StatusCreated {
 			t.Errorf("valid invite link %q: expected 201, got %d: %s", validLink, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestGroupHandler_CreateSignalGroup_ResidentIneligibleRecipientRejected(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	// The admin is not postcard-verified, so they are not an eligible Resident recipient.
+	user := suite.createTestUser("grpsg_res_inelig", models.TierVouched, false)
+	user.VouchVerified = true
+	region := suite.createTestRegion("GrpSGResidentIneligRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, user.ID, region.ID, true)
+
+	groupID := suite.createActiveGroupForSignalTests(user, region)
+	defer suite.cleanup([]string{user.ID}, []string{region.ID}, []string{groupID})
+
+	payload := "encrypted_payload_data"
+	iv := "encryption_iv_data"
+	body := models.CreateGroupSignalGroupRequest{
+		GroupName:        "Resident Chat",
+		AccessTier:       "resident",
+		EncryptedPayload: &payload,
+		EncryptionIV:     &iv,
+		WrappedKeys:      []models.WrappedKeyEntry{{UserID: user.ID, WrappedDEK: generateTestWrappedDEK()}},
+	}
+	bodyBytes, _ := json.Marshal(body)
+
+	req := httptest.NewRequest("POST", "/api/v1/groups/"+groupID+"/signal-groups", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	q := req.URL.Query()
+	q.Set("id", groupID)
+	req.URL.RawQuery = q.Encode()
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(user)))
+
+	rec := httptest.NewRecorder()
+	suite.handler.CreateSignalGroup(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("Expected 400 for ineligible Resident recipient, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var count int
+	if err := suite.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM signal_groups WHERE owner_group_id = ?", groupID).Scan(&count); err != nil {
+		t.Fatalf("count signal groups: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("Expected nothing stored, found %d signal groups", count)
+	}
+}
+
+func TestGroupHandler_NonMemberVerifiedResident_SeesResidentResourceNotChat(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	admin := suite.createTestUser("grpres_nmres_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	resident := suite.createTestUser("grpres_nmres_resident", models.TierVouched, false)
+	region := suite.createTestRegion("GrpNMResidentRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, true)
+	// The resident is postcard-verified and verified in the group's region, but is not a group member.
+	_ = suite.regionRepo.AddUserToRegion(ctx, resident.ID, region.ID, false)
+	if _, err := suite.db.ExecContext(ctx, "UPDATE users SET postcard_verified = TRUE WHERE id = ?", resident.ID); err != nil {
+		t.Fatalf("Failed to mark resident postcard verified: %v", err)
+	}
+	resident.PostcardVerified = true
+
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "NM Resident Group",
+		Visibility: "listed",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create group failed: %v", err)
+	}
+	if _, err := suite.db.ExecContext(ctx, "UPDATE `groups` SET status = 'active', visibility = 'listed', graduated_at = NOW() WHERE id = ?", group.ID); err != nil {
+		t.Fatalf("Failed to activate group: %v", err)
+	}
+	defer suite.cleanup([]string{admin.ID, resident.ID}, []string{region.ID}, []string{group.ID})
+
+	if _, err := suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "Resident Resource", URL: "https://resident.example.com", AccessTier: "resident",
+	}); err != nil {
+		t.Fatalf("CreateResource failed: %v", err)
+	}
+	if _, err := suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "Member Resource", URL: "https://member.example.com", AccessTier: "member",
+	}); err != nil {
+		t.Fatalf("CreateResource failed: %v", err)
+	}
+	for name, tier := range map[string]models.AccessTier{"NM Resident Chat": models.AccessTierResident, "NM Open Chat": models.AccessTierOpen} {
+		sg := &models.SignalGroup{OwnerGroupID: &group.ID, GroupName: name, AccessTier: tier, CreatedBy: &admin.ID}
+		if err := suite.signalGroupRepo.CreateForOwnerGroup(ctx, sg); err != nil {
+			t.Fatalf("Failed to create signal group: %v", err)
+		}
+	}
+
+	newReq := func(path string) *http.Request {
+		req := httptest.NewRequest("GET", path, nil)
+		q := req.URL.Query()
+		q.Set("id", group.ID)
+		req.URL.RawQuery = q.Encode()
+		return req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(resident)))
+	}
+
+	rec := httptest.NewRecorder()
+	suite.handler.ListResources(rec, newReq("/api/v1/groups/"+group.ID+"/resources"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ListResources expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resResp map[string][]models.GroupResource
+	_ = json.NewDecoder(rec.Body).Decode(&resResp)
+	if len(resResp["resources"]) != 1 || resResp["resources"][0].AccessTier != models.AccessTierResident {
+		t.Errorf("Expected exactly the Resident resource, got %+v", resResp["resources"])
+	}
+
+	rec = httptest.NewRecorder()
+	suite.handler.ListSignalGroups(rec, newReq("/api/v1/groups/"+group.ID+"/signal-groups"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ListSignalGroups expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	var sgResp map[string]interface{}
+	_ = json.Unmarshal([]byte(body), &sgResp)
+	sgs, ok := sgResp["signal_groups"].([]interface{})
+	if !ok {
+		t.Fatalf("Expected signal_groups array, got %v", sgResp)
+	}
+	if len(sgs) != 1 {
+		t.Fatalf("Expected only the open chat for a non-member resident, got %d chats", len(sgs))
+	}
+	if strings.Contains(body, "NM Resident Chat") || !strings.Contains(body, "NM Open Chat") {
+		t.Errorf("Resident chat must be hidden and open chat visible: %s", body)
 	}
 }
