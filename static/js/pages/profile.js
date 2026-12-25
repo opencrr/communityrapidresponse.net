@@ -15,7 +15,14 @@ import {
     recoverEncryptionAfterPasswordReset,
     regenerateEncryptionKeysAfterReset,
     getKeyCounter,
+    keepMatchingLocalKey,
 } from '../crypto/index.js';
+import {
+    withKeyLock,
+    keyLocksAvailable,
+    storeInIndexedDBHoldingLock,
+    addUserIdToStoredKeyHoldingLock,
+} from '../crypto/keyManager.js';
 import { checkAndPerformRekeys } from '../crypto/rekey.js';
 import { changePasswordWithBackup } from '../crypto/passwordChange.js';
 import { describeRecoveryOutcome, describeRegenerationOutcome, describePendingStatus } from '../crypto/recoveryOutcome.js';
@@ -649,19 +656,68 @@ async function runRegeneration(password) {
         detail: 'Keep this page open until this finishes.',
     });
     try {
-        // The rotation is only accepted against the backup it was prepared from.
-        let previousBackup = null;
-        const counter = await getKeyCounter();
-        try {
-            previousBackup = await getKeysOrNull({ 'X-Expected-User-ID': getUser()?.id });
-        } catch (error) {
-            console.error('Failed to read the key backup before regenerating:', error);
+        const userId = getUser()?.id;
+        if (!keyLocksAvailable()) {
+            showRecoveryResult({
+                tone: 'info',
+                title: 'Nothing was changed',
+                detail: 'This browser cannot safely coordinate key changes between tabs, so no new keys were created.',
+            });
+            return;
         }
-        const result = await regenerateEncryptionKeysAfterReset(password, { previousBackup, counter });
+        let outcome;
+        try {
+            // The lock is held from the local-record check through the rotate and the local store.
+            outcome = await withKeyLock(async () => {
+                const counter = await getKeyCounter();
+                // The rotation is only accepted against the backup it was prepared from.
+                let previousBackup = null;
+                try {
+                    previousBackup = await getKeysOrNull({ 'X-Expected-User-ID': userId });
+                } catch (error) {
+                    console.error('Failed to read the key backup before regenerating:', error);
+                }
+                if (previousBackup && previousBackup.public_key) {
+                    const local = await keepMatchingLocalKey(userId, previousBackup.public_key, counter, {
+                        addUserIdToStoredKey: addUserIdToStoredKeyHoldingLock,
+                    });
+                    if (local.status === 'kept') {
+                        return { kept: true };
+                    }
+                    if (local.status !== 'none') {
+                        return { failed: true };
+                    }
+                }
+                return regenerateEncryptionKeysAfterReset(password, {
+                    previousBackup,
+                    counter,
+                    userId,
+                    storeInIndexedDB: storeInIndexedDBHoldingLock,
+                });
+            });
+        } catch (error) {
+            console.error('Key regeneration failed:', error);
+            outcome = { failed: true };
+        }
         password = null;
-        showRecoveryResult(describeRegenerationOutcome(result));
-        if (result.status === 'rekey-pending') {
+        if (outcome.kept) {
+            showRecoveryResult({
+                tone: 'info',
+                title: 'Nothing was changed',
+                detail: 'This browser already has a working copy of your key, so no new keys were created.',
+            });
             closeRecoveryForm();
+        } else if (outcome.failed) {
+            showRecoveryResult({
+                tone: 'info',
+                title: 'Nothing was changed',
+                detail: 'We could not check this browser\'s saved key, so no new keys were created. Please try again.',
+            });
+        } else {
+            showRecoveryResult(describeRegenerationOutcome(outcome));
+            if (outcome.status === 'rekey-pending') {
+                closeRecoveryForm();
+            }
         }
         await refreshPendingStatus();
     } finally {
