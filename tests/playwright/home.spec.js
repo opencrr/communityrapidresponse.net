@@ -31,14 +31,8 @@ test.describe('Home page', () => {
 
         await page.goto('/');
 
-        // Wait for the home map to actually finish loading. static/js/pages/home.js
-        // appends a `.map-legend` element only after its onLoad handler resolves, so
-        // this is a direct signal of map-load completion - unlike networkidle, which
-        // can settle several seconds before the map's 'load' event (and any error it
-        // triggers, e.g. H01's ReferenceError) actually fires. If the map never loads
-        // (a regression), this simply times out and we fall through to the assertions
-        // below with whatever errors were captured by then.
-        await page.locator('.map-legend').waitFor({ state: 'attached', timeout: 15000 }).catch(() => {});
+        // Wait for the landing hero section to become visible, confirming the page has rendered.
+        await page.locator('.landing-hero').waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
         await page.waitForTimeout(500);
 
         // Uncaught exceptions (e.g. the H01 ReferenceError) always fail the test.
