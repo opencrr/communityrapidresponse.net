@@ -3458,6 +3458,10 @@ func TestVerificationHandler_VerifyCode_InsertsResidentPlaceholders(t *testing.T
 	creator := suite.createTestUser("verif_ph_creator", models.TierUnverified)
 	joiner := suite.createTestUser("verif_ph_joiner", models.TierUnverified)
 	inArea := suite.createTestRegion("Verify Placeholder In Area", models.RegionTypeCity, nil, creator.ID)
+	// Placeholders are only inserted for users who have encryption keys.
+	if _, err := suite.db.ExecContext(ctx, "INSERT INTO user_encryption_keys (user_id, public_key, wrapped_private_key, key_salt, key_iv) VALUES (?, 'pk', 'wpk', 'salt', 'iv')", joiner.ID); err != nil {
+		t.Fatalf("Failed to create joiner encryption keys: %v", err)
+	}
 	otherArea := suite.createTestRegion("Verify Placeholder Other Area", models.RegionTypeCity, nil, creator.ID)
 
 	newGroup := func(name, regionID string) *models.Group {
@@ -3501,6 +3505,7 @@ func TestVerificationHandler_VerifyCode_InsertsResidentPlaceholders(t *testing.T
 			_, _ = suite.db.ExecContext(ctx, "DELETE FROM group_regions WHERE group_id = ?", id)
 			_, _ = suite.db.ExecContext(ctx, "DELETE FROM `groups` WHERE id = ?", id)
 		}
+		_, _ = suite.db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id = ?", joiner.ID)
 		suite.cleanup(creator.ID, joiner.ID)
 		suite.cleanupRegions(inArea.ID, otherArea.ID)
 	}()

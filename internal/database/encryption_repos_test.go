@@ -977,13 +977,13 @@ func TestEncryptedSecretRepository_CountPendingForUser(t *testing.T) {
 
 	// Each completed rekey makes one link usable again; the count only reaches zero
 	// once every row is re-wrapped.
-	if err := secretRepo.SubmitRekey(ctx, signalSecret.ID, user1.ID, "dek_user1_new"); err != nil {
+	if err := secretRepo.SubmitRekey(ctx, signalSecret.ID, user1.ID, user1.ID, "dek_user1_new"); err != nil {
 		t.Fatalf("SubmitRekey (signal) failed: %v", err)
 	}
 	if got := count(user1.ID); got != 1 {
 		t.Errorf("user1 after signal rekey: expected 1 pending (meshtastic), got %d", got)
 	}
-	if err := secretRepo.SubmitRekey(ctx, meshSecret.ID, user1.ID, "mesh_dek_user1_new"); err != nil {
+	if err := secretRepo.SubmitRekey(ctx, meshSecret.ID, user1.ID, user1.ID, "mesh_dek_user1_new"); err != nil {
 		t.Fatalf("SubmitRekey (meshtastic) failed: %v", err)
 	}
 	if got := count(user1.ID); got != 0 {

@@ -5689,8 +5689,9 @@ func TestGroupHandler_NonMemberVerifiedResident_SeesResidentResourceNotChat(t *t
 	if rec.Code != http.StatusOK {
 		t.Fatalf("ListSignalGroups expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
+	body := rec.Body.String()
 	var sgResp map[string]interface{}
-	_ = json.NewDecoder(rec.Body).Decode(&sgResp)
+	_ = json.Unmarshal([]byte(body), &sgResp)
 	sgs, ok := sgResp["signal_groups"].([]interface{})
 	if !ok {
 		t.Fatalf("Expected signal_groups array, got %v", sgResp)
@@ -5698,7 +5699,7 @@ func TestGroupHandler_NonMemberVerifiedResident_SeesResidentResourceNotChat(t *t
 	if len(sgs) != 1 {
 		t.Fatalf("Expected only the open chat for a non-member resident, got %d chats", len(sgs))
 	}
-	if body := rec.Body.String(); strings.Contains(body, "NM Resident Chat") || !strings.Contains(body, "NM Open Chat") {
+	if strings.Contains(body, "NM Resident Chat") || !strings.Contains(body, "NM Open Chat") {
 		t.Errorf("Resident chat must be hidden and open chat visible: %s", body)
 	}
 }
