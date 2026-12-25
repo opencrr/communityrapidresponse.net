@@ -67,8 +67,22 @@ export function initMap(options = {}) {
         return null;
     }
 
-    if (!MAPBOX_TOKEN || !window.mapboxgl) {
-        console.error('Mapbox access token not configured or Mapbox GL JS not loaded');
+    if (!MAPBOX_TOKEN) {
+        console.error('Mapbox access token not configured');
+        containerElement.innerHTML = `
+            <div class="empty-state">
+                <div class="empty-state__icon">&#x1F5FA;</div>
+                <h3 class="empty-state__title">Map Unavailable</h3>
+                <p class="empty-state__description">
+                    Mapbox access token not configured. Please set the MAPBOX_ACCESS_TOKEN environment variable.
+                </p>
+            </div>
+        `;
+        return null;
+    }
+
+    if (!window.mapboxgl) {
+        console.error('Mapbox GL JS not loaded');
         containerElement.innerHTML = `
             <div class="empty-state">
                 <div class="empty-state__icon">&#x1F5FA;</div>
@@ -93,31 +107,31 @@ export function initMap(options = {}) {
             ...(restrictToUS && { maxBounds: US_BOUNDS }),
         });
 
-    if (interactive) {
-        map.addControl(new mapboxgl.NavigationControl(), 'top-right');
-        map.addControl(new mapboxgl.GeolocateControl({
-            positionOptions: { enableHighAccuracy: true },
-            trackUserLocation: false,
-        }), 'top-right');
-    }
-
-    map.on('load', () => {
-        map.resize();
-        if (onLoad) {
-            onLoad(map);
+        if (interactive) {
+            map.addControl(new mapboxgl.NavigationControl(), 'top-right');
+            map.addControl(new mapboxgl.GeolocateControl({
+                positionOptions: { enableHighAccuracy: true },
+                trackUserLocation: false,
+            }), 'top-right');
         }
-    });
 
-    // Safety net: resize again after browser has had time to finalize layout.
-    // Fixes sporadic rendering in flex containers where dimensions aren't
-    // computed before the map style finishes loading.
-    requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-            if (mapInstance === map) {
-                map.resize();
+        map.on('load', () => {
+            map.resize();
+            if (onLoad) {
+                onLoad(map);
             }
         });
-    });
+
+        // Safety net: resize again after browser has had time to finalize layout.
+        // Fixes sporadic rendering in flex containers where dimensions aren't
+        // computed before the map style finishes loading.
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                if (mapInstance === map) {
+                    map.resize();
+                }
+            });
+        });
 
         if (onClick) {
             map.on('click', onClick);

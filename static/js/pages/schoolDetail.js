@@ -119,7 +119,7 @@ function renderSchoolDetail(container, school) {
     bindEvents(school);
 
     if (school.latitude && school.longitude) {
-        initSchoolMap(school);
+        initSchoolMap(school).catch(e => console.error('Failed to init map:', e));
     }
 }
 

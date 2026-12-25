@@ -190,18 +190,16 @@ export async function render(container) {
 
     if (token !== renderToken) return;
 
-    initCreateRegionMap().catch(e => console.error('Failed to init map:', e));
     bindFormHandlers();
     bindModeToggle();
     bindLocationSearch();
     bindParentRegionHandler();
     bindTypeParentValidation();
 
-    // If a parent ID was provided, load and show its boundary
+    initCreateRegionMap(parentId).catch(e => console.error('Failed to init map:', e));
+
+    // Update the type based on the parent (don't wait for map to load)
     if (parentId) {
-        await showParentRegionBoundary(parentId);
-        if (token !== renderToken) return;
-        // Also update the type based on the parent
         updateTypeOptionsForParent();
     }
 }
@@ -249,7 +247,7 @@ async function loadParentRegions(selectedId) {
 /**
  * Initialize the map with drawing tools
  */
-async function initCreateRegionMap() {
+async function initCreateRegionMap(parentId) {
     const token = renderToken;
     const mapContainer = document.getElementById('create-region-map');
     if (!mapContainer || token !== renderToken) return;
@@ -267,12 +265,16 @@ async function initCreateRegionMap() {
         zoom: 4,
         interactive: true,
         restrictToUS: !userIsSuperuser,
-        onLoad: (map) => {
+        onLoad: async (map) => {
             if (token !== renderToken) return;
 
             if (adminBoundary) {
                 addAdminBoundary(map, adminBoundary);
                 fitToBounds(map, { type: 'Feature', geometry: adminBoundary }, { maxZoom: 12 });
+            }
+
+            if (parentId) {
+                await showParentRegionBoundary(parentId);
             }
 
             // Initialize drawing tools (visible in draw mode)

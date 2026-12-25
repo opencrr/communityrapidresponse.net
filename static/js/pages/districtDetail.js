@@ -36,8 +36,9 @@ export async function render(container, params) {
     `;
 
     try {
-        districtData = await getDistrict(districtId);
+        const data = await getDistrict(districtId);
         if (token !== renderToken) return;
+        districtData = data;
         renderDistrictPage(container);
     } catch (error) {
         console.error('Failed to load district:', error);
@@ -226,6 +227,7 @@ async function loadMeshtasticChannels() {
         } else {
             // Decrypt channel URLs
             const privateKey = await getPrivateKey();
+            if (token !== renderToken) return;
             const decryptedChannels = await Promise.all(channels.map(async (channel) => {
                 let url = null;
                 const secret = channel.encrypted_secret;
@@ -236,6 +238,7 @@ async function loadMeshtasticChannels() {
                 }
                 return { ...channel, _decryptedURL: url };
             }));
+            if (token !== renderToken) return;
 
             channelsContainer.innerHTML = `
                 <div class="dashboard-grid">

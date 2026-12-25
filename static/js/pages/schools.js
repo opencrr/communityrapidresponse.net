@@ -285,7 +285,6 @@ async function performSearch() {
  * Render search results in sidebar
  */
 function renderResults(response, container) {
-    const token = renderToken;
     const schools = response.schools || [];
     const total = response.total || 0;
 
@@ -450,6 +449,7 @@ async function loadMore() {
         }
     } catch (error) {
         console.error('Failed to load more:', error);
+        if (token !== renderToken) return;
         if (loadMoreBtn) {
             loadMoreBtn.textContent = 'Load More';
             loadMoreBtn.disabled = false;

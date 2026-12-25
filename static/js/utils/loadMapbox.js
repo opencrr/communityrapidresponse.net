@@ -1,10 +1,10 @@
-const cacheKey = Symbol('mapboxgl-cache');
+const cache = new WeakMap();
 
 function getCache(win) {
-    if (!win[cacheKey]) {
-        win[cacheKey] = { gl: null, draw: null };
+    if (!cache.has(win)) {
+        cache.set(win, { gl: null, draw: null });
     }
-    return win[cacheKey];
+    return cache.get(win);
 }
 
 export async function loadMapbox({ draw = false, doc = globalThis.document, win = globalThis.window } = {}) {
@@ -34,18 +34,15 @@ function loadGL(doc, win) {
         return Promise.resolve(true);
     }
 
-    const cache = getCache(win);
-    if (cache.gl) {
-        return cache.gl;
+    const cacheForWin = getCache(win);
+    if (cacheForWin.gl) {
+        return cacheForWin.gl;
     }
 
     const promise = new Promise((resolve) => {
         const link = doc.createElement('link');
         link.href = 'https://api.mapbox.com/mapbox-gl-js/v3.3.0/mapbox-gl.css';
         link.rel = 'stylesheet';
-        link.onerror = () => {
-            resolve(true);
-        };
         doc.head.appendChild(link);
 
         const script = doc.createElement('script');
@@ -54,20 +51,20 @@ function loadGL(doc, win) {
             if (win.mapboxgl) {
                 resolve(true);
             } else {
-                removeGL(doc, win);
-                cache.gl = null;
+                removeGL(doc);
+                cache.delete(win);
                 resolve(false);
             }
         };
         script.onerror = () => {
-            removeGL(doc, win);
-            cache.gl = null;
+            removeGL(doc);
+            cache.delete(win);
             resolve(false);
         };
         doc.head.appendChild(script);
     });
 
-    cache.gl = promise;
+    cacheForWin.gl = promise;
     return promise;
 }
 
@@ -76,18 +73,15 @@ function loadDraw(doc, win) {
         return Promise.resolve(true);
     }
 
-    const cache = getCache(win);
-    if (cache.draw) {
-        return cache.draw;
+    const cacheForWin = getCache(win);
+    if (cacheForWin.draw) {
+        return cacheForWin.draw;
     }
 
     const promise = new Promise((resolve) => {
         const link = doc.createElement('link');
         link.href = 'https://api.mapbox.com/mapbox-gl-js/plugins/mapbox-gl-draw/v1.4.3/mapbox-gl-draw.css';
         link.rel = 'stylesheet';
-        link.onerror = () => {
-            resolve(true);
-        };
         doc.head.appendChild(link);
 
         const script = doc.createElement('script');
@@ -96,24 +90,24 @@ function loadDraw(doc, win) {
             if (win.MapboxDraw) {
                 resolve(true);
             } else {
-                removeDraw(doc, win);
-                cache.draw = null;
+                removeDraw(doc);
+                cache.delete(win);
                 resolve(false);
             }
         };
         script.onerror = () => {
-            removeDraw(doc, win);
-            cache.draw = null;
+            removeDraw(doc);
+            cache.delete(win);
             resolve(false);
         };
         doc.head.appendChild(script);
     });
 
-    cache.draw = promise;
+    cacheForWin.draw = promise;
     return promise;
 }
 
-function removeGL(doc, win) {
+function removeGL(doc) {
     const links = Array.from(doc.querySelectorAll('link'));
     links.forEach(link => {
         if (link.href && link.href.includes('mapbox-gl.css')) {
@@ -129,7 +123,7 @@ function removeGL(doc, win) {
     });
 }
 
-function removeDraw(doc, win) {
+function removeDraw(doc) {
     const links = Array.from(doc.querySelectorAll('link'));
     links.forEach(link => {
         if (link.href && link.href.includes('mapbox-gl-draw.css')) {
@@ -143,8 +137,4 @@ function removeDraw(doc, win) {
             script.remove();
         }
     });
-}
-
-function clearCache(win) {
-    cache.delete(win);
 }

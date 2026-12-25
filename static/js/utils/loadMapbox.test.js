@@ -209,3 +209,26 @@ test('loadMapbox() with no arguments in Node resolves false', async () => {
     const result = await loadMapbox();
     assert.strictEqual(result, false);
 });
+
+test('stylesheet error does not settle the promise before script loads', async () => {
+    const doc = createFakeDoc();
+    const win = createFakeWindow();
+
+    const promise = loadMapbox({ doc, win });
+
+    // Even if stylesheet somehow loaded, the promise should not settle
+    // Promise should still be pending until script fires load/error
+    let settled = false;
+    promise.then(() => { settled = true; });
+    await new Promise(r => setImmediate(r));
+
+    // Promise should not have settled yet
+    assert.strictEqual(settled, false);
+
+    // Now fire load on script without setting global
+    const script = doc.allElements.scripts[0];
+    script.onload();
+
+    const result = await promise;
+    assert.strictEqual(result, false);
+});
