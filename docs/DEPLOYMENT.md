@@ -258,8 +258,7 @@ just create-superuser            # interactive, runs against the configured DB
 just promote-superuser admin@example.com
 ```
 
-A superuser can then grant vouch verification to other users to bootstrap
-admins per region.
+Area tools are superuser-only; create areas from Admin → Manage Users → Create Community.
 
 ## Health Checks and Readiness
 

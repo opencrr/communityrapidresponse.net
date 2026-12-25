@@ -1410,6 +1410,9 @@ func TestGroupRepository_CheckAndGraduate(t *testing.T) {
 	member2ID := createGroupTestUser(t, db, "grad_member2")
 	member3ID := createGroupTestUser(t, db, "grad_member3")
 	regionID := createGroupTestRegion(t, db, "Graduation Region")
+	for _, id := range []string{creatorID, member2ID, member3ID} {
+		setGroupTestPostcardVerified(t, db, id)
+	}
 
 	group, err := repo.Create(ctx, &models.CreateGroupRequest{
 		Name:      "Graduation Group",
@@ -1494,6 +1497,149 @@ func TestGroupRepository_CheckAndGraduate(t *testing.T) {
 			t.Error("Expected not graduated for already-active group")
 		}
 	})
+}
+
+func setGroupTestPostcardVerified(t *testing.T, db *DB, userID string) {
+	t.Helper()
+	if _, err := db.ExecContext(context.Background(),
+		"UPDATE users SET postcard_verified = TRUE WHERE id = ?", userID); err != nil {
+		t.Fatalf("Failed to mark user postcard verified: %v", err)
+	}
+}
+
+func setGroupTestThreshold(t *testing.T, db *DB, groupID string, threshold int) {
+	t.Helper()
+	if _, err := db.ExecContext(context.Background(),
+		"UPDATE `groups` SET founding_threshold = ? WHERE id = ?", threshold, groupID); err != nil {
+		t.Fatalf("Failed to set founding threshold: %v", err)
+	}
+}
+
+func TestGroupRepository_CheckAndGraduate_CountsVerifiedMembers(t *testing.T) {
+	db := testDB(t)
+	repo := NewGroupRepository(db)
+	ctx := context.Background()
+
+	creatorID := createGroupTestUser(t, db, "gradv_creator")
+	joiner1ID := createGroupTestUser(t, db, "gradv_joiner1")
+	joiner2ID := createGroupTestUser(t, db, "gradv_joiner2")
+	lateID := createGroupTestUser(t, db, "gradv_late")
+	regionID := createGroupTestRegion(t, db, "Graduation Verified Region")
+	setGroupTestPostcardVerified(t, db, creatorID)
+
+	group, err := repo.Create(ctx, &models.CreateGroupRequest{
+		Name:      "Graduation Verified Group",
+		RegionIDs: []string{regionID},
+	}, creatorID)
+	if err != nil {
+		t.Fatalf("Setup: Create failed: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupGroupTest(t, db, []string{group.ID}, []string{creatorID, joiner1ID, joiner2ID, lateID}, []string{regionID})
+	})
+	setGroupTestThreshold(t, db, group.ID, 3)
+
+	for _, id := range []string{joiner1ID, joiner2ID} {
+		if err := repo.JoinGroupTransactional(ctx, group.ID, id); err != nil {
+			t.Fatalf("JoinGroupTransactional failed: %v", err)
+		}
+	}
+
+	check := func(want bool) {
+		t.Helper()
+		graduated, err := repo.CheckAndGraduate(ctx, group.ID)
+		if err != nil {
+			t.Fatalf("CheckAndGraduate failed: %v", err)
+		}
+		if graduated != want {
+			t.Fatalf("CheckAndGraduate = %v, want %v", graduated, want)
+		}
+	}
+
+	check(false) // one verified, two unverified
+	setGroupTestPostcardVerified(t, db, joiner1ID)
+	check(false) // two verified
+	setGroupTestPostcardVerified(t, db, joiner2ID)
+	check(true)
+
+	for _, id := range []string{creatorID, joiner1ID, joiner2ID} {
+		m, err := repo.GetMember(ctx, group.ID, id)
+		if err != nil || m == nil {
+			t.Fatalf("GetMember(%s) = %v, %v", id, m, err)
+		}
+		if !m.IsFoundingMember || !m.IsAdmin {
+			t.Errorf("member %s: founding=%v admin=%v, want both true", id, m.IsFoundingMember, m.IsAdmin)
+		}
+	}
+
+	t.Run("member joining after graduation is not founding or admin", func(t *testing.T) {
+		if err := repo.JoinGroupTransactional(ctx, group.ID, lateID); err != nil {
+			t.Fatalf("JoinGroupTransactional failed: %v", err)
+		}
+		m, err := repo.GetMember(ctx, group.ID, lateID)
+		if err != nil || m == nil {
+			t.Fatalf("GetMember = %v, %v", m, err)
+		}
+		if m.IsFoundingMember || m.IsAdmin {
+			t.Errorf("late member: founding=%v admin=%v, want both false", m.IsFoundingMember, m.IsAdmin)
+		}
+	})
+}
+
+func TestGroupRepository_CheckAndGraduate_UnverifiedFounderNotPromoted(t *testing.T) {
+	db := testDB(t)
+	repo := NewGroupRepository(db)
+	ctx := context.Background()
+
+	creatorID := createGroupTestUser(t, db, "gradu_creator")
+	verifiedID := createGroupTestUser(t, db, "gradu_verified")
+	unverifiedID := createGroupTestUser(t, db, "gradu_unverified")
+	regionID := createGroupTestRegion(t, db, "Graduation Unverified Region")
+	setGroupTestPostcardVerified(t, db, creatorID)
+	setGroupTestPostcardVerified(t, db, verifiedID)
+
+	group, err := repo.Create(ctx, &models.CreateGroupRequest{
+		Name:      "Graduation Unverified Group",
+		RegionIDs: []string{regionID},
+	}, creatorID)
+	if err != nil {
+		t.Fatalf("Setup: Create failed: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupGroupTest(t, db, []string{group.ID}, []string{creatorID, verifiedID, unverifiedID}, []string{regionID})
+	})
+	setGroupTestThreshold(t, db, group.ID, 2)
+
+	for _, id := range []string{unverifiedID, verifiedID} {
+		if err := repo.JoinGroupTransactional(ctx, group.ID, id); err != nil {
+			t.Fatalf("JoinGroupTransactional failed: %v", err)
+		}
+	}
+
+	graduated, err := repo.CheckAndGraduate(ctx, group.ID)
+	if err != nil {
+		t.Fatalf("CheckAndGraduate failed: %v", err)
+	}
+	if !graduated {
+		t.Fatal("Expected graduation at two verified members (per-group threshold 2)")
+	}
+
+	m, err := repo.GetMember(ctx, group.ID, unverifiedID)
+	if err != nil || m == nil {
+		t.Fatalf("GetMember = %v, %v", m, err)
+	}
+	if !m.IsFoundingMember || m.IsAdmin {
+		t.Errorf("unverified founder: founding=%v admin=%v, want true/false", m.IsFoundingMember, m.IsAdmin)
+	}
+	for _, id := range []string{creatorID, verifiedID} {
+		m, err := repo.GetMember(ctx, group.ID, id)
+		if err != nil || m == nil {
+			t.Fatalf("GetMember(%s) = %v, %v", id, m, err)
+		}
+		if !m.IsAdmin {
+			t.Errorf("verified founder %s should be admin", id)
+		}
+	}
 }
 
 // =============================================================================

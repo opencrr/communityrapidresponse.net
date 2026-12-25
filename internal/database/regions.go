@@ -1533,23 +1533,6 @@ func (r *RegionRepository) SetUserRegionAdmin(ctx context.Context, userID, regio
 	return nil
 }
 
-// UpgradeAllPendingUserRegions upgrades all pending user_region entries for a user to verified status
-// Used when a superuser grants vouch verification to a user
-func (r *RegionRepository) UpgradeAllPendingUserRegions(ctx context.Context, userID string, isAdmin bool) (int64, error) {
-	query := `
-		UPDATE user_regions
-		SET verification_status = 'verified', is_admin = ?, verified_at = ?
-		WHERE user_id = ? AND verification_status = 'pending'
-	`
-
-	result, err := r.db.ExecContext(ctx, query, isAdmin, time.Now().UTC(), userID)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.RowsAffected()
-}
-
 // UpgradeVerifiedUserRegionsToAdmin upgrades is_admin to true for all verified user_region entries
 // Used when a user becomes a full admin (has both postcard and vouch verification)
 func (r *RegionRepository) UpgradeVerifiedUserRegionsToAdmin(ctx context.Context, userID string) (int64, error) {

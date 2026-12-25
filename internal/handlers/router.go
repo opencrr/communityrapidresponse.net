@@ -303,40 +303,11 @@ func (r *Router) handleRegionByID(w http.ResponseWriter, req *http.Request) {
 }
 
 
-// handleAdminUserByID handles /api/v1/admin/users/:id and /api/v1/admin/users/:id/grant-vouch, etc.
+// handleAdminUserByID handles /api/v1/admin/users/:id and sub-paths like /block and /unblock.
 func (r *Router) handleAdminUserByID(w http.ResponseWriter, req *http.Request) {
 	path := strings.TrimPrefix(req.URL.Path, "/api/v1/admin/users/")
 	if path == "" {
 		writeError(w, http.StatusBadRequest, "missing_id", "User ID required")
-		return
-	}
-
-	// Check for action suffixes
-	if strings.HasSuffix(path, "/grant-vouch") {
-		userID := strings.TrimSuffix(path, "/grant-vouch")
-		q := req.URL.Query()
-		q.Set("id", userID)
-		req.URL.RawQuery = q.Encode()
-
-		if req.Method == http.MethodPost {
-			r.authenticated(r.admin.GrantVouchVerification)(w, req)
-			return
-		}
-		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed")
-		return
-	}
-
-	if strings.HasSuffix(path, "/revoke-vouch") {
-		userID := strings.TrimSuffix(path, "/revoke-vouch")
-		q := req.URL.Query()
-		q.Set("id", userID)
-		req.URL.RawQuery = q.Encode()
-
-		if req.Method == http.MethodPost {
-			r.authenticated(r.admin.RevokeVouchVerification)(w, req)
-			return
-		}
-		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed")
 		return
 	}
 
