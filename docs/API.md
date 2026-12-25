@@ -203,7 +203,9 @@ approval.
 | GET    | `/api/v1/encryption/public-keys`                  | `full` | Lookup public keys for a set of users  |
 | GET    | `/api/v1/encryption/pending-rekeys`                | `full` | List pending rekey requests            |
 | GET    | `/api/v1/encryption/key-status`                   | `full` | `pending_secrets`: own secrets awaiting re-share |
-| POST   | `/api/v1/encryption/rekey`                        | `full` | Submit rekey payloads                  |
+| POST   | `/api/v1/encryption/rekey`                        | `full` | Submit rekey payloads; each entry names `target_public_key` and is skipped if that key was replaced |
+
+Key writes are credential-bound. `POST /encryption/keys` only creates (409 `keys_exist` if keys exist) and `POST`/`PUT` require `current_password` (403 `invalid_password`). `PUT` requires `previous_wrapped_private_key` and `POST .../rotate` requires `previous_public_key` and `previous_wrapped_private_key` (409 `key_backup_changed` if they are not the stored values). `POST /encryption/group-rekey` requires `recipient_public_keys` (409 `recipient_keys_changed`). `/encryption/keys*` and `/auth/change-password` accept an optional `X-Expected-User-ID` header (409 `account_changed` on mismatch). `/auth/change-password` takes an optional `key_backup` (`wrapped_private_key`, `key_salt`, `key_iv`, `previous_wrapped_private_key`) applied in the same transaction; 409 `key_backup_required` if keys exist and it is missing.
 
 ### Deletion Proposals (Consensus Delete)
 

@@ -126,24 +126,27 @@ async function request(endpoint, options = {}) {
  * GET request
  * @param {string} endpoint - API endpoint
  * @param {Object} [params] - Query parameters
+ * @param {Object} [headers] - Extra request headers
  * @returns {Promise<Object>} Response data
  */
-export async function get(endpoint, params = {}) {
+export async function get(endpoint, params = {}, headers) {
     const queryString = new URLSearchParams(params).toString();
     const url = queryString ? `${endpoint}?${queryString}` : endpoint;
-    return request(url, { method: 'GET' });
+    return request(url, { method: 'GET', headers });
 }
 
 /**
  * POST request
  * @param {string} endpoint - API endpoint
  * @param {Object} body - Request body
+ * @param {Object} [headers] - Extra request headers
  * @returns {Promise<Object>} Response data
  */
-export async function post(endpoint, body = {}) {
+export async function post(endpoint, body = {}, headers) {
     return request(endpoint, {
         method: 'POST',
         body: JSON.stringify(body),
+        headers,
     });
 }
 
@@ -151,12 +154,14 @@ export async function post(endpoint, body = {}) {
  * PUT request
  * @param {string} endpoint - API endpoint
  * @param {Object} body - Request body
+ * @param {Object} [headers] - Extra request headers
  * @returns {Promise<Object>} Response data
  */
-export async function put(endpoint, body = {}) {
+export async function put(endpoint, body = {}, headers) {
     return request(endpoint, {
         method: 'PUT',
         body: JSON.stringify(body),
+        headers,
     });
 }
 
@@ -164,12 +169,14 @@ export async function put(endpoint, body = {}) {
  * PATCH request
  * @param {string} endpoint - API endpoint
  * @param {Object} body - Request body
+ * @param {Object} [headers] - Extra request headers
  * @returns {Promise<Object>} Response data
  */
-export async function patch(endpoint, body = {}) {
+export async function patch(endpoint, body = {}, headers) {
     return request(endpoint, {
         method: 'PATCH',
         body: JSON.stringify(body),
+        headers,
     });
 }
 

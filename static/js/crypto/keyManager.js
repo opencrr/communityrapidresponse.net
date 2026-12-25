@@ -186,9 +186,11 @@ export async function backupPrivateKey(privateKey, password) {
  * @param {string} saltBase64
  * @param {string} ivBase64
  * @param {string} password
+ * @param {{extractable?: boolean}} [options] - extractable keys are for short-lived in-memory
+ *   re-wrapping only; never store them
  * @returns {Promise<CryptoKey>}
  */
-export async function restorePrivateKey(wrappedKeyBase64, saltBase64, ivBase64, password) {
+export async function restorePrivateKey(wrappedKeyBase64, saltBase64, ivBase64, password, options = {}) {
     const wrappedKey = base64ToBuffer(wrappedKeyBase64);
     const salt = base64ToBuffer(saltBase64);
     const iv = base64ToBuffer(ivBase64);
@@ -200,7 +202,7 @@ export async function restorePrivateKey(wrappedKeyBase64, saltBase64, ivBase64, 
         wrappingKey,
         { name: 'AES-GCM', iv },
         { name: 'RSA-OAEP', hash: 'SHA-256' },
-        false, // non-extractable
+        options.extractable === true, // non-extractable unless re-wrapping in memory
         ['decrypt', 'unwrapKey']
     );
 }

@@ -4,7 +4,7 @@
  */
 
 import { getUser, getVerificationStatus, isPostcardVerified, isVouchVerified } from '../utils/store.js';
-import { getCurrentUser, changePassword, getDeletionWarnings, deleteAccount } from '../api/auth.js';
+import { getCurrentUser, getDeletionWarnings, deleteAccount } from '../api/auth.js';
 import { getVerificationStatus as getVerificationStatusAPI } from '../api/verification.js';
 import { getMyRegions } from '../api/regions.js';
 import { ApiError } from '../api/client.js';
@@ -12,11 +12,11 @@ import toast from '../components/toast.js';
 import * as modal from '../components/modal.js';
 import { navigate } from '../app.js';
 import {
-    rewrapBackup,
     recoverEncryptionAfterPasswordReset,
     regenerateEncryptionKeysAfterReset,
 } from '../crypto/index.js';
 import { checkAndPerformRekeys } from '../crypto/rekey.js';
+import { changePasswordWithBackup } from '../crypto/passwordChange.js';
 import { describeRecoveryOutcome, describeRegenerationOutcome, describePendingStatus } from '../crypto/recoveryOutcome.js';
 import { getKeys, getKeyStatus } from '../api/encryption.js';
 import { escapeHtml } from '../utils/html.js';
@@ -522,8 +522,8 @@ async function getKeysOrNull() {
 }
 
 /**
- * Handle the recovery form. The full session cookie authorizes the key API calls; this
- * form does not check the password against the account. The password is read once,
+ * Handle the recovery form. The full session cookie authorizes the key API calls and the server
+ * checks the password against the account before changing anything. The password is read once,
  * the fields are cleared immediately, and the value lives only for this attempt.
  * @param {Event} event - Submit event
  */
@@ -642,7 +642,14 @@ async function runRegeneration(password) {
         detail: 'Keep this page open until this finishes.',
     });
     try {
-        const result = await regenerateEncryptionKeysAfterReset(password);
+        // The rotation is only accepted against the backup it was prepared from.
+        let previousBackup = null;
+        try {
+            previousBackup = await getKeysOrNull();
+        } catch (error) {
+            console.error('Failed to read the key backup before regenerating:', error);
+        }
+        const result = await regenerateEncryptionKeysAfterReset(password, { previousBackup });
         password = null;
         showRecoveryResult(describeRegenerationOutcome(result));
         if (result.status !== 'failure') {
@@ -690,13 +697,17 @@ async function handleChangePassword(event) {
     submitButton.classList.add('btn--loading');
 
     try {
-        await changePassword({
-            current_password: currentPassword,
-            new_password: newPassword,
+        const result = await changePasswordWithBackup({
+            currentPassword,
+            newPassword,
+            userId: getUser()?.id,
         });
 
-        // Re-wrap encryption key backup with new password
-        await rewrapBackup(newPassword);
+        if (result.status !== 'changed') {
+            errorElement.textContent = result.message;
+            errorElement.classList.remove('hidden');
+            return;
+        }
 
         toast.success('Password changed successfully');
         form.reset();

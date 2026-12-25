@@ -701,6 +701,20 @@ func (h *AuthHandler) ResendVerificationEmail(w http.ResponseWriter, r *http.Req
 	})
 }
 
+// changePasswordKeyBackup is the re-wrapped encryption backup sent with a password change.
+type changePasswordKeyBackup struct {
+	WrappedPrivateKey         string `json:"wrapped_private_key"`
+	KeySalt                   string `json:"key_salt"`
+	KeyIV                     string `json:"key_iv"`
+	PreviousWrappedPrivateKey string `json:"previous_wrapped_private_key"`
+}
+
+// errChangePassword* roll back the change-password transaction with a specific response.
+var (
+	errChangePasswordInvalid        = &keyWriteError{http.StatusUnauthorized, "invalid_password", "Current password is incorrect"}
+	errChangePasswordBackupRequired = &keyWriteError{http.StatusConflict, "key_backup_required", "Your encryption backup must be re-wrapped with the new password. Reload and try again."}
+)
+
 // ChangePassword handles password change for authenticated users
 func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetUserFromContext(r.Context())
@@ -708,10 +722,14 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
 		return
 	}
+	if !checkExpectedUser(w, r, claims) {
+		return
+	}
 
 	var req struct {
-		CurrentPassword string `json:"current_password"`
-		NewPassword     string `json:"new_password"`
+		CurrentPassword string                   `json:"current_password"`
+		NewPassword     string                   `json:"new_password"`
+		KeyBackup       *changePasswordKeyBackup `json:"key_backup"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "Invalid request body")
@@ -733,7 +751,20 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get user to verify current password
+	if req.KeyBackup != nil {
+		kb := req.KeyBackup
+		if kb.WrappedPrivateKey == "" || kb.KeySalt == "" || kb.KeyIV == "" {
+			writeError(w, http.StatusBadRequest, "validation_error", "key_backup requires wrapped_private_key, key_salt and key_iv")
+			return
+		}
+	}
+
+	if h.db != nil && h.encryptionKeyRepo != nil {
+		h.changePasswordAtomic(w, r, claims, req.CurrentPassword, req.NewPassword, req.KeyBackup)
+		return
+	}
+
+	// Legacy path for handlers built without a database or key repository (unit tests).
 	user, err := h.userRepo.GetByID(r.Context(), claims.UserID)
 	if err != nil {
 		writeServerError(w, r, err, "Failed to get user", "auth", "change_password")
@@ -763,18 +794,74 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	if err := h.userRepo.InvalidateTokens(r.Context(), user.ID); err != nil {
 		slog.WarnContext(r.Context(), "failed to invalidate tokens after password change", "user_id", user.ID, "error", err)
 	}
+	h.finishPasswordChange(w, r, user.ID)
+}
+
+// changePasswordAtomic changes the password, re-wraps the key backup and invalidates tokens in one
+// transaction. Any failure rolls everything back.
+func (h *AuthHandler) changePasswordAtomic(w http.ResponseWriter, r *http.Request, claims *middleware.Claims, currentPassword, newPassword string, backup *changePasswordKeyBackup) {
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), 12)
+	if err != nil {
+		writeServerError(w, r, err, "Failed to process password change", "auth", "change_password")
+		return
+	}
+
+	userID := claims.UserID
+	if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
+		locked, err := h.userRepo.LockForUpdateTx(r.Context(), tx, userID)
+		if err != nil {
+			return err
+		}
+		if bcrypt.CompareHashAndPassword([]byte(locked.PasswordHash), []byte(currentPassword)) != nil {
+			return errChangePasswordInvalid
+		}
+
+		stored, keyErr := h.encryptionKeyRepo.GetByUserIDForUpdateTx(r.Context(), tx, userID)
+		keysExist := keyErr == nil
+		if keyErr != nil && !errors.Is(keyErr, database.ErrEncryptionKeyNotFound) {
+			return keyErr
+		}
+		if keysExist && backup == nil {
+			return errChangePasswordBackupRequired
+		}
+		if backup != nil && (!keysExist || backup.PreviousWrappedPrivateKey == "" || backup.PreviousWrappedPrivateKey != stored.WrappedPrivateKey) {
+			return errKeyBackupChanged
+		}
+
+		if err := h.userRepo.UpdatePasswordTx(r.Context(), tx, userID, string(hashedPassword)); err != nil {
+			return err
+		}
+		if backup != nil {
+			if err := h.encryptionKeyRepo.UpdateBackupTx(r.Context(), tx, userID, backup.WrappedPrivateKey, backup.KeySalt, backup.KeyIV); err != nil {
+				return err
+			}
+		}
+		return h.userRepo.InvalidateTokensTx(r.Context(), tx, userID)
+	}); err != nil {
+		if writeKeyWriteError(w, err) {
+			return
+		}
+		writeServerError(w, r, err, "Failed to change password", "auth", "change_password")
+		return
+	}
+
+	h.finishPasswordChange(w, r, userID)
+}
+
+// finishPasswordChange runs the post-commit steps of a password change and writes the response.
+func (h *AuthHandler) finishPasswordChange(w http.ResponseWriter, r *http.Request, userID string) {
 	if h.jwtAuth != nil {
-		h.jwtAuth.InvalidateUserCache(user.ID)
+		h.jwtAuth.InvalidateUserCache(userID)
 	}
 
 	// Invalidate any active reset tokens
 	if h.passwordResetRepo != nil {
-		_ = h.passwordResetRepo.InvalidateForUser(r.Context(), user.ID)
+		_ = h.passwordResetRepo.InvalidateForUser(r.Context(), userID)
 	}
 
 	// Audit log
 	if h.auditRepo != nil {
-		logAuditError(r, h.auditRepo.Log(r.Context(), &user.ID, models.AuditActionPasswordChanged, nil, nil, nil), "password_changed")
+		logAuditError(r, h.auditRepo.Log(r.Context(), &userID, models.AuditActionPasswordChanged, nil, nil, nil), "password_changed")
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{

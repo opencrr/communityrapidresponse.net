@@ -6,6 +6,7 @@
 import { getGroup, listGroupMembers, listSignalGroups, getSignalGroupSecret, listMeshtasticChannels, listResources, listInviteLinks, leaveGroup, joinViaLink, createSignalGroup } from '../api/groups.js';
 import { isAuthenticated, getUser, isSuperuser } from '../utils/store.js';
 import { getPrivateKey, decryptSecret, encryptForMembers } from '../crypto/index.js';
+import { recipientPublicKeyMap } from '../crypto/rekey.js';
 import { getOwnerGroupPublicKeys, reportUndecryptable } from '../api/encryption.js';
 import { navigate } from '../app.js';
 import { escapeHtml, safeUrl } from '../utils/html.js';
@@ -451,6 +452,7 @@ async function handleCreateSignalGroupSubmit(groupId) {
             requestData.encrypted_payload = encrypted.ciphertext;
             requestData.encryption_iv = encrypted.iv;
             requestData.wrapped_keys = encrypted.wrappedKeys;
+            requestData.recipient_public_keys = recipientPublicKeyMap(memberKeys);
         } catch (encryptError) {
             console.error('Encryption failed:', encryptError);
             showCreateSgError(errorEl, encryptError.message || 'Encryption failed. Ensure your encryption keys are set up.');
@@ -466,6 +468,10 @@ async function handleCreateSignalGroupSubmit(groupId) {
         toast.success('Signal group created.');
         loadSignalGroups(groupId, true);
     } catch (error) {
+        if (error.status === 409 && error.data?.error === 'recipient_keys_changed') {
+            showCreateSgError(errorEl, "A member's encryption keys changed. Please submit again.");
+            return;
+        }
         showCreateSgError(errorEl, error.data?.message || error.message || 'Failed to create signal group.');
     }
 }

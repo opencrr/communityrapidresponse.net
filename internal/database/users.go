@@ -1154,6 +1154,27 @@ func (r *UserRepository) UpdatePasswordTx(ctx context.Context, tx *sql.Tx, userI
 	return nil
 }
 
+// LockedUserAuth is the state of a user row read under a write lock.
+type LockedUserAuth struct {
+	PasswordHash       string
+	TokenInvalidatedAt *time.Time
+}
+
+// LockForUpdateTx locks a user row and returns the fields needed to authorize a credential-bound
+// write: the current password hash and the token invalidation time.
+func (r *UserRepository) LockForUpdateTx(ctx context.Context, tx *sql.Tx, userID string) (*LockedUserAuth, error) {
+	query := `SELECT password_hash, token_invalidated_at FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE`
+	locked := &LockedUserAuth{}
+	err := tx.QueryRowContext(ctx, query, userID).Scan(&locked.PasswordHash, &locked.TokenInvalidatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return locked, nil
+}
+
 // InvalidateTokensTx sets the token_invalidated_at timestamp within a transaction
 func (r *UserRepository) InvalidateTokensTx(ctx context.Context, tx *sql.Tx, userID string) error {
 	query := `UPDATE users SET token_invalidated_at = NOW() WHERE id = ?`

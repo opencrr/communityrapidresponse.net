@@ -6,8 +6,93 @@
  * unwrap their own copy of the DEK and re-wrap it for the user's new public key.
  */
 
-import { getPrivateKey, unwrapDEK, wrapDEK, importPublicKey } from './index.js';
-import { getPendingRekeys, submitRekeys } from '../api/encryption.js';
+import { getPrivateKey, unwrapDEK, wrapDEK, importPublicKey, decryptSecret, encryptForMembers } from './index.js';
+import { getPendingRekeys, submitRekeys, submitGroupRotation } from '../api/encryption.js';
+
+export const KEYS_CHANGED_MESSAGE = "This member's keys changed. Reload the page and try again.";
+
+/**
+ * Map each recipient's user id to the public key a wrap is made for. Sent with a group rotation so
+ * the server can refuse wraps for a key that has since been replaced.
+ * @param {Array<{user_id: string, public_key: string}>} recipients
+ * @returns {Object<string, string>}
+ */
+export function recipientPublicKeyMap(recipients) {
+    const keys = {};
+    for (const recipient of recipients || []) {
+        keys[recipient.user_id] = recipient.public_key;
+    }
+    return keys;
+}
+
+/**
+ * Re-key one secret for one target. The entry names the public key it was wrapped for; the server
+ * skips it (rekeyed: 0) if the target's key has changed.
+ * @param {{secretId: string, targetUserId: string, targetPublicKey: string, callerWrappedDEK: string}} pending
+ * @param {object} [deps] - injectable dependencies (for tests)
+ * @returns {Promise<{status: 'rekeyed'|'keys-changed'|'no-key'}>}
+ */
+export async function rekeySingle(pending, deps = {}) {
+    const privateKey = await (deps.getPrivateKey || getPrivateKey)();
+    if (!privateKey) {
+        return { status: 'no-key' };
+    }
+
+    const dek = await (deps.unwrapDEK || unwrapDEK)(pending.callerWrappedDEK, privateKey);
+    const pubKey = await (deps.importPublicKey || importPublicKey)(pending.targetPublicKey);
+    const wrappedDEK = await (deps.wrapDEK || wrapDEK)(dek, pubKey);
+
+    const result = await (deps.submitRekeys || submitRekeys)({
+        rekeys: [{
+            secret_id: pending.secretId,
+            target_user_id: pending.targetUserId,
+            wrapped_dek: wrappedDEK,
+            target_public_key: pending.targetPublicKey,
+        }],
+    });
+
+    return { status: result && result.rekeyed > 0 ? 'rekeyed' : 'keys-changed' };
+}
+
+/**
+ * Rotate a group/connection secret: decrypt with the caller's DEK, encrypt with a fresh one and wrap
+ * it for every surviving recipient. The submission names the public key used for each recipient; the
+ * server answers 409 if any has changed.
+ * @param {object} rotation - PendingGroupRotation from GET /encryption/pending-group-rotations
+ * @param {object} [deps] - injectable dependencies (for tests)
+ * @returns {Promise<{status: 'rotated'|'keys-changed'|'no-key'}>}
+ */
+export async function rotateGroupSecret(rotation, deps = {}) {
+    const privateKey = await (deps.getPrivateKey || getPrivateKey)();
+    if (!privateKey) {
+        return { status: 'no-key' };
+    }
+
+    const plaintext = await (deps.decryptSecret || decryptSecret)(
+        rotation.encrypted_payload,
+        rotation.encryption_iv,
+        rotation.caller_wrapped_dek,
+        privateKey,
+    );
+
+    const { ciphertext, iv, wrappedKeys } = await (deps.encryptForMembers || encryptForMembers)(plaintext, rotation.recipients);
+
+    try {
+        await (deps.submitGroupRotation || submitGroupRotation)({
+            secret_id: rotation.secret_id,
+            encrypted_payload: ciphertext,
+            encryption_iv: iv,
+            wrapped_keys: wrappedKeys,
+            recipient_public_keys: recipientPublicKeyMap(rotation.recipients),
+        });
+    } catch (err) {
+        if (err && err.status === 409) {
+            return { status: 'keys-changed' };
+        }
+        throw err;
+    }
+    return { status: 'rotated' };
+}
 
 /**
  * Check for and perform any pending re-keys.
@@ -61,6 +146,7 @@ async function performRekeys(pendingList) {
                 secret_id: entry.secret_id,
                 target_user_id: entry.target_user_id,
                 wrapped_dek: wrappedDEK,
+                target_public_key: entry.target_public_key,
             });
         } catch (err) {
             console.error(`Failed to re-key secret ${entry.secret_id} for user ${entry.target_user_id}:`, err);

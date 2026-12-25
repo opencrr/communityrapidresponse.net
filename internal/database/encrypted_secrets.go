@@ -18,6 +18,11 @@ import (
 
 var (
 	ErrEncryptedSecretNotFound = errors.New("encrypted secret not found")
+	// ErrNoPendingRekey means no flagged row matched a re-key submission.
+	ErrNoPendingRekey = errors.New("no pending rekey found")
+	// ErrRecipientKeysChanged means a submitted wrap was made for a public key that is no longer
+	// the recipient's stored key (or the recipient has no key).
+	ErrRecipientKeysChanged = errors.New("recipient public keys changed")
 )
 
 // EncryptedSecretRepository handles encrypted secret database operations
@@ -248,6 +253,12 @@ func (r *EncryptedSecretRepository) FlagRekeyForUser(ctx context.Context, userID
 	return err
 }
 
+// FlagRekeyForUserTx sets rekey_needed=true on all keys for a user within a transaction.
+func (r *EncryptedSecretRepository) FlagRekeyForUserTx(ctx context.Context, tx *sql.Tx, userID string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE encrypted_secret_keys SET rekey_needed = TRUE WHERE user_id = ?`, userID)
+	return err
+}
+
 // FlagRekeyForCaller sets rekey_needed=TRUE on a specific secret for the caller only.
 // Returns ErrEncryptedSecretNotFound if the caller has no key for this secret.
 // This is idempotent.
@@ -324,6 +335,15 @@ func (r *EncryptedSecretRepository) GetPendingRekeys(ctx context.Context, member
 // Only updates rows where rekey_needed is TRUE to prevent replay/overwrite attacks.
 // Excludes superusers to prevent wrapped secrets delivery to superusers.
 func (r *EncryptedSecretRepository) SubmitRekey(ctx context.Context, secretID, callerUserID, targetUserID, wrappedDEK string) error {
+	return submitRekey(ctx, r.db, secretID, callerUserID, targetUserID, wrappedDEK)
+}
+
+// SubmitRekeyTx is SubmitRekey inside a transaction. It returns ErrNoPendingRekey when no row matched.
+func (r *EncryptedSecretRepository) SubmitRekeyTx(ctx context.Context, tx *sql.Tx, secretID, callerUserID, targetUserID, wrappedDEK string) error {
+	return submitRekey(ctx, tx, secretID, callerUserID, targetUserID, wrappedDEK)
+}
+
+func submitRekey(ctx context.Context, exec execContexter, secretID, callerUserID, targetUserID, wrappedDEK string) error {
 	// Resident chats owned by a group require both the caller and the target to be eligible.
 	// #nosec G202 -- eligibility fragments are constant SQL; all values are bound with ?
 	query := `
@@ -339,7 +359,7 @@ func (r *EncryptedSecretRepository) SubmitRekey(ctx context.Context, secretID, c
 			AND ` + ResidentRecipientEligibleSQL("encrypted_secret_keys.user_id") + `
 		)
 	`
-	result, err := r.db.ExecContext(ctx, query, wrappedDEK, time.Now().UTC(), secretID, targetUserID, targetUserID, callerUserID)
+	result, err := exec.ExecContext(ctx, query, wrappedDEK, time.Now().UTC(), secretID, targetUserID, targetUserID, callerUserID)
 	if err != nil {
 		return err
 	}
@@ -348,7 +368,7 @@ func (r *EncryptedSecretRepository) SubmitRekey(ctx context.Context, secretID, c
 		return err
 	}
 	if rowsAffected == 0 {
-		return fmt.Errorf("no pending rekey found for secret %s user %s", secretID, targetUserID)
+		return fmt.Errorf("%w: secret %s user %s", ErrNoPendingRekey, secretID, targetUserID)
 	}
 	return nil
 }
@@ -554,7 +574,41 @@ func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context
 // Excludes superusers to prevent wrapped secrets delivery to superusers.
 // All checks and the destructive delete/re-insert run in a single transaction to avoid TOCTOU races.
 func (r *EncryptedSecretRepository) SubmitGroupRotation(ctx context.Context, secretID, callerUserID, payload, iv string, wrappedKeys []models.WrappedKeyEntry) error {
+	return r.submitGroupRotation(ctx, secretID, callerUserID, payload, iv, wrappedKeys, nil)
+}
+
+// SubmitGroupRotationChecked is SubmitGroupRotation for request handlers. Before taking any other
+// lock it locks the recipients' users and key rows (in user-id order) and requires recipientKeys to
+// map every submitted user id to that user's currently stored public key; otherwise it returns
+// ErrRecipientKeysChanged and changes nothing.
+func (r *EncryptedSecretRepository) SubmitGroupRotationChecked(ctx context.Context, secretID, callerUserID, payload, iv string, wrappedKeys []models.WrappedKeyEntry, recipientKeys map[string]string) error {
+	if recipientKeys == nil {
+		recipientKeys = map[string]string{}
+	}
+	return r.submitGroupRotation(ctx, secretID, callerUserID, payload, iv, wrappedKeys, recipientKeys)
+}
+
+func (r *EncryptedSecretRepository) submitGroupRotation(ctx context.Context, secretID, callerUserID, payload, iv string, wrappedKeys []models.WrappedKeyEntry, recipientKeys map[string]string) error {
 	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		if recipientKeys != nil {
+			ids := make([]string, 0, len(wrappedKeys))
+			for _, wk := range wrappedKeys {
+				ids = append(ids, wk.UserID)
+			}
+			stored, err := LockPublicKeysTx(ctx, tx, ids)
+			if err != nil {
+				return fmt.Errorf("lock recipient keys: %w", err)
+			}
+			for _, wk := range wrappedKeys {
+				if wk.UserID == "" {
+					continue
+				}
+				if cur, ok := stored[wk.UserID]; !ok || recipientKeys[wk.UserID] != cur {
+					return ErrRecipientKeysChanged
+				}
+			}
+		}
+
 		// 1. The caller must be a flagged survivor of a pending group rotation for this secret.
 		// Exclude superusers from performing group rotation submissions.
 		// Use locking read to ensure we see current user state during transaction.

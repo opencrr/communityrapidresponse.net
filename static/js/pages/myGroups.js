@@ -5,10 +5,10 @@
 
 import { listMyGroups, listMyInvitations, respondToInvitation, invitationResponseBody } from '../api/groups.js';
 import { listMyConnections, listPendingProposals, respondToProposal } from '../api/connections.js';
-import { getPendingRekeys, submitRekeys, getPendingGroupRotations, submitGroupRotation } from '../api/encryption.js';
+import { getPendingRekeys, getPendingGroupRotations } from '../api/encryption.js';
 import { isPostcardVerified } from '../utils/store.js';
 import toast from '../components/toast.js';
-import { getPrivateKey, unwrapDEK, wrapDEK, importPublicKey, decryptSecret, encryptForMembers } from '../crypto/index.js';
+import { rekeySingle, rotateGroupSecret, KEYS_CHANGED_MESSAGE } from '../crypto/rekey.js';
 import { escapeHtml } from '../utils/html.js';
 import { getConnectionName, formatMemberGroupsString } from '../utils/connectionDisplay.js';
 
@@ -300,24 +300,17 @@ async function handleRekeyPerform(button) {
     button.disabled = true;
 
     try {
-        const privateKey = await getPrivateKey();
-        if (!privateKey) {
+        const result = await rekeySingle({ secretId, targetUserId, targetPublicKey, callerWrappedDEK });
+        if (result.status === 'no-key') {
             toast.error('No private key available for re-keying');
             button.disabled = false;
             return;
         }
-
-        const dek = await unwrapDEK(callerWrappedDEK, privateKey);
-        const pubKey = await importPublicKey(targetPublicKey);
-        const wrappedDEK = await wrapDEK(dek, pubKey);
-
-        await submitRekeys({
-            rekeys: [{
-                secret_id: secretId,
-                target_user_id: targetUserId,
-                wrapped_dek: wrappedDEK,
-            }],
-        });
+        if (result.status === 'keys-changed') {
+            toast.error(KEYS_CHANGED_MESSAGE);
+            button.disabled = false;
+            return;
+        }
 
         toast.success('Re-key performed successfully');
         if (cardEl) cardEl.remove();
@@ -348,30 +341,17 @@ async function handleGroupRotationPerform(button, pendingGroupRotations) {
     button.disabled = true;
 
     try {
-        const privateKey = await getPrivateKey();
-        if (!privateKey) {
+        const result = await rotateGroupSecret(rotation);
+        if (result.status === 'no-key') {
             toast.error('No private key available for rotation');
             button.disabled = false;
             return;
         }
-
-        // Decrypt old payload using caller's wrapped DEK
-        const plaintext = await decryptSecret(
-            rotation.encrypted_payload,
-            rotation.encryption_iv,
-            rotation.caller_wrapped_dek,
-            privateKey,
-        );
-
-        // Re-encrypt with fresh DEK and wrap for all surviving recipients
-        const { ciphertext, iv, wrappedKeys } = await encryptForMembers(plaintext, rotation.recipients);
-
-        await submitGroupRotation({
-            secret_id: rotation.secret_id,
-            encrypted_payload: ciphertext,
-            encryption_iv: iv,
-            wrapped_keys: wrappedKeys,
-        });
+        if (result.status === 'keys-changed') {
+            toast.error(KEYS_CHANGED_MESSAGE);
+            button.disabled = false;
+            return;
+        }
 
         toast.success('Secret rotated successfully');
         if (cardEl) cardEl.remove();
