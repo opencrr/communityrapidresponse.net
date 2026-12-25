@@ -1856,6 +1856,7 @@ func TestGroupHandler_CreateInvitation_BlockedUserByUsername(t *testing.T) {
 
 func TestGroupHandler_CreateInvitation_RateLimit(t *testing.T) {
 	suite := setupGroupTestSuite(t)
+	suite.handler.SetRateLimiter(services.NewInMemoryRateLimiter())
 
 	admin := suite.createTestUser("grpinv_admin_ratelimit", models.TierVouched, false)
 	admin.VouchVerified = true
