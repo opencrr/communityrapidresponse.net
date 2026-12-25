@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -228,6 +229,11 @@ func (s *verificationTestSuite) createNestedRegionHierarchy(prefix, createdBy st
 }
 
 // =============================================================================
+// Helper function to create a pointer to time.Time
+func timePtr(t time.Time) *time.Time {
+	return &t
+}
+
 // RequestPostcardVerification Tests
 // =============================================================================
 
@@ -936,8 +942,8 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 			BoundaryType:      "city",
 			BoundaryName:      "San Francisco",
 			BoundaryState:     "California",
-			CreatedAt:         time.Now().UTC().Add(-60 * 24 * time.Hour), // 60 days ago
-			ExpiresAt:         time.Now().UTC().Add(-30 * 24 * time.Hour), // Expired 30 days ago
+			CreatedAt:         time.Now().UTC().Add(-(30*24+1) * time.Hour), // 30 days and 1 hour ago
+			ExpiresAt:         time.Now().UTC().Add(-1 * time.Hour),         // Expires 1 hour ago
 		}
 
 		query := `
@@ -1029,6 +1035,461 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("Expected status 400, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// TestVerificationHandler_VerifyCode_WithDB tests VerifyCode with database transactions
+// and verifies that verified requests are retained with postgrid_request_id NULL
+func TestVerificationHandler_VerifyCode_WithDB(t *testing.T) {
+	suite := setupVerificationTestSuiteWithDB(t)
+
+	// Clean up test data
+	_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM users WHERE email LIKE '%@verificationtest-db.com'")
+
+	user := suite.createTestUser("verif_code_db_user", models.TierUnverified)
+	region := suite.createTestRegion("Test Region WithDB", models.RegionTypeCity, nil, user.ID)
+
+	defer suite.cleanup(user.ID)
+	defer suite.cleanupRegions(region.ID)
+
+	t.Run("verified request is retained with NULL postgrid_request_id", func(t *testing.T) {
+		verificationCode := "dbtest001"
+		verReq := suite.createVerificationRequest(user.ID, region.ID, verificationCode, models.VerificationStatusMailed)
+		defer func() {
+			_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", verReq.ID)
+		}()
+
+		body := map[string]interface{}{
+			"verification_code": verificationCode,
+		}
+		bodyBytes, _ := json.Marshal(body)
+
+		req := httptest.NewRequest("POST", "/api/v1/verification/postcard/verify", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           user.ID,
+			Email:            user.Email,
+			VerificationTier: models.TierUnverified,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.VerifyCode(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("Expected status 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		// Verify the row is still there but status is 'verified' and postgrid_request_id is NULL
+		var verifiedStatus string
+		var postgridID sql.NullString
+		err := suite.db.QueryRowContext(context.Background(),
+			"SELECT status, postgrid_request_id FROM verification_requests WHERE id = ?", verReq.ID).Scan(&verifiedStatus, &postgridID)
+		if err != nil {
+			t.Fatalf("Failed to query verification request: %v", err)
+		}
+
+		if verifiedStatus != string(models.VerificationStatusVerified) {
+			t.Errorf("Expected status 'verified', got %s", verifiedStatus)
+		}
+
+		if postgridID.Valid {
+			t.Errorf("Expected postgrid_request_id to be NULL, got %s", postgridID.String)
+		}
+
+		// Verify CountRecentByUser still counts it
+		count, err := suite.verificationRepo.CountRecentByUser(context.Background(), user.ID, 30)
+		if err != nil {
+			t.Fatalf("Failed to count recent requests: %v", err)
+		}
+		if count != 1 {
+			t.Errorf("Expected CountRecentByUser to return 1, got %d", count)
+		}
+
+		// Verify GetByCode reads postgrid_request_id as empty string
+		retrieved, err := suite.verificationRepo.GetByCode(context.Background(), verificationCode)
+		if err != nil {
+			t.Fatalf("Failed to get verification request by code: %v", err)
+		}
+		postgridVal, ok := retrieved.PostgridRequestID.(string)
+		if !ok {
+			t.Errorf("Expected postgrid_request_id to be a string, got %T", retrieved.PostgridRequestID)
+		}
+		if postgridVal != "" {
+			t.Errorf("Expected postgrid_request_id to be empty string, got %q", postgridVal)
+		}
+
+		// Verify owner reusing the code gets 409
+		retryBody := map[string]interface{}{
+			"verification_code": verificationCode,
+		}
+		retryBytes, _ := json.Marshal(retryBody)
+
+		retryReq := httptest.NewRequest("POST", "/api/v1/verification/postcard/verify", bytes.NewReader(retryBytes))
+		retryReq.Header.Set("Content-Type", "application/json")
+		retryReq = retryReq.WithContext(middleware.ContextWithUser(retryReq.Context(), claims))
+
+		retryRec := httptest.NewRecorder()
+		suite.handler.VerifyCode(retryRec, retryReq)
+
+		if retryRec.Code != http.StatusConflict {
+			t.Errorf("Expected status 409, got %d: %s", retryRec.Code, retryRec.Body.String())
+		}
+	})
+
+	t.Run("user with three verified requests in 30 days gets 429 on fourth", func(t *testing.T) {
+		limitUser := suite.createTestUser("limit_test_user", models.TierUnverified)
+		defer suite.cleanup(limitUser.ID)
+
+		// Create three verified requests from the last 30 days
+		for i := 0; i < 3; i++ {
+			code := fmt.Sprintf("limit%d", i)
+			req := suite.createVerificationRequest(limitUser.ID, region.ID, code, models.VerificationStatusVerified)
+			// Mark as verified by setting status directly
+			_, _ = suite.db.ExecContext(context.Background(),
+				"UPDATE verification_requests SET status = 'verified', postgrid_request_id = NULL WHERE id = ?", req.ID)
+			defer func(id string) {
+				_, _ = suite.db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", id)
+			}(req.ID)
+		}
+
+		// Now try to create a fourth postcard request (should fail with rate limit)
+		body := map[string]interface{}{
+			"address": map[string]interface{}{
+				"line1":       "123 Main St",
+				"city":        "San Francisco",
+				"state":       "California",
+				"postal_code": "94102",
+			},
+		}
+		bodyBytes, _ := json.Marshal(body)
+
+		req := httptest.NewRequest("POST", "/api/v1/verification/postcard/request", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+
+		claims := &middleware.Claims{
+			UserID:           limitUser.ID,
+			Email:            limitUser.Email + "@test.com",
+			VerificationTier: models.TierUnverified,
+		}
+		ctx := middleware.ContextWithUser(req.Context(), claims)
+		req = req.WithContext(ctx)
+
+		rec := httptest.NewRecorder()
+		suite.handler.RequestPostcardVerification(rec, req)
+
+		if rec.Code != http.StatusTooManyRequests {
+			t.Errorf("Expected status 429, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		// Verify no postcard was sent
+		if len(suite.postgridService.SendPostcardCalls) > 0 {
+			t.Error("Expected no postcard to be sent due to rate limit")
+		}
+	})
+}
+
+// TestVerificationRepository_UpdatePostgridRequestID tests the UpdatePostgridRequestID behavior
+func TestVerificationRepository_UpdatePostgridRequestID(t *testing.T) {
+	if os.Getenv("TEST_DB_HOST") == "" {
+		t.Skip("TEST_DB_HOST not set, skipping database tests")
+	}
+
+	db := testDB(t)
+	verificationRepo := database.NewVerificationRepository(db)
+	userRepo := database.NewUserRepository(db)
+
+	user := &models.User{
+		Username:         "update_pgrid_user",
+		Email:            "update_pgrid@test.com",
+		PasswordHash:     "$2a$12$test.hash.for.testing.only",
+		VerificationTier: models.TierUnverified,
+	}
+	if err := userRepo.Create(context.Background(), user); err != nil {
+		t.Fatalf("Failed to create test user: %v", err)
+	}
+	defer func() {
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", user.ID)
+	}()
+
+	t.Run("UpdatePostgridRequestID on mailed row sets ID", func(t *testing.T) {
+		req := &models.VerificationRequest{
+			ID:                uuid.New().String(),
+			UserID:            user.ID,
+			VerificationCode:  "mailtest1",
+			Status:            models.VerificationStatusMailed,
+			PostgridRequestID: "pending",
+			BoundaryType:      "city",
+			BoundaryName:      "Test City",
+			BoundaryState:     "Test State",
+			CreatedAt:         time.Now().UTC(),
+			ExpiresAt:         time.Now().UTC().Add(30 * 24 * time.Hour),
+		}
+
+		query := `
+			INSERT INTO verification_requests (id, user_id, verification_code, status, postgrid_request_id,
+				boundary_type, boundary_name, boundary_state, created_at, expires_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`
+		_, err := db.ExecContext(context.Background(), query,
+			req.ID, req.UserID, req.VerificationCode, req.Status, req.PostgridRequestID,
+			req.BoundaryType, req.BoundaryName, req.BoundaryState, req.CreatedAt, req.ExpiresAt)
+		if err != nil {
+			t.Fatalf("Failed to create verification request: %v", err)
+		}
+		defer func() {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", req.ID)
+		}()
+
+		// Update postgrid request ID
+		if err := verificationRepo.UpdatePostgridRequestID(context.Background(), req.ID, "mock_postcard_123"); err != nil {
+			t.Fatalf("Failed to update postgrid request ID: %v", err)
+		}
+
+		// Verify it was updated
+		var newID sql.NullString
+		err = db.QueryRowContext(context.Background(),
+			"SELECT postgrid_request_id FROM verification_requests WHERE id = ?", req.ID).Scan(&newID)
+		if err != nil {
+			t.Fatalf("Failed to query verification request: %v", err)
+		}
+
+		if !newID.Valid || newID.String != "mock_postcard_123" {
+			t.Errorf("Expected postgrid_request_id to be 'mock_postcard_123', got %v", newID)
+		}
+	})
+
+	t.Run("UpdatePostgridRequestID on verified row leaves ID NULL", func(t *testing.T) {
+		req := &models.VerificationRequest{
+			ID:                uuid.New().String(),
+			UserID:            user.ID,
+			VerificationCode:  "veriftest1",
+			Status:            models.VerificationStatusVerified,
+			PostgridRequestID: "pending",
+			BoundaryType:      "city",
+			BoundaryName:      "Test City",
+			BoundaryState:     "Test State",
+			CreatedAt:         time.Now().UTC(),
+			ExpiresAt:         time.Now().UTC().Add(30 * 24 * time.Hour),
+			VerifiedAt:        timePtr(time.Now().UTC()),
+		}
+
+		query := `
+			INSERT INTO verification_requests (id, user_id, verification_code, status, postgrid_request_id,
+				boundary_type, boundary_name, boundary_state, created_at, expires_at, verified_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`
+		_, err := db.ExecContext(context.Background(), query,
+			req.ID, req.UserID, req.VerificationCode, req.Status, nil,
+			req.BoundaryType, req.BoundaryName, req.BoundaryState, req.CreatedAt, req.ExpiresAt, req.VerifiedAt)
+		if err != nil {
+			t.Fatalf("Failed to create verification request: %v", err)
+		}
+		defer func() {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE id = ?", req.ID)
+		}()
+
+		// Try to update postgrid request ID on verified row (should be skipped)
+		if err := verificationRepo.UpdatePostgridRequestID(context.Background(), req.ID, "mock_postcard_should_not_set"); err != nil {
+			t.Fatalf("Failed to update postgrid request ID: %v", err)
+		}
+
+		// Verify it was NOT updated (should still be NULL)
+		var newID sql.NullString
+		err = db.QueryRowContext(context.Background(),
+			"SELECT postgrid_request_id FROM verification_requests WHERE id = ?", req.ID).Scan(&newID)
+		if err != nil {
+			t.Fatalf("Failed to query verification request: %v", err)
+		}
+
+		if newID.Valid {
+			t.Errorf("Expected postgrid_request_id to remain NULL on verified row, got %s", newID.String)
+		}
+	})
+}
+
+// TestVerificationRepository_DeleteOlderThan tests the DeleteOlderThan method
+func TestVerificationRepository_DeleteOlderThan(t *testing.T) {
+	if os.Getenv("TEST_DB_HOST") == "" {
+		t.Skip("TEST_DB_HOST not set, skipping database tests")
+	}
+
+	db := testDB(t)
+	verificationRepo := database.NewVerificationRepository(db)
+	userRepo := database.NewUserRepository(db)
+
+	user := &models.User{
+		Username:         "delete_old_user",
+		Email:            "delete_old@test.com",
+		PasswordHash:     "$2a$12$test.hash.for.testing.only",
+		VerificationTier: models.TierUnverified,
+	}
+	if err := userRepo.Create(context.Background(), user); err != nil {
+		t.Fatalf("Failed to create test user: %v", err)
+	}
+	defer func() {
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", user.ID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE user_id = ?", user.ID)
+	}()
+
+	t.Run("deletes requests older than specified age", func(t *testing.T) {
+		oldReq := &models.VerificationRequest{
+			ID:                uuid.New().String(),
+			UserID:            user.ID,
+			VerificationCode:  "oldcode1",
+			Status:            models.VerificationStatusMailed,
+			PostgridRequestID: "mock_old",
+			BoundaryType:      "city",
+			BoundaryName:      "Test City",
+			BoundaryState:     "Test State",
+			ExpiresAt:         time.Now().UTC().Add(30 * 24 * time.Hour),
+		}
+		oldReq.CreatedAt = time.Now().UTC().Add(-(32 * 24 * time.Hour)) // 32 days ago
+
+		query := `
+			INSERT INTO verification_requests (id, user_id, verification_code, status, postgrid_request_id,
+				boundary_type, boundary_name, boundary_state, created_at, expires_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`
+		_, _ = db.ExecContext(context.Background(), query,
+			oldReq.ID, oldReq.UserID, oldReq.VerificationCode, oldReq.Status, oldReq.PostgridRequestID,
+			oldReq.BoundaryType, oldReq.BoundaryName, oldReq.BoundaryState, oldReq.CreatedAt, oldReq.ExpiresAt)
+
+		recentReq := &models.VerificationRequest{
+			ID:                uuid.New().String(),
+			UserID:            user.ID,
+			VerificationCode:  "recentcode1",
+			Status:            models.VerificationStatusMailed,
+			PostgridRequestID: "mock_recent",
+			BoundaryType:      "city",
+			BoundaryName:      "Test City",
+			BoundaryState:     "Test State",
+			CreatedAt:         time.Now().UTC().Add(-(29 * 24 * time.Hour)), // 29 days ago
+			ExpiresAt:         time.Now().UTC().Add(1 * 24 * time.Hour),
+		}
+
+		_, _ = db.ExecContext(context.Background(), query,
+			recentReq.ID, recentReq.UserID, recentReq.VerificationCode, recentReq.Status, recentReq.PostgridRequestID,
+			recentReq.BoundaryType, recentReq.BoundaryName, recentReq.BoundaryState, recentReq.CreatedAt, recentReq.ExpiresAt)
+
+		defer func() {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM verification_requests WHERE user_id = ?", user.ID)
+		}()
+
+		// Delete requests older than 31 days
+		deleted, err := verificationRepo.DeleteOlderThan(context.Background(), 31*24*time.Hour)
+		if err != nil {
+			t.Fatalf("Failed to delete old requests: %v", err)
+		}
+
+		if deleted != 1 {
+			t.Errorf("Expected 1 deleted request, got %d", deleted)
+		}
+
+		// Verify old request is gone
+		_, err = verificationRepo.GetByCode(context.Background(), "oldcode1")
+		if err != database.ErrVerificationNotFound {
+			t.Errorf("Expected old request to be deleted, but it still exists")
+		}
+
+		// Verify recent request is still there with ID unchanged
+		req, err := verificationRepo.GetByCode(context.Background(), "recentcode1")
+		if err != nil {
+			t.Fatalf("Failed to get recent request: %v", err)
+		}
+
+		if req.PostgridRequestID != "mock_recent" {
+			t.Errorf("Expected postgrid_request_id to be unchanged, got %v", req.PostgridRequestID)
+		}
+	})
+}
+
+// TestPasswordResetRepository_CleanupExpired tests the CleanupExpired method
+func TestPasswordResetRepository_CleanupExpired(t *testing.T) {
+	if os.Getenv("TEST_DB_HOST") == "" {
+		t.Skip("TEST_DB_HOST not set, skipping database tests")
+	}
+
+	db := testDB(t)
+	passwordResetRepo := database.NewPasswordResetRepository(db)
+	userRepo := database.NewUserRepository(db)
+
+	user := &models.User{
+		Username:         "reset_cleanup_user",
+		Email:            "reset_cleanup@test.com",
+		PasswordHash:     "$2a$12$test.hash.for.testing.only",
+		VerificationTier: models.TierUnverified,
+	}
+	if err := userRepo.Create(context.Background(), user); err != nil {
+		t.Fatalf("Failed to create test user: %v", err)
+	}
+	defer func() {
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id = ?", user.ID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE user_id = ?", user.ID)
+	}()
+
+	t.Run("deletes expired and used tokens older than 24 hours", func(t *testing.T) {
+		now := time.Now().UTC()
+
+		// Token expired 25 hours ago (should be deleted)
+		expiredToken, _ := passwordResetRepo.Create(context.Background(), user.ID, "expired_hash", now.Add(-(25*time.Hour)))
+		_, _ = db.ExecContext(context.Background(),
+			"UPDATE password_reset_tokens SET created_at = ? WHERE id = ?", now.Add(-(25*time.Hour)), expiredToken.ID)
+
+		// Token used 25 hours ago with future expires_at (should be deleted)
+		usedOldToken, _ := passwordResetRepo.Create(context.Background(), user.ID, "used_old_hash", now.Add(24*time.Hour))
+		usedTime := now.Add(-(25 * time.Hour))
+		_, _ = db.ExecContext(context.Background(),
+			"UPDATE password_reset_tokens SET used_at = ? WHERE id = ?", usedTime, usedOldToken.ID)
+
+		// Token expires in 30 minutes (should be kept)
+		futureToken, _ := passwordResetRepo.Create(context.Background(), user.ID, "future_hash", now.Add(30*time.Minute))
+
+		// Token used 1 hour ago with future expires_at (should be kept)
+		usedRecentToken, _ := passwordResetRepo.Create(context.Background(), user.ID, "used_recent_hash", now.Add(24*time.Hour))
+		recentUsedTime := now.Add(-(1 * time.Hour))
+		_, _ = db.ExecContext(context.Background(),
+			"UPDATE password_reset_tokens SET used_at = ? WHERE id = ?", recentUsedTime, usedRecentToken.ID)
+
+		defer func() {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM password_reset_tokens WHERE user_id = ?", user.ID)
+		}()
+
+		// Run cleanup
+		deleted, err := passwordResetRepo.CleanupExpired(context.Background())
+		if err != nil {
+			t.Fatalf("Failed to cleanup expired tokens: %v", err)
+		}
+
+		if deleted < 2 {
+			t.Errorf("Expected at least 2 deleted tokens, got %d", deleted)
+		}
+
+		// Verify old tokens are deleted
+		_, err = passwordResetRepo.GetByTokenHash(context.Background(), "expired_hash")
+		if err != database.ErrResetTokenExpired && err != database.ErrResetTokenNotFound {
+			t.Errorf("Expected expired_hash to be deleted or expired, got error: %v", err)
+		}
+
+		_, err = passwordResetRepo.GetByTokenHash(context.Background(), "used_old_hash")
+		if err != database.ErrResetTokenUsed && err != database.ErrResetTokenNotFound {
+			t.Errorf("Expected used_old_hash to be deleted or marked used, got error: %v", err)
+		}
+
+		// Verify recent tokens still exist by attempting to claim them
+		if err := passwordResetRepo.ClaimToken(context.Background(), futureToken.ID); err != nil {
+			t.Errorf("Expected futureToken to still exist and be claimable, got error: %v", err)
+		}
+
+		// Verify the used recent token was not deleted by checking used_at is still set
+		var usedAt sql.NullTime
+		err = db.QueryRowContext(context.Background(),
+			"SELECT used_at FROM password_reset_tokens WHERE id = ?", usedRecentToken.ID).Scan(&usedAt)
+		if err != nil {
+			t.Errorf("Expected usedRecentToken to still exist, got error: %v", err)
 		}
 	})
 }

@@ -4,9 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"time"
 
+	gosentry "github.com/getsentry/sentry-go"
 	"github.com/google/uuid"
+
+	appSentry "github.com/opencrr/communityrapidresponse.net/internal/sentry"
 )
 
 var (
@@ -222,16 +226,59 @@ func (r *PasswordResetRepository) InvalidateForUserTx(ctx context.Context, tx *s
 	return err
 }
 
-// CleanupExpired deletes tokens that have been expired for more than 24 hours
+// CleanupExpired deletes tokens that expired more than 24 hours ago or were used more than 24 hours ago
 func (r *PasswordResetRepository) CleanupExpired(ctx context.Context) (int64, error) {
+	cutoff := time.Now().UTC().Add(-24 * time.Hour)
 	query := `
 		DELETE FROM password_reset_tokens
-		WHERE expires_at < ?
+		WHERE expires_at < ? OR used_at < ?
 	`
-	cutoff := time.Now().UTC().Add(-24 * time.Hour)
-	result, err := r.db.ExecContext(ctx, query, cutoff)
+	result, err := r.db.ExecContext(ctx, query, cutoff, cutoff)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+// StartCleanupWorker starts a background goroutine that periodically cleans up expired password reset tokens
+func (r *PasswordResetRepository) StartCleanupWorker(ctx context.Context, interval time.Duration) {
+	intervalHours := int(interval.Hours())
+	if intervalHours < 1 {
+		intervalHours = 1
+	}
+	monitorConfig := appSentry.IntervalSchedule(intervalHours, gosentry.MonitorScheduleUnitHour)
+
+	runCleanup := func() {
+		checkInID := appSentry.CheckIn("crr-password-reset-cleanup", gosentry.CheckInStatusInProgress, nil, monitorConfig)
+		deleted, err := r.CleanupExpired(ctx)
+		if err != nil {
+			slog.Error("password reset token cleanup failed", "error", err)
+			_ = appSentry.CaptureError(err, "component", "password_reset_worker", "operation", "cleanup")
+			appSentry.CheckIn("crr-password-reset-cleanup", gosentry.CheckInStatusError, checkInID, monitorConfig)
+		} else {
+			if deleted > 0 {
+				slog.Info("password reset token cleanup deleted old tokens", "count", deleted)
+			}
+			appSentry.CheckIn("crr-password-reset-cleanup", gosentry.CheckInStatusOK, checkInID, monitorConfig)
+		}
+	}
+
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		runCleanup()
+
+		for {
+			select {
+			case <-ctx.Done():
+				slog.Info("password reset token cleanup worker stopped")
+				return
+			case <-ticker.C:
+				runCleanup()
+			}
+		}
+	}()
+
+	slog.Info("password reset token cleanup worker started", "interval", interval)
 }

@@ -4,11 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"log/slog"
 	"time"
 
+	gosentry "github.com/getsentry/sentry-go"
 	"github.com/google/uuid"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
+	appSentry "github.com/opencrr/communityrapidresponse.net/internal/sentry"
 )
 
 var (
@@ -61,7 +65,8 @@ func (r *VerificationRepository) CreateVerificationRequest(ctx context.Context, 
 // GetByCode retrieves a verification request by code
 func (r *VerificationRepository) GetByCode(ctx context.Context, code string) (*models.VerificationRequest, error) {
 	query := `
-		SELECT id, user_id, region_id, verification_code, status, postgrid_request_id,
+		SELECT id, user_id, region_id, verification_code, status,
+			COALESCE(postgrid_request_id, ''),
 			boundary_type, boundary_name, boundary_state, postcard_ref, created_at, expires_at, verified_at,
 			failed_verification_attempts
 		FROM verification_requests
@@ -99,7 +104,8 @@ func (r *VerificationRepository) GetByCode(ctx context.Context, code string) (*m
 // GetPendingByUserID retrieves pending verification requests for a user
 func (r *VerificationRepository) GetPendingByUserID(ctx context.Context, userID string) ([]models.VerificationRequest, error) {
 	query := `
-		SELECT id, user_id, region_id, verification_code, status, postgrid_request_id,
+		SELECT id, user_id, region_id, verification_code, status,
+			COALESCE(postgrid_request_id, ''),
 			boundary_type, boundary_name, boundary_state, postcard_ref, created_at, expires_at, verified_at,
 			failed_verification_attempts
 		FROM verification_requests
@@ -143,8 +149,9 @@ func (r *VerificationRepository) GetPendingByUserID(ctx context.Context, userID 
 }
 
 // UpdatePostgridRequestID sets the postgrid_request_id after a postcard is sent
+// Skips rows with status = 'verified' (postgrid_request_id already cleared)
 func (r *VerificationRepository) UpdatePostgridRequestID(ctx context.Context, id string, postgridRequestID string) error {
-	query := `UPDATE verification_requests SET postgrid_request_id = ? WHERE id = ?`
+	query := `UPDATE verification_requests SET postgrid_request_id = ? WHERE id = ? AND status != 'verified'`
 	_, err := r.db.ExecContext(ctx, query, postgridRequestID, id)
 	return err
 }
@@ -156,10 +163,10 @@ func (r *VerificationRepository) UpdateStatus(ctx context.Context, id string, st
 	return err
 }
 
-// MarkVerified marks a verification request as verified
+// MarkVerified marks a verification request as verified and clears postgrid_request_id
 func (r *VerificationRepository) MarkVerified(ctx context.Context, id string) error {
 	now := time.Now().UTC()
-	query := `UPDATE verification_requests SET status = 'verified', verified_at = ? WHERE id = ?`
+	query := `UPDATE verification_requests SET status = 'verified', postgrid_request_id = NULL, verified_at = ? WHERE id = ?`
 	_, err := r.db.ExecContext(ctx, query, now, id)
 	return err
 }
@@ -201,7 +208,8 @@ func (r *VerificationRepository) ExpireOldRequests(ctx context.Context) (int64, 
 // GetByCodeForUpdate locks and retrieves a verification request by code within a transaction
 func (r *VerificationRepository) GetByCodeForUpdate(ctx context.Context, tx *sql.Tx, code string) (*models.VerificationRequest, error) {
 	query := `
-		SELECT id, user_id, region_id, verification_code, status, postgrid_request_id,
+		SELECT id, user_id, region_id, verification_code, status,
+			COALESCE(postgrid_request_id, ''),
 			boundary_type, boundary_name, boundary_state, postcard_ref, created_at, expires_at, verified_at,
 			failed_verification_attempts
 		FROM verification_requests
@@ -249,10 +257,10 @@ func (r *VerificationRepository) CountRecentByUserForUpdate(ctx context.Context,
 	return count, err
 }
 
-// MarkVerifiedTx marks a verification request as verified within a transaction
+// MarkVerifiedTx marks a verification request as verified within a transaction and clears postgrid_request_id
 func (r *VerificationRepository) MarkVerifiedTx(ctx context.Context, tx *sql.Tx, id string) error {
 	now := time.Now().UTC()
-	query := `UPDATE verification_requests SET status = 'verified', verified_at = ? WHERE id = ?`
+	query := `UPDATE verification_requests SET status = 'verified', postgrid_request_id = NULL, verified_at = ? WHERE id = ?`
 	_, err := tx.ExecContext(ctx, query, now, id)
 	return err
 }
@@ -322,6 +330,78 @@ func (r *VerificationRepository) IncrementFailedVerificationAttempts(ctx context
 		return 0, err
 	}
 	return count, nil
+}
+
+// DeleteOlderThan removes verification requests older than the specified age
+// Returns the number of deleted rows
+func (r *VerificationRepository) DeleteOlderThan(ctx context.Context, age time.Duration) (int64, error) {
+	cutoff := time.Now().UTC().Add(-age)
+	const batchSize = 1000
+	var totalDeleted int64
+
+	for {
+		query := `DELETE FROM verification_requests WHERE created_at < ? LIMIT ?`
+		result, err := r.db.ExecContext(ctx, query, cutoff, batchSize)
+		if err != nil {
+			return totalDeleted, fmt.Errorf("failed to delete old verification requests: %w", err)
+		}
+
+		rowsAffected, err := result.RowsAffected()
+		if err != nil {
+			return totalDeleted, fmt.Errorf("failed to get rows affected: %w", err)
+		}
+
+		totalDeleted += rowsAffected
+
+		if rowsAffected < batchSize {
+			break
+		}
+	}
+
+	return totalDeleted, nil
+}
+
+// StartCleanupWorker starts a background goroutine that periodically cleans up old verification requests
+func (r *VerificationRepository) StartCleanupWorker(ctx context.Context, interval, age time.Duration) {
+	intervalHours := int(interval.Hours())
+	if intervalHours < 1 {
+		intervalHours = 1
+	}
+	monitorConfig := appSentry.IntervalSchedule(intervalHours, gosentry.MonitorScheduleUnitHour)
+
+	runCleanup := func() {
+		checkInID := appSentry.CheckIn("crr-verification-cleanup", gosentry.CheckInStatusInProgress, nil, monitorConfig)
+		deleted, err := r.DeleteOlderThan(ctx, age)
+		if err != nil {
+			slog.Error("verification request cleanup failed", "error", err)
+			_ = appSentry.CaptureError(err, "component", "verification_worker", "operation", "cleanup")
+			appSentry.CheckIn("crr-verification-cleanup", gosentry.CheckInStatusError, checkInID, monitorConfig)
+		} else {
+			if deleted > 0 {
+				slog.Info("verification request cleanup deleted old entries", "count", deleted)
+			}
+			appSentry.CheckIn("crr-verification-cleanup", gosentry.CheckInStatusOK, checkInID, monitorConfig)
+		}
+	}
+
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		runCleanup()
+
+		for {
+			select {
+			case <-ctx.Done():
+				slog.Info("verification request cleanup worker stopped")
+				return
+			case <-ticker.C:
+				runCleanup()
+			}
+		}
+	}()
+
+	slog.Info("verification request cleanup worker started", "interval", interval, "retention_age", age)
 }
 
 // VouchRepository handles vouch database operations

@@ -2603,7 +2603,7 @@ modification or other out-of-band means.
 
 2. **Minimal Data Retention**
    - Only city/county boundary stored (not specific address or coordinates)
-   - Verification codes deleted after use or expiration
+   - Verification codes retained for 31 days after creation, then deleted; Postgrid tracking ID cleared upon verification
    - Geographic region membership only (e.g., "User is verified in Downtown neighborhood")
    - No GPS coordinates stored
 

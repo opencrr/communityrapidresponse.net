@@ -602,9 +602,6 @@ func (h *VerificationHandler) VerifyCode(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	// Delete the verification request (code no longer needed)
-	_ = h.verificationRepo.Delete(r.Context(), verificationReq.ID)
-
 	var adminRegions []string
 	if verificationReq.RegionID != nil {
 		adminRegions = append(adminRegions, *verificationReq.RegionID)

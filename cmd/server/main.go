@@ -198,6 +198,12 @@ func main() {
 	// Initialize password reset repository
 	passwordResetRepo := database.NewPasswordResetRepository(db)
 
+	// Start password reset token cleanup worker (runs every 24 hours, deletes tokens >24h old)
+	passwordResetRepo.StartCleanupWorker(context.Background(), 24*time.Hour)
+
+	// Start verification request cleanup worker (runs every 24 hours, deletes requests >31 days old)
+	verificationRepo.StartCleanupWorker(context.Background(), 24*time.Hour, 31*24*time.Hour)
+
 	// Initialize middleware
 	jwtAuth := middleware.NewJWTAuth(&cfg.JWT)
 
