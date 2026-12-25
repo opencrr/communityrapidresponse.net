@@ -525,7 +525,7 @@ test('regenerate keys: a 409 from the server leaves local keys unchanged', async
         storeInIndexedDB: mockStoreInIndexedDB,
     });
 
-    assert.strictEqual(result.status, 'failure');
+    assert.strictEqual(result.status, 'backup-changed');
     assert.strictEqual(result.message, 'Key backup changed; local keys unchanged');
     assert.strictEqual(mockIndexedDBStore, oldKeypair);
 });

@@ -13,7 +13,7 @@ import * as modal from '../components/modal.js';
 import { navigate } from '../app.js';
 import {
     recoverEncryptionAfterPasswordReset,
-    regenerateEncryptionKeysAfterReset,
+    regenerateKeysUnderLock,
     getKeyCounter,
 } from '../crypto/index.js';
 import { checkAndPerformRekeys } from '../crypto/rekey.js';
@@ -21,6 +21,7 @@ import { changePasswordWithBackup } from '../crypto/passwordChange.js';
 import { describeRecoveryOutcome, describeRegenerationOutcome, describePendingStatus } from '../crypto/recoveryOutcome.js';
 import { getKeys, getKeyStatus } from '../api/encryption.js';
 import { escapeHtml } from '../utils/html.js';
+import { mountEncryptionKeysSection } from './encryptionKeysSection.js';
 
 // Password held only while the key-regeneration confirmation is open; cleared on every exit path.
 let heldRecoveryPassword = null;
@@ -96,6 +97,8 @@ export async function render(container) {
                     ${renderRegionsSection(regions)}
                 </section>
 
+                <section class="profile-section hidden" id="encryption-keys-section"></section>
+
                 <section class="profile-section">
                     <h2>Account Settings</h2>
                     ${renderSettingsSection()}
@@ -105,6 +108,7 @@ export async function render(container) {
     `;
 
     bindEventHandlers();
+    await mountEncryptionKeysSection(container.querySelector('#encryption-keys-section'));
     await refreshPendingStatus();
 }
 
@@ -558,7 +562,7 @@ async function handleRecovery(event) {
 
         if (result.status === 'regeneration-required') {
             awaitingConfirmation = true;
-            confirmRegeneration(password);
+            confirmRegeneration(password, backupFromResult(result));
             return;
         }
 
@@ -578,11 +582,18 @@ async function handleRecovery(event) {
     }
 }
 
+/** The backup a failed unlock observed, or null when the result does not carry one. */
+function backupFromResult(result) {
+    return result.serverPublicKey && result.serverWrappedKey
+        ? { public_key: result.serverPublicKey, wrapped_private_key: result.serverWrappedKey }
+        : null;
+}
+
 /**
  * Ask for explicit consent before replacing the account keys.
  * @param {string} password - held until the user confirms or cancels
  */
-function confirmRegeneration(password) {
+function confirmRegeneration(password, previousBackup) {
     heldRecoveryPassword = password;
     regenerationModalOpen = true;
 
@@ -621,7 +632,7 @@ function confirmRegeneration(password) {
                     const heldPassword = heldRecoveryPassword;
                     heldRecoveryPassword = null;
                     regenerationModalOpen = false;
-                    runRegeneration(heldPassword);
+                    runRegeneration(heldPassword, previousBackup);
                 },
             },
         ],
@@ -637,27 +648,45 @@ function confirmRegeneration(password) {
 /**
  * Rotate keys after explicit consent and report exactly what happened.
  * @param {string} password
+ * @param {{public_key: string, wrapped_private_key: string}|null} previousBackup - what the failed unlock saw
  */
-async function runRegeneration(password) {
+async function runRegeneration(password, previousBackup) {
     showRecoveryResult({
         tone: 'info',
         title: 'Generating new keys…',
         detail: 'Keep this page open until this finishes.',
     });
     try {
-        // The rotation is only accepted against the backup it was prepared from.
-        let previousBackup = null;
-        const counter = await getKeyCounter();
-        try {
-            previousBackup = await getKeysOrNull({ 'X-Expected-User-ID': getUser()?.id });
-        } catch (error) {
-            console.error('Failed to read the key backup before regenerating:', error);
+        const userId = getUser()?.id;
+        // The backup the failed unlock saw, not a fresh read: a backup repaired since then gives backup-changed.
+        const outcome = await regenerateKeysUnderLock(password, { userId, previousBackup });
+        if (outcome.unavailable) {
+            showRecoveryResult({
+                tone: 'info',
+                title: 'Nothing was changed',
+                detail: 'This browser cannot safely coordinate key changes between tabs, so no new keys were created.',
+            });
+            return;
         }
-        const result = await regenerateEncryptionKeysAfterReset(password, { previousBackup, counter });
         password = null;
-        showRecoveryResult(describeRegenerationOutcome(result));
-        if (result.status !== 'failure') {
+        if (outcome.kept) {
+            showRecoveryResult({
+                tone: 'info',
+                title: 'Nothing was changed',
+                detail: 'This browser already has a working copy of your key, so no new keys were created.',
+            });
             closeRecoveryForm();
+        } else if (outcome.failed) {
+            showRecoveryResult({
+                tone: 'info',
+                title: 'Nothing was changed',
+                detail: 'We could not check this browser\'s saved key, so no new keys were created. Please try again.',
+            });
+        } else {
+            showRecoveryResult(describeRegenerationOutcome(outcome));
+            if (outcome.status === 'rekey-pending') {
+                closeRecoveryForm();
+            }
         }
         await refreshPendingStatus();
     } finally {

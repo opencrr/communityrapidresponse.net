@@ -12,6 +12,7 @@ import {
     unlockForUser,
     setPendingUnlock,
     KEYS_LOCKED_MESSAGE,
+    BACKUP_LOCKED_MESSAGE,
 } from '../crypto/index.js';
 import { checkAndPerformRekeys } from '../crypto/rekey.js';
 
@@ -130,7 +131,9 @@ async function handleSubmit(event) {
         if (unlock.warning) {
             toast.warning(unlock.warning);
         }
-        if (unlock.status !== 'unlocked') {
+        if (unlock.status === 'backup-locked') {
+            toast.warning(BACKUP_LOCKED_MESSAGE);
+        } else if (unlock.status !== 'unlocked') {
             toast.warning(KEYS_LOCKED_MESSAGE);
         }
 
