@@ -298,9 +298,7 @@ export async function render(container) {
                     <section class="help-section">
                         <h3>Your address is never stored</h3>
                         <p>
-                            When you verify, your address is used to mail the postcard and then
-                            immediately discarded. It is never written to our database. We only
-                            record which geographic region you verified in.
+                            When you verify, your address is sent to Mapbox to find your region and to Lob to check it and mail the postcard. We then discard it and never write it to our database; Lob keeps a copy under its own retention policy. We record which geographic region you verified in.
                         </p>
                     </section>
 

@@ -171,7 +171,7 @@ function renderRegionDetail(container, region, childRegions, groups, meshtasticC
                     </div>
 
                     ${region.bootstrap_mode ? `
-                        <div class="privacy-notice" style="margin-top: var(--space-4); background: #dbeafe;">
+                        <div class="privacy-notice" style="margin-top: var(--space-4); background: var(--color-info-bg);">
                             <div class="privacy-notice__icon">&#x1F680;</div>
                             <div class="privacy-notice__text">
                                 <strong>Bootstrap Mode Active</strong>
@@ -303,12 +303,6 @@ function renderRegionDetail(container, region, childRegions, groups, meshtasticC
                         <div class="admin-actions mt-6">
                             <a href="/admin/communities?parent=${escapeHtml(encodeURIComponent(region.id))}" class="btn btn--secondary" data-link>
                                 Create Sub-community
-                            </a>
-                            <a href="/admin/groups?region=${escapeHtml(encodeURIComponent(region.id))}" class="btn btn--secondary" data-link>
-                                Create Signal Group
-                            </a>
-                            <a href="/admin/meshtastic?region=${escapeHtml(encodeURIComponent(region.id))}" class="btn btn--secondary" data-link>
-                                Create Meshtastic Channel
                             </a>
                             ${userIsSuperuser ? `
                                 <button class="btn btn--danger" id="delete-region-btn">

@@ -20,11 +20,8 @@ import regionDetailPage from './pages/regionDetail.js';
 import verificationPage from './pages/verification.js';
 import verifyEmailPage from './pages/verifyEmail.js';
 import createRegionPage from './pages/admin/createRegion.js';
-import manageGroupsPage from './pages/admin/manageGroups.js';
-import manageMeshtasticPage from './pages/admin/manageMeshtastic.js';
 import manageUsersPage from './pages/admin/manageUsers.js';
 import auditLogsPage from './pages/admin/auditLogs.js';
-import secretProposalsPage from './pages/admin/secretProposals.js';
 import helpPage from './pages/help.js';
 import aboutPage from './pages/about.js';
 import profilePage from './pages/profile.js';
@@ -80,11 +77,7 @@ const routes = [
     { path: '/connections', page: connectionsListPage, auth: true },
     { path: '/connections/:id', page: connectionDetailPage, auth: true },
     { path: '/invitations', page: groupInvitationsPage, auth: true },
-    { path: '/meshtastic', redirect: '/groups' },
     { path: '/admin/communities', page: createRegionPage, auth: true, requiresAdmin: true },
-    { path: '/admin/groups', page: manageGroupsPage, auth: true, requiresAdmin: true },
-    { path: '/admin/meshtastic', page: manageMeshtasticPage, auth: true, requiresAdmin: true },
-    { path: '/admin/proposals', page: secretProposalsPage, auth: true, requiresAdmin: true },
     { path: '/admin/users', page: manageUsersPage, auth: true, requiresSuperuser: true },
     { path: '/admin/audit-logs', page: auditLogsPage, auth: true, requiresSuperuser: true },
 ];

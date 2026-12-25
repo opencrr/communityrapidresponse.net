@@ -153,7 +153,11 @@ func (h *GroupHandler) Browse(w http.ResponseWriter, r *http.Request) {
 		}
 		includeDiscoverable = inRegion
 		groups, err = h.groupRepo.BrowseByRegion(r.Context(), regionID, includeDiscoverable)
+	} else if claims.PostcardVerified {
+		// For verified users without region_id, show groups in their verified regions + discoverable groups
+		groups, err = h.groupRepo.BrowseVerifiedAndUnverified(r.Context(), claims.UserID)
 	} else {
+		// For unverified users, show only discoverable groups
 		groups, err = h.groupRepo.BrowseAll(r.Context())
 	}
 
