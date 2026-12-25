@@ -290,14 +290,8 @@ func TestBeforeSendScrubsTokenParameter(t *testing.T) {
 		t.Fatal("beforeSend should not return nil")
 	}
 
-	if !strings.Contains(result.Request.URL, "token=***") {
+	if result.Request.URL != "https://example.test/api/v1/auth/verify-email?token=***&x=1" {
 		t.Fatalf("beforeSend should replace token value with ***, got: %s", result.Request.URL)
-	}
-	if strings.Contains(result.Request.URL, "abc123") {
-		t.Fatalf("beforeSend should not contain original token value, got: %s", result.Request.URL)
-	}
-	if !strings.Contains(result.Request.URL, "&x=1") {
-		t.Fatalf("beforeSend should preserve other parameters, got: %s", result.Request.URL)
 	}
 }
 
@@ -313,7 +307,7 @@ func TestBeforeSendScrubsTokenParameterCaseInsensitive(t *testing.T) {
 		t.Fatal("beforeSend should not return nil")
 	}
 
-	if !strings.Contains(result.Request.QueryString, "Token=***") {
+	if result.Request.QueryString != "Token=***" {
 		t.Fatalf("beforeSend should replace Token value with ***, preserving case, got: %s", result.Request.QueryString)
 	}
 }
@@ -330,11 +324,8 @@ func TestBeforeSendScrubsJoinPath(t *testing.T) {
 		t.Fatal("beforeSend should not return nil")
 	}
 
-	if !strings.Contains(result.Request.URL, "/api/v1/groups/join/[redacted]") {
+	if result.Request.URL != "https://example.test/api/v1/groups/join/[redacted]" {
 		t.Fatalf("beforeSend should replace join path token with [redacted], got: %s", result.Request.URL)
-	}
-	if strings.Contains(result.Request.URL, "k7Qp2xR") {
-		t.Fatalf("beforeSend should not contain original token, got: %s", result.Request.URL)
 	}
 }
 
@@ -343,13 +334,13 @@ func TestBeforeSendScrubsJoinPathInTransaction(t *testing.T) {
 		Transaction: "/api/v1/groups/join/k7Qp2xR",
 	}
 
-	result := beforeSend(event, nil)
+	result := beforeSendTransaction(event, nil)
 	if result == nil {
-		t.Fatal("beforeSend should not return nil")
+		t.Fatal("beforeSendTransaction should not return nil")
 	}
 
 	if result.Transaction != "/api/v1/groups/join/[redacted]" {
-		t.Fatalf("beforeSend should scrub transaction name, got: %s", result.Transaction)
+		t.Fatalf("beforeSendTransaction should scrub transaction name, got: %s", result.Transaction)
 	}
 }
 
@@ -358,13 +349,13 @@ func TestBeforeSendLeavesUnrelatedTransaction(t *testing.T) {
 		Transaction: "/api/v1/groups/abc/members",
 	}
 
-	result := beforeSend(event, nil)
+	result := beforeSendTransaction(event, nil)
 	if result == nil {
-		t.Fatal("beforeSend should not return nil")
+		t.Fatal("beforeSendTransaction should not return nil")
 	}
 
 	if result.Transaction != "/api/v1/groups/abc/members" {
-		t.Fatalf("beforeSend should not modify unrelated transaction, got: %s", result.Transaction)
+		t.Fatalf("beforeSendTransaction should not modify unrelated transaction, got: %s", result.Transaction)
 	}
 }
 
