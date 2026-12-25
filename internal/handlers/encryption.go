@@ -574,7 +574,7 @@ func (h *EncryptionHandler) SubmitRekeys(w http.ResponseWriter, r *http.Request)
 			continue
 		}
 
-		if err := h.encryptedSecretRepo.SubmitRekey(r.Context(), entry.SecretID, entry.TargetUserID, entry.WrappedDEK); err != nil {
+		if err := h.encryptedSecretRepo.SubmitRekey(r.Context(), entry.SecretID, claims.UserID, entry.TargetUserID, entry.WrappedDEK); err != nil {
 			slog.ErrorContext(r.Context(), "failed to submit re-key", "secret_id", entry.SecretID, "target_user_id", entry.TargetUserID, "error", err)
 			continue
 		}

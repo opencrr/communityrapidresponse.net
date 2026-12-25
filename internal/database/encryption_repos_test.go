@@ -1021,7 +1021,7 @@ func TestEncryptedSecretRepository_SubmitRekey(t *testing.T) {
 	// Flag and submit rekey
 	_ = secretRepo.FlagRekeyForUser(ctx, user2.ID)
 
-	err := secretRepo.SubmitRekey(ctx, secret.ID, user2.ID, "rekeyed_dek_u2")
+	err := secretRepo.SubmitRekey(ctx, secret.ID, user1.ID, user2.ID, "rekeyed_dek_u2")
 	if err != nil {
 		t.Fatalf("Failed to submit rekey: %v", err)
 	}
@@ -3476,7 +3476,7 @@ func TestSubmitRekey_SuperuserExclusion(t *testing.T) {
 		if err := secretRepo.FlagRekeyForUser(ctx, ordinary.ID); err != nil {
 			t.Fatalf("Failed to flag ordinary user for rekey: %v", err)
 		}
-		err := secretRepo.SubmitRekey(ctx, secret.ID, ordinary.ID, "dek_ord_new")
+		err := secretRepo.SubmitRekey(ctx, secret.ID, ordinary.ID, ordinary.ID, "dek_ord_new")
 		if err != nil {
 			t.Errorf("SubmitRekey for ordinary user failed: %v", err)
 		}
@@ -3493,7 +3493,7 @@ func TestSubmitRekey_SuperuserExclusion(t *testing.T) {
 
 	t.Run("superuser rekey fails and preserves old key", func(t *testing.T) {
 		// Attempt to submit rekey for superuser (simulating forged/stale submission)
-		err := secretRepo.SubmitRekey(ctx, secret.ID, superuser.ID, "dek_su_forged")
+		err := secretRepo.SubmitRekey(ctx, secret.ID, ordinary.ID, superuser.ID, "dek_su_forged")
 		if err == nil {
 			t.Error("SubmitRekey for superuser should have failed, but succeeded")
 		}
@@ -3591,7 +3591,7 @@ func TestSubmitRekey_PromotionRace(t *testing.T) {
 
 	// Try to submit rekey for the now-superuser target
 	// The write boundary should reject this submission
-	err = secretRepo.SubmitRekey(ctx, secret.ID, target.ID, "dek_target_forged")
+	err = secretRepo.SubmitRekey(ctx, secret.ID, caller.ID, target.ID, "dek_target_forged")
 	if err == nil {
 		t.Error("SubmitRekey for promoted-to-superuser should have failed, but succeeded")
 	}
