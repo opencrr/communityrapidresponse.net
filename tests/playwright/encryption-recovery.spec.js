@@ -223,9 +223,10 @@ test.describe('Encryption key recovery: reset -> login -> recovery', () => {
         await completeReset(page, state);
         const session = await realSession(playwright);
         await page.route('**/api/v1/auth/login', (route) => route.fulfill(fullSessionResponse(session)));
+        // Key mocks go in before login so login.js never touches the real key endpoints
+        const calls = await mockKeys(page, await serverBackup(NEW_PASSWORD));
         await loginUi(page);
         await expect(page).toHaveURL(/\/groups/);
-        const calls = await mockKeys(page, await serverBackup(NEW_PASSWORD));
         await openRecovery(page);
         expect(page.url()).not.toContain(NEW_PASSWORD);
         await fillAndSubmit(page, NEW_PASSWORD);
@@ -243,9 +244,9 @@ test.describe('Encryption key recovery: reset -> login -> recovery', () => {
         await completeReset(page, state);
         const session = await realSession(playwright);
         await page.route('**/api/v1/auth/login', (route) => route.fulfill(fullSessionResponse(session)));
+        await mockKeys(page, await serverBackup(NEW_PASSWORD));
         await loginUi(page);
         await expect(page).toHaveURL(/\/groups/);
-        await mockKeys(page, await serverBackup(NEW_PASSWORD));
         await openRecovery(page);
         await fillAndSubmit(page, NEW_PASSWORD);
         await expect(page.locator('#recovery-result')).toContainText('restored to this browser');
@@ -260,6 +261,7 @@ test.describe('Encryption key recovery: reset -> login -> recovery', () => {
             route.fulfill({ status: 200, headers: JSON_HEADERS, body: JSON.stringify({ qr_code: '', secret: 'ABCDEFGHIJKLMNOP' }) }));
         await page.route('**/api/v1/mfa/setup/complete', (route) =>
             route.fulfill(fullSessionResponse(session, { backup_codes: ['aaaa-1111', 'bbbb-2222'] })));
+        await mockKeys(page, await serverBackup(NEW_PASSWORD));
         await completeReset(page, state);
         await loginUi(page);
         await expect(page).toHaveURL(/\/mfa\/setup/);
@@ -268,7 +270,6 @@ test.describe('Encryption key recovery: reset -> login -> recovery', () => {
         await page.check('#codes-saved-checkbox');
         await page.click('#continue-btn');
         await expect(page).toHaveURL(/\/groups/);
-        await mockKeys(page, await serverBackup(NEW_PASSWORD));
         await openRecovery(page);
         await fillAndSubmit(page, NEW_PASSWORD);
         await expect(page.locator('#recovery-result')).toContainText('restored to this browser');
