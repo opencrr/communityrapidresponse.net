@@ -9,6 +9,7 @@ import { initMap, destroyMap, showPopup } from '../components/map.js';
 import { isAuthenticated } from '../utils/store.js';
 import { navigate } from '../app.js';
 import { escapeHtml } from '../utils/html.js';
+import { loadMapbox } from '../utils/loadMapbox.js';
 
 const US_STATES = [
     'AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA',
@@ -22,12 +23,17 @@ let markers = [];
 let currentPage = 1;
 let currentQuery = '';
 let currentState = '';
+let renderToken = null;
+let schoolsList = [];
 
 /**
  * Render the schools page
  * @param {HTMLElement} container - Container element
  */
 export async function render(container) {
+    const token = {};
+    renderToken = token;
+
     container.innerHTML = `
         <div class="page map-layout">
             <div class="map-layout__sidebar">
@@ -55,11 +61,13 @@ export async function render(container) {
         </div>
     `;
 
-    initSchoolsMap();
+    schoolsList = [];
+    initSchoolsMap().catch(e => console.error('Failed to init map:', e));
     bindEvents();
 
     if (isAuthenticated()) {
         await loadMySchools();
+        if (token !== renderToken) return;
     } else {
         showSearchPrompt();
     }
@@ -86,11 +94,14 @@ function showSearchPrompt() {
  * Load the authenticated user's school groups
  */
 async function loadMySchools() {
+    const token = renderToken;
     const mySection = document.getElementById('my-schools-section');
-    if (!mySection) return;
+    if (!mySection || token !== renderToken) return;
 
     try {
         const response = await getMySchools();
+        if (token !== renderToken) return;
+
         const schools = response.schools || [];
 
         if (schools.length === 0) {
@@ -116,10 +127,12 @@ async function loadMySchools() {
             </div>
         `;
 
+        if (token !== renderToken) return;
         mySection.innerHTML = html;
 
     } catch (error) {
         console.error('Failed to load my schools:', error);
+        if (token !== renderToken) return;
         mySection.innerHTML = '';
         showSearchPrompt();
     }
@@ -128,9 +141,13 @@ async function loadMySchools() {
 /**
  * Initialize the map
  */
-function initSchoolsMap() {
+async function initSchoolsMap() {
+    const token = renderToken;
     const mapContainer = document.getElementById('schools-map');
-    if (!mapContainer) return;
+    if (!mapContainer || token !== renderToken) return;
+
+    await loadMapbox();
+    if (token !== renderToken || !mapContainer.isConnected) return;
 
     destroyMap();
     mapInstance = initMap({
@@ -140,6 +157,10 @@ function initSchoolsMap() {
         interactive: true,
         onLoad: () => {},
     });
+
+    if (mapInstance && schoolsList.length > 0) {
+        plotSchoolsOnMap(schoolsList);
+    }
 }
 
 /**
@@ -155,15 +176,15 @@ function clearMarkers() {
  */
 function plotSchoolsOnMap(schools) {
     clearMarkers();
-    if (!mapInstance) return;
+    if (!mapInstance || !window.mapboxgl) return;
 
-    const bounds = new mapboxgl.LngLatBounds();
+    const bounds = new window.mapboxgl.LngLatBounds();
     let hasPoints = false;
 
     for (const school of schools) {
         if (school.latitude && school.longitude) {
             hasPoints = true;
-            const marker = new mapboxgl.Marker({ color: '#6366f1', scale: 0.7 })
+            const marker = new window.mapboxgl.Marker({ color: '#6366f1', scale: 0.7 })
                 .setLngLat([school.longitude, school.latitude])
                 .addTo(mapInstance);
 
@@ -214,13 +235,17 @@ function bindEvents() {
  * Perform school search
  */
 async function performSearch() {
+    const token = renderToken;
     const searchInput = document.getElementById('school-search');
     const stateFilter = document.getElementById('state-filter');
     const resultsContainer = document.getElementById('school-results');
 
+    if (!resultsContainer || token !== renderToken) return;
+
     currentQuery = searchInput?.value?.trim() || '';
     currentState = stateFilter?.value || '';
     currentPage = 1;
+    schoolsList = [];
 
     if (!currentQuery && !currentState) {
         resultsContainer.innerHTML = '';
@@ -239,9 +264,11 @@ async function performSearch() {
         if (currentState) params.state = currentState;
 
         const response = await searchSchools(params);
+        if (token !== renderToken) return;
         renderResults(response, resultsContainer);
     } catch (error) {
         console.error('School search failed:', error);
+        if (token !== renderToken) return;
         resultsContainer.innerHTML = `
             <div class="empty-state" style="padding: var(--space-6) var(--space-4);">
                 <div class="empty-state__icon">&#x26A0;</div>
@@ -258,8 +285,11 @@ async function performSearch() {
  * Render search results in sidebar
  */
 function renderResults(response, container) {
+    const token = renderToken;
     const schools = response.schools || [];
     const total = response.total || 0;
+
+    schoolsList = schools;
 
     if (schools.length === 0) {
         container.innerHTML = `
@@ -338,6 +368,7 @@ function renderResults(response, container) {
  * Load more results
  */
 async function loadMore() {
+    const token = renderToken;
     currentPage++;
     const loadMoreBtn = document.getElementById('load-more-btn');
     if (loadMoreBtn) {
@@ -351,8 +382,14 @@ async function loadMore() {
         if (currentState) params.state = currentState;
 
         const response = await searchSchools(params);
+        if (token !== renderToken) return;
+
         const schools = response.schools || [];
         const container = document.getElementById('school-results');
+
+        if (!container) return;
+
+        schoolsList = schoolsList.concat(schools);
 
         // Remove load more button before appending
         if (loadMoreBtn) loadMoreBtn.parentElement.remove();
@@ -377,27 +414,29 @@ async function loadMore() {
             container.appendChild(link);
         }
 
-        // Add new markers
-        for (const school of schools) {
-            if (school.latitude && school.longitude) {
-                const marker = new mapboxgl.Marker({ color: '#6366f1', scale: 0.7 })
-                    .setLngLat([school.longitude, school.latitude])
-                    .addTo(mapInstance);
+        // Add new markers (only if map exists)
+        if (mapInstance && window.mapboxgl) {
+            for (const school of schools) {
+                if (school.latitude && school.longitude) {
+                    const marker = new window.mapboxgl.Marker({ color: '#6366f1', scale: 0.7 })
+                        .setLngLat([school.longitude, school.latitude])
+                        .addTo(mapInstance);
 
-                marker.getElement().addEventListener('click', () => {
-                    const popupHtml = `
-                        <div class="map-popup">
-                            <h4 class="map-popup__title">${escapeHtml(school.name)}</h4>
-                            <p class="map-popup__meta">${escapeHtml(school.city || '')}${school.city ? ', ' : ''}${escapeHtml(school.state)}</p>
-                            <a href="/schools/${escapeHtml(encodeURIComponent(school.id))}" class="btn btn--primary btn--sm btn--block mt-2" data-link>
-                                View Details
-                            </a>
-                        </div>
-                    `;
-                    showPopup(mapInstance, [school.longitude, school.latitude], popupHtml);
-                });
+                    marker.getElement().addEventListener('click', () => {
+                        const popupHtml = `
+                            <div class="map-popup">
+                                <h4 class="map-popup__title">${escapeHtml(school.name)}</h4>
+                                <p class="map-popup__meta">${escapeHtml(school.city || '')}${school.city ? ', ' : ''}${escapeHtml(school.state)}</p>
+                                <a href="/schools/${escapeHtml(encodeURIComponent(school.id))}" class="btn btn--primary btn--sm btn--block mt-2" data-link>
+                                    View Details
+                                </a>
+                            </div>
+                        `;
+                        showPopup(mapInstance, [school.longitude, school.latitude], popupHtml);
+                    });
 
-                markers.push(marker);
+                    markers.push(marker);
+                }
             }
         }
 
@@ -419,6 +458,8 @@ async function loadMore() {
 }
 
 export function cleanup() {
+    renderToken = null;
+    schoolsList = [];
     clearMarkers();
     if (mapInstance) {
         destroyMap();

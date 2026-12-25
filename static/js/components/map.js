@@ -59,35 +59,39 @@ export function initMap(options = {}) {
         onClick,
     } = options;
 
-    if (!MAPBOX_TOKEN) {
-        console.error('Mapbox access token not configured');
-        const containerElement = typeof container === 'string'
-            ? document.getElementById(container)
-            : container;
-        if (containerElement) {
-            containerElement.innerHTML = `
-                <div class="empty-state">
-                    <div class="empty-state__icon">&#x1F5FA;</div>
-                    <h3 class="empty-state__title">Map Unavailable</h3>
-                    <p class="empty-state__description">
-                        Mapbox access token not configured. Please set MAPBOX_ACCESS_TOKEN.
-                    </p>
-                </div>
-            `;
-        }
+    const containerElement = typeof container === 'string'
+        ? document.getElementById(container)
+        : container;
+
+    if (!containerElement) {
         return null;
     }
 
-    mapboxgl.accessToken = MAPBOX_TOKEN;
+    if (!MAPBOX_TOKEN || !window.mapboxgl) {
+        console.error('Mapbox access token not configured or Mapbox GL JS not loaded');
+        containerElement.innerHTML = `
+            <div class="empty-state">
+                <div class="empty-state__icon">&#x1F5FA;</div>
+                <h3 class="empty-state__title">Map Unavailable</h3>
+                <p class="empty-state__description">
+                    The map could not be loaded in this browser.
+                </p>
+            </div>
+        `;
+        return null;
+    }
 
-    const map = new mapboxgl.Map({
-        container,
-        style: 'mapbox://styles/mapbox/light-v11',
-        center,
-        zoom,
-        interactive,
-        ...(restrictToUS && { maxBounds: US_BOUNDS }),
-    });
+    try {
+        mapboxgl.accessToken = MAPBOX_TOKEN;
+
+        const map = new mapboxgl.Map({
+            container,
+            style: 'mapbox://styles/mapbox/light-v11',
+            center,
+            zoom,
+            interactive,
+            ...(restrictToUS && { maxBounds: US_BOUNDS }),
+        });
 
     if (interactive) {
         map.addControl(new mapboxgl.NavigationControl(), 'top-right');
@@ -115,12 +119,25 @@ export function initMap(options = {}) {
         });
     });
 
-    if (onClick) {
-        map.on('click', onClick);
-    }
+        if (onClick) {
+            map.on('click', onClick);
+        }
 
-    mapInstance = map;
-    return map;
+        mapInstance = map;
+        return map;
+    } catch (error) {
+        console.error('Failed to initialize map:', error);
+        containerElement.innerHTML = `
+            <div class="empty-state">
+                <div class="empty-state__icon">&#x1F5FA;</div>
+                <h3 class="empty-state__title">Map Unavailable</h3>
+                <p class="empty-state__description">
+                    The map could not be loaded in this browser.
+                </p>
+            </div>
+        `;
+        return null;
+    }
 }
 
 /**
@@ -489,37 +506,6 @@ export function destroyMap() {
 }
 
 /**
- * Create map legend HTML
- * @returns {string} Legend HTML
- */
-export function createLegendHtml() {
-    return `
-        <div class="map-legend">
-            <div class="map-legend__item">
-                <div class="map-legend__color" style="background: ${REGION_COLORS.state}"></div>
-                <span>State</span>
-            </div>
-            <div class="map-legend__item">
-                <div class="map-legend__color" style="background: ${REGION_COLORS.county}"></div>
-                <span>County</span>
-            </div>
-            <div class="map-legend__item">
-                <div class="map-legend__color" style="background: ${REGION_COLORS.city}"></div>
-                <span>City</span>
-            </div>
-            <div class="map-legend__item">
-                <div class="map-legend__color" style="background: ${REGION_COLORS.locality}"></div>
-                <span>Locality</span>
-            </div>
-            <div class="map-legend__item">
-                <div class="map-legend__color" style="background: ${REGION_COLORS.neighborhood}"></div>
-                <span>Neighborhood</span>
-            </div>
-        </div>
-    `;
-}
-
-/**
  * Check if a polygon's centroid is within US bounds
  * This is a client-side validation before submitting to the server
  * @param {Object} geometry - GeoJSON Polygon geometry
@@ -837,7 +823,6 @@ export default {
     getMap,
     getDraw,
     destroyMap,
-    createLegendHtml,
     isGeometryWithinUS,
     searchPlaces,
     getPlaceBoundary,

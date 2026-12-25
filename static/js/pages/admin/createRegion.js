@@ -33,6 +33,7 @@ import { isAdmin, isSuperuser } from '../../utils/store.js';
 import toast from '../../components/toast.js';
 import { navigate } from '../../app.js';
 import { escapeHtml } from '../../utils/html.js';
+import { loadMapbox } from '../../utils/loadMapbox.js';
 
 let mapInstance = null;
 let drawInstance = null;
@@ -40,12 +41,15 @@ let adminBoundary = null;
 let selectedBoundary = null;
 let boundaryMode = 'draw'; // 'draw' or 'search'
 let searchTimeout = null;
+let renderToken = null;
 
 /**
  * Render the create region page
  * @param {HTMLElement} container - Container element to render into
  */
 export async function render(container) {
+    const token = {};
+    renderToken = token;
     const userIsAdmin = isAdmin();
 
     if (!userIsAdmin) {
@@ -184,7 +188,9 @@ export async function render(container) {
         loadParentRegions(parentId),
     ]);
 
-    initCreateRegionMap();
+    if (token !== renderToken) return;
+
+    initCreateRegionMap().catch(e => console.error('Failed to init map:', e));
     bindFormHandlers();
     bindModeToggle();
     bindLocationSearch();
@@ -194,6 +200,7 @@ export async function render(container) {
     // If a parent ID was provided, load and show its boundary
     if (parentId) {
         await showParentRegionBoundary(parentId);
+        if (token !== renderToken) return;
         // Also update the type based on the parent
         updateTypeOptionsForParent();
     }
@@ -242,9 +249,13 @@ async function loadParentRegions(selectedId) {
 /**
  * Initialize the map with drawing tools
  */
-function initCreateRegionMap() {
+async function initCreateRegionMap() {
+    const token = renderToken;
     const mapContainer = document.getElementById('create-region-map');
-    if (!mapContainer) return;
+    if (!mapContainer || token !== renderToken) return;
+
+    await loadMapbox({ draw: true });
+    if (token !== renderToken || !mapContainer.isConnected) return;
 
     destroyMap();
 
@@ -257,6 +268,8 @@ function initCreateRegionMap() {
         interactive: true,
         restrictToUS: !userIsSuperuser,
         onLoad: (map) => {
+            if (token !== renderToken) return;
+
             if (adminBoundary) {
                 addAdminBoundary(map, adminBoundary);
                 fitToBounds(map, { type: 'Feature', geometry: adminBoundary }, { maxZoom: 12 });
@@ -398,10 +411,12 @@ function bindParentRegionHandler() {
  * @param {string} parentId - Parent region ID
  */
 async function showParentRegionBoundary(parentId) {
-    if (!mapInstance) return;
+    const token = renderToken;
+    if (!mapInstance || token !== renderToken) return;
 
     try {
         const parentRegion = await getRegion(parentId);
+        if (token !== renderToken) return;
 
         if (parentRegion && parentRegion.geometry) {
             addParentBoundary(mapInstance, parentRegion.geometry);
@@ -1034,6 +1049,7 @@ function hideLoadingOverlay() {
  * Cleanup when leaving the page
  */
 export function cleanup() {
+    renderToken = null;
     if (mapInstance) {
         destroyMap();
         mapInstance = null;

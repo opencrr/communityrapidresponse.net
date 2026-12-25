@@ -10,8 +10,10 @@ import { isAuthenticated } from '../utils/store.js';
 import { navigate } from '../app.js';
 import toast from '../components/toast.js';
 import { escapeHtml } from '../utils/html.js';
+import { loadMapbox } from '../utils/loadMapbox.js';
 
 let schoolMapInstance = null;
+let renderToken = null;
 
 /**
  * Render the school detail page
@@ -19,6 +21,8 @@ let schoolMapInstance = null;
  * @param {Object} params - Route params with id
  */
 export async function render(container, params) {
+    const token = {};
+    renderToken = token;
     const schoolId = params.id;
 
     container.innerHTML = `
@@ -33,9 +37,11 @@ export async function render(container, params) {
 
     try {
         const school = await getSchool(schoolId);
+        if (token !== renderToken) return;
         renderSchoolDetail(container, school);
     } catch (error) {
         console.error('Failed to load school:', error);
+        if (token !== renderToken) return;
         container.innerHTML = `
             <div class="page page--centered">
                 <div class="empty-state">
@@ -153,8 +159,12 @@ function renderGroupSection(school, hasGroup) {
  * Initialize school location map with optional district boundary
  */
 async function initSchoolMap(school) {
+    const token = renderToken;
     const mapContainer = document.getElementById('school-map');
-    if (!mapContainer) return;
+    if (!mapContainer || token !== renderToken) return;
+
+    await loadMapbox();
+    if (token !== renderToken || !mapContainer.isConnected) return;
 
     destroyMap();
 
@@ -166,14 +176,20 @@ async function initSchoolMap(school) {
         zoom: 13,
         interactive: true,
         onLoad: async (map) => {
-            new mapboxgl.Marker({ color: '#ef4444' })
-                .setLngLat(schoolCenter)
-                .setPopup(new mapboxgl.Popup().setHTML(`<strong>${escapeHtml(school.name)}</strong>`))
-                .addTo(map);
+            if (token !== renderToken) return;
+
+            if (window.mapboxgl) {
+                new window.mapboxgl.Marker({ color: '#ef4444' })
+                    .setLngLat(schoolCenter)
+                    .setPopup(new window.mapboxgl.Popup().setHTML(`<strong>${escapeHtml(school.name)}</strong>`))
+                    .addTo(map);
+            }
 
             if (school.district_id) {
                 try {
                     const districtData = await getDistrict(school.district_id);
+                    if (token !== renderToken) return;
+
                     if (districtData && districtData.geometry) {
                         const feature = districtToFeature(districtData);
                         const geojson = {
@@ -197,10 +213,12 @@ function bindEvents(school) {
     const joinBtn = document.getElementById('join-btn');
     if (joinBtn) {
         joinBtn.addEventListener('click', async () => {
+            const token = renderToken;
             joinBtn.disabled = true;
             joinBtn.textContent = 'Joining...';
             try {
                 const result = await joinSchool(school.id);
+                if (token !== renderToken) return;
                 toast.success('School group created! Redirecting...');
                 // Navigate to the new group page
                 if (result.group_id) {
@@ -208,10 +226,12 @@ function bindEvents(school) {
                 } else {
                     // Reload school detail to show the group link
                     const updatedSchool = await getSchool(school.id);
+                    if (token !== renderToken) return;
                     const container = document.getElementById('main');
                     if (container) renderSchoolDetail(container, updatedSchool);
                 }
             } catch (error) {
+                if (token !== renderToken) return;
                 if (error.data?.error === 'invite_required') {
                     // Group already exists; joining is by invite only. Neutral, not an error.
                     const cardBody = joinBtn.closest('.card__body');
@@ -246,6 +266,7 @@ function bindEvents(school) {
 }
 
 export function cleanup() {
+    renderToken = null;
     if (schoolMapInstance) {
         destroyMap();
         schoolMapInstance = null;
