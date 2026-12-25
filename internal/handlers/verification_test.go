@@ -936,8 +936,8 @@ func TestVerificationHandler_VerifyCode(t *testing.T) {
 			BoundaryType:      "city",
 			BoundaryName:      "San Francisco",
 			BoundaryState:     "California",
-			CreatedAt:         time.Now().UTC().Add(-60 * 24 * time.Hour), // 60 days ago
-			ExpiresAt:         time.Now().UTC().Add(-30 * 24 * time.Hour), // Expired 30 days ago
+			CreatedAt:         time.Now().UTC().Add(-(30*24 + 1) * time.Hour), // 30 days and 1 hour ago
+			ExpiresAt:         time.Now().UTC().Add(-1 * time.Hour),           // Expired 1 hour ago
 		}
 
 		query := `

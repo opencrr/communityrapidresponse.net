@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
+
+	appSentry "github.com/opencrr/communityrapidresponse.net/internal/sentry"
 )
 
 var (
@@ -222,16 +225,48 @@ func (r *PasswordResetRepository) InvalidateForUserTx(ctx context.Context, tx *s
 	return err
 }
 
-// CleanupExpired deletes tokens that have been expired for more than 24 hours
+// CleanupExpired deletes tokens that expired, or were used, more than 24 hours ago
 func (r *PasswordResetRepository) CleanupExpired(ctx context.Context) (int64, error) {
 	query := `
 		DELETE FROM password_reset_tokens
-		WHERE expires_at < ?
+		WHERE expires_at < ? OR used_at < ?
 	`
 	cutoff := time.Now().UTC().Add(-24 * time.Hour)
-	result, err := r.db.ExecContext(ctx, query, cutoff)
+	result, err := r.db.ExecContext(ctx, query, cutoff, cutoff)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+// StartCleanupWorker periodically deletes old password reset tokens.
+func (r *PasswordResetRepository) StartCleanupWorker(ctx context.Context, interval time.Duration) {
+	runCleanup := func() {
+		deleted, err := r.CleanupExpired(ctx)
+		if err != nil {
+			slog.Error("password reset token cleanup failed", "error", err)
+			_ = appSentry.CaptureError(err, "component", "password_reset_worker", "operation", "cleanup")
+			return
+		}
+		if deleted > 0 {
+			slog.Info("password reset token cleanup deleted old tokens", "count", deleted)
+		}
+	}
+
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		runCleanup()
+		for {
+			select {
+			case <-ctx.Done():
+				slog.Info("password reset token cleanup worker stopped")
+				return
+			case <-ticker.C:
+				runCleanup()
+			}
+		}
+	}()
+
+	slog.Info("password reset token cleanup worker started", "interval", interval)
 }

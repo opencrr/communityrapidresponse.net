@@ -104,6 +104,9 @@ func main() {
 	// Start orphaned group ban cleanup worker (runs every 24 hours)
 	userRepo.StartOrphanedGroupBanCleanupWorker(context.Background(), 24*time.Hour, time.Duration(cfg.GroupBan.OrphanRetentionDays)*24*time.Hour)
 
+	// Start verification request cleanup worker (runs every 24 hours, deletes requests older than 31 days)
+	verificationRepo.StartCleanupWorker(context.Background(), 24*time.Hour, 31*24*time.Hour)
+
 	// Start superuser key revocation worker (deletes wrapped keys held by superusers)
 	encryptedSecretRepo.StartSuperuserKeyRevocationWorker(context.Background(), cfg.KeyRevoke.Interval, auditRepo)
 
@@ -197,6 +200,7 @@ func main() {
 
 	// Initialize password reset repository
 	passwordResetRepo := database.NewPasswordResetRepository(db)
+	passwordResetRepo.StartCleanupWorker(context.Background(), 24*time.Hour)
 
 	// Initialize middleware
 	jwtAuth := middleware.NewJWTAuth(&cfg.JWT)

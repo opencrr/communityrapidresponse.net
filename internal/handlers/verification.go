@@ -419,14 +419,14 @@ func (h *VerificationHandler) VerifyCode(w http.ResponseWriter, r *http.Request)
 				return database.ErrVerificationNotFound // Treat as not found for security
 			}
 
-			// Check if expired
-			if time.Now().After(verificationReq.ExpiresAt) {
-				return fmt.Errorf("code_expired")
-			}
-
 			// Check if already verified
 			if verificationReq.Status == models.VerificationStatusVerified {
 				return database.ErrAlreadyVerified
+			}
+
+			// Check if expired
+			if time.Now().After(verificationReq.ExpiresAt) {
+				return fmt.Errorf("code_expired")
 			}
 
 			// Mark as verified
@@ -524,12 +524,12 @@ func (h *VerificationHandler) VerifyCode(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusForbidden, "invalid_code", "Invalid verification code")
 			return
 		}
-		if time.Now().After(verificationReq.ExpiresAt) {
-			writeError(w, http.StatusGone, "code_expired", "Verification code has expired. Please request a new postcard.")
-			return
-		}
 		if verificationReq.Status == models.VerificationStatusVerified {
 			writeError(w, http.StatusConflict, "already_verified", "This code has already been used")
+			return
+		}
+		if time.Now().After(verificationReq.ExpiresAt) {
+			writeError(w, http.StatusGone, "code_expired", "Verification code has expired. Please request a new postcard.")
 			return
 		}
 		if err := h.verificationRepo.MarkVerified(r.Context(), verificationReq.ID); err != nil {
@@ -601,9 +601,6 @@ func (h *VerificationHandler) VerifyCode(w http.ResponseWriter, r *http.Request)
 			slog.WarnContext(r.Context(), "failed to queue verification complete notification", "error", err)
 		}
 	}
-
-	// Delete the verification request (code no longer needed)
-	_ = h.verificationRepo.Delete(r.Context(), verificationReq.ID)
 
 	var adminRegions []string
 	if verificationReq.RegionID != nil {
