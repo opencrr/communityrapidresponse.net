@@ -12,6 +12,7 @@ import {
     regenerateEncryptionKeysAfterReset,
     hasLocalKey,
     getKeyCounter,
+    regenerateKeysUnderLock,
 } from '../crypto/index.js';
 import {
     withKeyLock,
@@ -67,6 +68,9 @@ export function createEncryptionKeysSection(deps = {}) {
         addUserIdToStoredKeyHoldingLock,
         ...deps,
     };
+    // The locked check-then-rotate step is shared with the Recover flow; the other deps feed it.
+    const lockedRegenerate = deps.regenerateKeysUnderLock || ((password, options) =>
+        regenerateKeysUnderLock(password, options, d));
 
     // visible: the form is shown. message: the status text. showCreate: the create button is shown.
     const state = { visible: false, message: null, showCreate: false, busy: false };
@@ -173,36 +177,13 @@ export function createEncryptionKeysSection(deps = {}) {
                 const taken = probe;
                 // Every outcome but success needs a new probe before keys can be created again.
                 discardProbe();
-                if (!d.keyLocksAvailable()) {
-                    finish(MESSAGES.unconfirmed);
-                    return;
-                }
-                let outcome;
-                try {
-                    outcome = await d.withKeyLock(async () => {
-                        const counter = await d.getKeyCounter();
-                        const local = await d.keepMatchingLocalKey(taken.userId, taken.public_key, counter, {
-                            addUserIdToStoredKey: d.addUserIdToStoredKeyHoldingLock,
-                        });
-                        if (local.status === 'kept') {
-                            return { kept: true };
-                        }
-                        if (local.status !== 'none') {
-                            return { failed: true };
-                        }
-                        return d.regenerateEncryptionKeysAfterReset(password, {
-                            userId: taken.userId,
-                            previousBackup: {
-                                public_key: taken.public_key,
-                                wrapped_private_key: taken.wrapped_private_key,
-                            },
-                            counter,
-                            storeInIndexedDB: d.storeInIndexedDBHoldingLock,
-                        });
-                    });
-                } catch {
-                    outcome = { failed: true };
-                }
+                const outcome = await lockedRegenerate(password, {
+                    userId: taken.userId,
+                    previousBackup: {
+                        public_key: taken.public_key,
+                        wrapped_private_key: taken.wrapped_private_key,
+                    },
+                });
                 if (outcome.kept) {
                     finish(MESSAGES.keptLocal, { visible: false });
                 } else if (outcome.status === 'rekey-pending' && outcome.localStored) {

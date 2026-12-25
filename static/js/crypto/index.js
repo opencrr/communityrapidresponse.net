@@ -18,6 +18,10 @@ import {
     backupPrivateKey,
     restorePrivateKey,
     importPublicKey,
+    withKeyLock,
+    keyLocksAvailable,
+    storeInIndexedDBHoldingLock,
+    addUserIdToStoredKeyHoldingLock,
 } from './keyManager.js';
 
 import {
@@ -187,12 +191,13 @@ export async function recoverEncryptionAfterPasswordReset(password, deps = {}) {
     // The counter after this call's own write; it is never re-read.
     let counter = deps.counter;
     let serverPublicKey = null;
+    let serverWrappedKey = null;
 
     const outcome = await recover();
     return {
         ...outcome,
         counter,
-        ...(outcome.status === 'regeneration-required' ? { serverPublicKey } : {}),
+        ...(outcome.status === 'regeneration-required' ? { serverPublicKey, serverWrappedKey } : {}),
     };
 
     async function recover() {
@@ -219,6 +224,7 @@ export async function recoverEncryptionAfterPasswordReset(password, deps = {}) {
             };
         }
         serverPublicKey = serverBackup.public_key;
+        serverWrappedKey = serverBackup.wrapped_private_key;
 
         // Load any existing local key for this account (non-destructively)
         localKeypair = await loadLocal(userId);
@@ -967,3 +973,58 @@ export { hasLocalKey, clearLocalKeys, getKeyCounter };
 
 // Re-export envelope encryption functions for direct use
 export { encryptForMembers, decryptSecret, generateDEK, aesGcmEncrypt, wrapDEK, unwrapDEK, wrapDEKForRecipients, importPublicKey, exportPublicKey };
+
+/**
+ * Create new keys while holding the key lock from the local-record check through the rotate and the
+ * local store. Shared by every page that offers to create new keys.
+ *
+ * Results: {unavailable: true} (no Web Locks; nothing sent), {kept: true} (a matching local record exists;
+ * nothing sent), {failed: true} (the check or the lock failed; nothing sent), otherwise the outcome of
+ * regenerateEncryptionKeysAfterReset.
+ *
+ * @param {string} password
+ * @param {object} options
+ * @param {string} options.userId - the account recorded when the backup was observed
+ * @param {{public_key: string, wrapped_private_key: string}} options.previousBackup - the backup that could not be opened
+ * @param {object} [deps] - injectable lock/store/check/rotate functions
+ */
+export async function regenerateKeysUnderLock(password, { userId, previousBackup }, deps = {}) {
+    const locksAvailable = deps.keyLocksAvailable || keyLocksAvailable;
+    const lock = deps.withKeyLock || withKeyLock;
+    const readCounter = deps.getKeyCounter || getKeyCounter;
+    const keepLocal = deps.keepMatchingLocalKey || keepMatchingLocalKey;
+    const regenerate = deps.regenerateEncryptionKeysAfterReset || regenerateEncryptionKeysAfterReset;
+
+    if (!locksAvailable()) {
+        return { unavailable: true };
+    }
+    if (!previousBackup || !previousBackup.public_key || !previousBackup.wrapped_private_key) {
+        return { failed: true };
+    }
+    try {
+        return await lock(async () => {
+            const counter = await readCounter();
+            const local = await keepLocal(userId, previousBackup.public_key, counter, {
+                addUserIdToStoredKey: deps.addUserIdToStoredKeyHoldingLock || addUserIdToStoredKeyHoldingLock,
+            });
+            if (local.status === 'kept') {
+                return { kept: true };
+            }
+            if (local.status !== 'none') {
+                return { failed: true };
+            }
+            return regenerate(password, {
+                userId,
+                previousBackup: {
+                    public_key: previousBackup.public_key,
+                    wrapped_private_key: previousBackup.wrapped_private_key,
+                },
+                counter,
+                storeInIndexedDB: deps.storeInIndexedDBHoldingLock || storeInIndexedDBHoldingLock,
+            });
+        });
+    } catch (err) {
+        console.error('Key regeneration failed:', err);
+        return { failed: true };
+    }
+}

@@ -441,3 +441,95 @@ test('without navigator.locks no rotate is sent', async () => {
     const { keypair } = await newAccountKey();
     assert.notStrictEqual(await storeFor('A', keypair), null);
 });
+
+// --- the shared locked rotate (used by the profile section and the Recover Encrypted Links flow) ---
+
+function lockedRotate(server, previousBackup, userId = 'A') {
+    return crypt.regenerateKeysUnderLock(PASSWORD, { userId, previousBackup }, {
+        regenerateEncryptionKeysAfterReset: (password, options) =>
+            crypt.regenerateEncryptionKeysAfterReset(password, { ...options, rotateKeys: server.rotateKeys }),
+    });
+}
+
+test('shared locked rotate: without navigator.locks nothing is sent', async () => {
+    const { server: backup } = await newAccountKey(OTHER);
+    const server = fakeServer({ backup });
+    km.setKeyLockManager(null);
+    const outcome = await lockedRotate(server, backup);
+    assert.deepStrictEqual(outcome, { unavailable: true });
+    assert.strictEqual(server.calls.rotate, 0);
+});
+
+test('shared locked rotate: a matching local record, with or without a user id, is kept and nothing is sent', async () => {
+    for (const bound of [false, true]) {
+        fake.reset();
+        const { keypair, server: backup } = await newAccountKey(OTHER);
+        const server = fakeServer({ backup });
+        if (bound) await storeFor('A', keypair); else await storeUnbound(keypair);
+        const outcome = await lockedRotate(server, backup);
+        assert.deepStrictEqual(outcome, { kept: true });
+        assert.strictEqual(server.calls.rotate, 0);
+        assert.strictEqual(server.calls.update, 0);
+        assert.strictEqual(await km.hasLocalKey('A'), true, 'ends with this user\'s id');
+    }
+});
+
+test('shared locked rotate: a failed local check sends nothing', async () => {
+    const { server: backup } = await newAccountKey(OTHER);
+    const server = fakeServer({ backup });
+    const outcome = await crypt.regenerateKeysUnderLock(PASSWORD, { userId: 'A', previousBackup: backup }, {
+        keepMatchingLocalKey: async (u, p, counter) => ({ status: 'read-failed', counter }),
+        regenerateEncryptionKeysAfterReset: (password, options) =>
+            crypt.regenerateEncryptionKeysAfterReset(password, { ...options, rotateKeys: server.rotateKeys }),
+    });
+    assert.deepStrictEqual(outcome, { failed: true });
+    assert.strictEqual(server.calls.rotate, 0);
+});
+
+test('shared locked rotate: another tab storing the old key waits during a paused rotate, then is refused', async () => {
+    const { keypair: oldPair, server: backup } = await newAccountKey(OTHER);
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const state = { backup, rotateHook: () => gate };
+    const server = fakeServer(state);
+    const otherTabCounter = await km.getKeyCounter();
+    const rotating = lockedRotate(server, backup);
+    while (server.calls.rotate === 0) await tick();
+
+    let settled = false;
+    const otherTab = km.storeInIndexedDB(oldPair, 'A', otherTabCounter).then((r) => { settled = true; return r; });
+    for (let i = 0; i < 20; i++) await tick();
+    assert.strictEqual(settled, false);
+
+    release();
+    const outcome = await rotating;
+    assert.strictEqual(outcome.status, 'rekey-pending');
+    assert.strictEqual(await otherTab, null);
+});
+
+test('Recover flow: the backup seen by the failed unlock is what the rotate is prepared from', async () => {
+    const { server: locked } = await newAccountKey(OTHER);
+    const { server: repaired } = await newAccountKey(PASSWORD);
+    const state = { backup: locked };
+    const server = fakeServer(state);
+
+    const result = await crypt.recoverEncryptionAfterPasswordReset(PASSWORD, {
+        getKeys: server.getKeys,
+        userId: 'A',
+        counter: await km.getKeyCounter(),
+    });
+    assert.strictEqual(result.status, 'regeneration-required');
+    assert.strictEqual(result.serverPublicKey, locked.public_key);
+    assert.strictEqual(result.serverWrappedKey, locked.wrapped_private_key);
+
+    // Another device repairs the backup before the user confirms; the server refuses a stale rotate.
+    state.backup = repaired;
+    state.rotateError = apiError(409, 'key_backup_changed');
+    const outcome = await lockedRotate(server, {
+        public_key: result.serverPublicKey,
+        wrapped_private_key: result.serverWrappedKey,
+    });
+    assert.strictEqual(outcome.status, 'backup-changed');
+    assert.strictEqual(server.calls.rotated[0].body.previous_wrapped_private_key, locked.wrapped_private_key);
+    assert.strictEqual(await km.hasLocalKey('A'), false);
+});

@@ -13,16 +13,9 @@ import * as modal from '../components/modal.js';
 import { navigate } from '../app.js';
 import {
     recoverEncryptionAfterPasswordReset,
-    regenerateEncryptionKeysAfterReset,
+    regenerateKeysUnderLock,
     getKeyCounter,
-    keepMatchingLocalKey,
 } from '../crypto/index.js';
-import {
-    withKeyLock,
-    keyLocksAvailable,
-    storeInIndexedDBHoldingLock,
-    addUserIdToStoredKeyHoldingLock,
-} from '../crypto/keyManager.js';
 import { checkAndPerformRekeys } from '../crypto/rekey.js';
 import { changePasswordWithBackup } from '../crypto/passwordChange.js';
 import { describeRecoveryOutcome, describeRegenerationOutcome, describePendingStatus } from '../crypto/recoveryOutcome.js';
@@ -569,7 +562,7 @@ async function handleRecovery(event) {
 
         if (result.status === 'regeneration-required') {
             awaitingConfirmation = true;
-            confirmRegeneration(password);
+            confirmRegeneration(password, backupFromResult(result));
             return;
         }
 
@@ -589,11 +582,18 @@ async function handleRecovery(event) {
     }
 }
 
+/** The backup a failed unlock observed, or null when the result does not carry one. */
+function backupFromResult(result) {
+    return result.serverPublicKey && result.serverWrappedKey
+        ? { public_key: result.serverPublicKey, wrapped_private_key: result.serverWrappedKey }
+        : null;
+}
+
 /**
  * Ask for explicit consent before replacing the account keys.
  * @param {string} password - held until the user confirms or cancels
  */
-function confirmRegeneration(password) {
+function confirmRegeneration(password, previousBackup) {
     heldRecoveryPassword = password;
     regenerationModalOpen = true;
 
@@ -632,7 +632,7 @@ function confirmRegeneration(password) {
                     const heldPassword = heldRecoveryPassword;
                     heldRecoveryPassword = null;
                     regenerationModalOpen = false;
-                    runRegeneration(heldPassword);
+                    runRegeneration(heldPassword, previousBackup);
                 },
             },
         ],
@@ -648,8 +648,9 @@ function confirmRegeneration(password) {
 /**
  * Rotate keys after explicit consent and report exactly what happened.
  * @param {string} password
+ * @param {{public_key: string, wrapped_private_key: string}|null} previousBackup - what the failed unlock saw
  */
-async function runRegeneration(password) {
+async function runRegeneration(password, previousBackup) {
     showRecoveryResult({
         tone: 'info',
         title: 'Generating new keys…',
@@ -657,47 +658,15 @@ async function runRegeneration(password) {
     });
     try {
         const userId = getUser()?.id;
-        if (!keyLocksAvailable()) {
+        // The backup the failed unlock saw, not a fresh read: a backup repaired since then gives backup-changed.
+        const outcome = await regenerateKeysUnderLock(password, { userId, previousBackup });
+        if (outcome.unavailable) {
             showRecoveryResult({
                 tone: 'info',
                 title: 'Nothing was changed',
                 detail: 'This browser cannot safely coordinate key changes between tabs, so no new keys were created.',
             });
             return;
-        }
-        let outcome;
-        try {
-            // The lock is held from the local-record check through the rotate and the local store.
-            outcome = await withKeyLock(async () => {
-                const counter = await getKeyCounter();
-                // The rotation is only accepted against the backup it was prepared from.
-                let previousBackup = null;
-                try {
-                    previousBackup = await getKeysOrNull({ 'X-Expected-User-ID': userId });
-                } catch (error) {
-                    console.error('Failed to read the key backup before regenerating:', error);
-                }
-                if (previousBackup && previousBackup.public_key) {
-                    const local = await keepMatchingLocalKey(userId, previousBackup.public_key, counter, {
-                        addUserIdToStoredKey: addUserIdToStoredKeyHoldingLock,
-                    });
-                    if (local.status === 'kept') {
-                        return { kept: true };
-                    }
-                    if (local.status !== 'none') {
-                        return { failed: true };
-                    }
-                }
-                return regenerateEncryptionKeysAfterReset(password, {
-                    previousBackup,
-                    counter,
-                    userId,
-                    storeInIndexedDB: storeInIndexedDBHoldingLock,
-                });
-            });
-        } catch (error) {
-            console.error('Key regeneration failed:', error);
-            outcome = { failed: true };
         }
         password = null;
         if (outcome.kept) {
