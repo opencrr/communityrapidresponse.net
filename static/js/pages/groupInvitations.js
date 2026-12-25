@@ -3,7 +3,7 @@
  * Shows pending group invitations for the current user with accept/decline actions.
  */
 
-import { listMyInvitations, respondToInvitation } from '../api/groups.js';
+import { listMyInvitations, respondToInvitation, invitationResponseBody } from '../api/groups.js';
 import toast from '../components/toast.js';
 import { escapeHtml } from '../utils/html.js';
 
@@ -119,7 +119,7 @@ async function handleInvitationResponse(invitationId, action) {
     if (buttons) buttons.forEach(btn => btn.disabled = true);
 
     try {
-        await respondToInvitation(invitationId, { action });
+        await respondToInvitation(invitationId, invitationResponseBody(action));
         toast.success(action === 'accept' ? 'Invitation accepted! You are now a group member.' : 'Invitation declined.');
 
         // Remove the card

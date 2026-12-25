@@ -1209,8 +1209,13 @@ func (h *GroupHandler) RespondToInvitation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if req.Accept == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Accept field is required")
+		return
+	}
+
 	// Decline: simple status update, no membership change.
-	if !req.Accept {
+	if !*req.Accept {
 		if _, err := h.groupRepo.DeclineInvitation(r.Context(), invitationID, claims.UserID); err != nil {
 			if errors.Is(err, database.ErrInvitationNotFound) {
 				writeError(w, http.StatusNotFound, "not_found", "Invitation not found")

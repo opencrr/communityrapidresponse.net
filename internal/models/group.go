@@ -166,7 +166,7 @@ type CreateGroupInvitationRequest struct {
 
 // RespondToGroupInvitationRequest is the request body for accepting/declining a group invitation.
 type RespondToGroupInvitationRequest struct {
-	Accept bool `json:"accept"`
+	Accept *bool `json:"accept"`
 }
 
 // CreateGroupSignalGroupRequest is the request body for creating a signal group under a group.
