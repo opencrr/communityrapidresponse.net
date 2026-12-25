@@ -32,8 +32,7 @@ test.describe('Home page', () => {
         await page.goto('/');
 
         // Wait for the landing hero section to become visible, confirming the page has rendered.
-        await page.locator('.landing-hero').waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
-        await page.waitForTimeout(500);
+        await expect(page.locator('.landing-hero')).toBeVisible();
 
         // Uncaught exceptions (e.g. the H01 ReferenceError) always fail the test.
         expect(pageErrors).toHaveLength(0);

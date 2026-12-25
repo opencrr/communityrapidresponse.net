@@ -1,8 +1,8 @@
 export function render(container) {
     container.innerHTML = `
         <section class="landing-hero">
-            <h1>Choose who sees your Signal invite links.</h1>
             <p class="eyebrow">Infrastructure for organizers</p>
+            <h1>Choose who sees your Signal invite links.</h1>
             <p class="lead">Community Rapid Response helps you organize Signal groups in your area. People can confirm an address with a mailed postcard, and group admins set who can see each invite link here.</p>
             <div class="actions">
                 <a href="/register" class="btn btn--primary btn--lg" data-link>Get started</a>
@@ -60,7 +60,7 @@ export function render(container) {
             <ul>
                 <li>We do not write your street address to our database. Our mailing provider receives your full address, to check it and mail the card. Mapbox receives your street, city, state and ZIP code, but not the separate apartment or unit field, to find your area. If your area is new to the platform, we may also look up place names, such as your city and state, with OpenStreetMap. Each service handles what it receives under its own policy.</li>
                 <li>What we keep includes: your username and email, a hash of your password, two-factor login data, the areas you verified, your groups and activity in them, and security logs with IP address and browser details, kept for 90 days. We also keep a backup of your private encryption key, encrypted using your password. Your browser also keeps a copy. Logging out removes it; closing the page or letting your session expire may not.</li>
-                <li>Open source: the application's code is public. <a href="https://github.com/opencrr/communityrapidresponse.net" target="_blank" rel="noopener noreferrer" data-link>Read the code</a>. Then <a href="/about" data-link>How we handle your data</a> and <a href="/privacy" data-link>Privacy policy</a>.</li>
+                <li>Open source: the application's code is public. <a href="https://github.com/opencrr/communityrapidresponse.net" target="_blank" rel="noopener noreferrer">Read the code</a>. <a href="/about" data-link>How we handle your data</a> and <a href="/privacy" data-link>Privacy policy</a>.</li>
             </ul>
         </section>
 

@@ -593,6 +593,7 @@ ul, ol {
 .btn--lg {
     padding: var(--space-3) var(--space-6);
     font-size: var(--font-size-lg);
+    min-height: 44px;
 }
 
 .btn--block {
@@ -1864,8 +1865,12 @@ ul, ol {
 .landing-hero {
     background: var(--color-gray-50);
     padding: var(--space-12) var(--space-4);
+}
+
+.landing-hero > * {
     max-width: 640px;
-    margin: 0 auto;
+    margin-left: 0;
+    margin-right: auto;
 }
 
 .landing-hero h1 {
@@ -1875,7 +1880,7 @@ ul, ol {
 }
 
 .landing-hero .eyebrow {
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-base);
     color: var(--color-gray-500);
     margin-bottom: var(--space-2);
 }
@@ -1895,7 +1900,7 @@ ul, ol {
 }
 
 .landing-hero .disclaimer {
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-base);
     color: var(--color-gray-500);
 }
 
@@ -1917,7 +1922,7 @@ ul, ol {
 
 .landing-steps ol {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    grid-template-columns: 1fr;
     gap: var(--space-8);
     list-style: decimal;
     padding-left: var(--space-6);
@@ -1940,10 +1945,14 @@ ul, ol {
 }
 
 .landing-verify {
-    padding: var(--space-12) var(--space-4);
     background: var(--color-gray-50);
+    padding: var(--space-12) var(--space-4);
+}
+
+.landing-verify > * {
     max-width: var(--max-width);
-    margin: 0 auto;
+    margin-left: auto;
+    margin-right: auto;
 }
 
 .landing-verify .two-column {
@@ -2008,10 +2017,14 @@ ul, ol {
 }
 
 .landing-privacy {
-    padding: var(--space-12) var(--space-4);
-    max-width: var(--max-width);
-    margin: 0 auto;
     background: var(--color-gray-50);
+    padding: var(--space-12) var(--space-4);
+}
+
+.landing-privacy > * {
+    max-width: var(--max-width);
+    margin-left: auto;
+    margin-right: auto;
 }
 
 .landing-privacy ul {
@@ -2044,11 +2057,15 @@ ul, ol {
 }
 
 .landing-cta {
-    padding: var(--space-12) var(--space-4);
     background: var(--color-gray-50);
     text-align: center;
+    padding: var(--space-12) var(--space-4);
+}
+
+.landing-cta > * {
     max-width: var(--max-width);
-    margin: 0 auto;
+    margin-left: auto;
+    margin-right: auto;
 }
 
 .landing-cta .actions {
@@ -2059,17 +2076,19 @@ ul, ol {
     margin-top: var(--space-6);
 }
 
-@media (max-width: 768px) {
-    .landing-hero h1 {
-        font-size: var(--font-size-3xl);
-    }
-
+@media (min-width: 768px) {
     .landing-steps ol {
-        grid-template-columns: 1fr;
+        grid-template-columns: repeat(3, 1fr);
     }
 
     .landing-verify .two-column {
-        grid-template-columns: 1fr;
+        grid-template-columns: repeat(2, 1fr);
+    }
+}
+
+@media (max-width: 768px) {
+    .landing-hero h1 {
+        font-size: var(--font-size-3xl);
     }
 }
 
