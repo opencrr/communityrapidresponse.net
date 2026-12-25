@@ -9,6 +9,7 @@ import { getPrivateKey, decryptSecret, encryptForMembers } from '../crypto/index
 import { recipientPublicKeyMap } from '../crypto/rekey.js';
 import { getOwnerGroupPublicKeys, reportUndecryptable } from '../api/encryption.js';
 import { navigate } from '../app.js';
+import { parseInviteToken, joinAndOpen, joinErrorMessage, inviteUrl, inviteUseText, inviteCreatedText } from '../utils/inviteLink.js';
 import { escapeHtml, safeUrl } from '../utils/html.js';
 import { getMemberRoleBadge } from '../utils/roles.js';
 import toast from '../components/toast.js';
@@ -140,7 +141,7 @@ async function renderGroupDetail(container, group) {
                                     Have an invite link? Enter it below to join this group.
                                 </p>
                                 <div style="display: flex; gap: var(--space-2); max-width: 500px; margin: 0 auto;">
-                                    <input type="text" class="form-input" id="invite-token-input" placeholder="Paste invite token..." style="flex: 1;">
+                                    <input type="text" class="form-input" id="invite-token-input" placeholder="Paste invite link or code..." style="flex: 1;">
                                     <button class="btn btn--primary" id="join-via-link-btn">Join</button>
                                 </div>
                             </div>
@@ -209,22 +210,18 @@ function bindEvents(container, group) {
     if (joinBtn) {
         joinBtn.addEventListener('click', async () => {
             const tokenInput = container.querySelector('#invite-token-input');
-            const token = tokenInput?.value?.trim();
+            const token = parseInviteToken(tokenInput?.value);
             if (!token) {
-                toast.error('Please enter an invite token');
+                toast.error('Please enter an invite link or code');
                 return;
             }
             joinBtn.disabled = true;
             joinBtn.textContent = 'Joining...';
             try {
-                await joinViaLink(token);
+                await joinAndOpen(token, { joinViaLink, navigate });
                 toast.success('You have joined the group!');
-                // Re-render to show member content
-                const updatedGroup = await getGroup(group.id);
-                const main = document.getElementById('main');
-                if (main) await renderGroupDetail(main, updatedGroup);
             } catch (error) {
-                toast.error(error.data?.message || error.message || 'Failed to join group');
+                toast.error(joinErrorMessage(error));
                 joinBtn.disabled = false;
                 joinBtn.textContent = 'Join';
             }
@@ -645,11 +642,10 @@ async function loadInviteLinks(groupId) {
                     ${links.map(link => `
                         <div style="display: flex; justify-content: space-between; align-items: center; padding: var(--space-2) 0; border-bottom: 1px solid var(--color-gray-100);">
                             <div>
-                                <code style="font-size: var(--font-size-sm); background: var(--color-gray-100); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm);">${escapeHtml(link.token)}</code>
-                                ${link.label ? `<span style="margin-left: var(--space-2); color: var(--color-gray-500); font-size: var(--font-size-sm);">${escapeHtml(link.label)}</span>` : ''}
-                                ${link.max_uses ? `<span style="margin-left: var(--space-2); font-size: var(--font-size-xs); color: var(--color-gray-400);">${link.use_count || 0}/${link.max_uses} uses</span>` : ''}
+                                <span style="font-size: var(--font-size-sm); color: var(--color-gray-500);">${escapeHtml(inviteCreatedText(link))}</span>
+                                <span style="margin-left: var(--space-2); font-size: var(--font-size-xs); color: var(--color-gray-400);">${escapeHtml(inviteUseText(link))}</span>
                             </div>
-                            <button class="btn btn--sm btn--secondary copy-link-btn" data-link="${escapeHtml(link.token)}">Copy</button>
+                            <button class="btn btn--sm btn--secondary copy-link-btn" data-link="${escapeHtml(inviteUrl(link.token))}">Copy</button>
                         </div>
                     `).join('')}
                 </div>

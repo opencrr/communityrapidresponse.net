@@ -25,6 +25,7 @@ import { navigate } from '../app.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
 import { escapeHtml } from '../utils/html.js';
+import { inviteUrl, inviteUseText, inviteCreatedText } from '../utils/inviteLink.js';
 
 let currentGroup = null;
 
@@ -372,10 +373,6 @@ async function loadInviteLinksTab(groupId) {
         section.innerHTML = `
             <h3 style="font-weight: 600; margin-bottom: var(--space-4);">Create Invite Link</h3>
             <div style="display: flex; gap: var(--space-3); flex-wrap: wrap; align-items: flex-end;">
-                <div class="form-group" style="flex: 1; min-width: 200px; margin-bottom: 0;">
-                    <label class="form-label" for="link-label">Label (optional)</label>
-                    <input type="text" class="form-input" id="link-label" placeholder="e.g. For neighbors">
-                </div>
                 <div class="form-group" style="width: 120px; margin-bottom: 0;">
                     <label class="form-label" for="link-max-uses">Max Uses</label>
                     <input type="number" class="form-input" id="link-max-uses" min="1" placeholder="Unlimited">
@@ -394,7 +391,6 @@ async function loadInviteLinksTab(groupId) {
         const createLinkBtn = document.getElementById('create-link-btn');
         if (createLinkBtn) {
             createLinkBtn.addEventListener('click', async () => {
-                const label = document.getElementById('link-label')?.value?.trim() || undefined;
                 const maxUsesValue = document.getElementById('link-max-uses')?.value;
                 const maxUses = maxUsesValue ? parseInt(maxUsesValue, 10) : undefined;
 
@@ -402,7 +398,6 @@ async function loadInviteLinksTab(groupId) {
                 createLinkBtn.textContent = 'Creating...';
                 try {
                     const linkData = {};
-                    if (label) linkData.label = label;
                     if (maxUses && maxUses > 0) linkData.max_uses = maxUses;
                     await createInviteLink(groupId, linkData);
                     toast.success('Invite link created');
@@ -435,13 +430,10 @@ function renderInviteLinksList(links) {
                 ${links.map(link => `
                     <div style="display: flex; justify-content: space-between; align-items: center; padding: var(--space-2) 0; border-bottom: 1px solid var(--color-gray-100);">
                         <div>
-                            <code style="font-size: var(--font-size-sm); background: var(--color-gray-100); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm);">${escapeHtml(link.token)}</code>
-                            ${link.label ? `<span style="margin-left: var(--space-2); color: var(--color-gray-500); font-size: var(--font-size-sm);">${escapeHtml(link.label)}</span>` : ''}
-                            <span style="margin-left: var(--space-2); font-size: var(--font-size-xs); color: var(--color-gray-400);">
-                                ${link.max_uses ? `${link.use_count || 0}/${link.max_uses} uses` : 'Unlimited'}
-                            </span>
+                            <span style="font-size: var(--font-size-sm); color: var(--color-gray-500);">${escapeHtml(inviteCreatedText(link))}</span>
+                            <span style="margin-left: var(--space-2); font-size: var(--font-size-xs); color: var(--color-gray-400);">${escapeHtml(inviteUseText(link))}</span>
                         </div>
-                        <button class="btn btn--sm btn--secondary copy-link-btn" data-link="${escapeHtml(link.token)}">Copy</button>
+                        <button class="btn btn--sm btn--secondary copy-link-btn" data-link="${escapeHtml(inviteUrl(link.token))}">Copy</button>
                     </div>
                 `).join('')}
             </div>
