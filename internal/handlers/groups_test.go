@@ -1306,6 +1306,11 @@ func TestGroupHandler_JoinViaLink_GraduationTrigger(t *testing.T) {
 	member2 := suite.createTestUser("grpjoin_grad_m2", models.TierVouched, false)
 	member2.VouchVerified = true
 	region := suite.createTestRegion("GrpJoinGradRegion", models.RegionTypeCity, nil)
+	for _, id := range []string{admin.ID, member1.ID, member2.ID} {
+		if _, err := suite.db.ExecContext(context.Background(), "UPDATE users SET postcard_verified = TRUE WHERE id = ?", id); err != nil {
+			t.Fatalf("Failed to mark user postcard verified: %v", err)
+		}
+	}
 
 	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
 	_ = suite.regionRepo.AddUserToRegion(ctx, member1.ID, region.ID, false)

@@ -1041,12 +1041,17 @@ func (r *GroupRepository) JoinViaInviteLink(ctx context.Context, token, userID s
 			return ErrGroupAlreadyMember
 		}
 
+		founding, err := foundingFlagTx(ctx, tx, link.GroupID)
+		if err != nil {
+			return err
+		}
+
 		// Insert membership BEFORE incrementing use_count, so a duplicate-member
 		// race (unique key) or FK error rolls back the increment.
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
-			 VALUES (?, ?, ?, FALSE, FALSE, ?)`,
-			uuid.New().String(), link.GroupID, userID, time.Now().UTC(),
+			 VALUES (?, ?, ?, FALSE, ?, ?)`,
+			uuid.New().String(), link.GroupID, userID, founding, time.Now().UTC(),
 		); err != nil {
 			if strings.Contains(err.Error(), "Duplicate entry") {
 				return ErrGroupAlreadyMember
@@ -1105,11 +1110,16 @@ func (r *GroupRepository) JoinGroupTransactional(ctx context.Context, groupID, u
 			return ErrGroupAlreadyMember
 		}
 
+		founding, err := foundingFlagTx(ctx, tx, groupID)
+		if err != nil {
+			return err
+		}
+
 		// Insert membership.
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
-			 VALUES (?, ?, ?, FALSE, FALSE, ?)`,
-			uuid.New().String(), groupID, userID, time.Now().UTC(),
+			 VALUES (?, ?, ?, FALSE, ?, ?)`,
+			uuid.New().String(), groupID, userID, founding, time.Now().UTC(),
 		); err != nil {
 			if strings.Contains(err.Error(), "Duplicate entry") {
 				return ErrGroupAlreadyMember
@@ -1405,10 +1415,15 @@ func (r *GroupRepository) AcceptInvitation(ctx context.Context, invitationID, us
 			return fmt.Errorf("mark invitation accepted: %w", err)
 		}
 
+		founding, err := foundingFlagTx(ctx, tx, invitation.GroupID)
+		if err != nil {
+			return err
+		}
+
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
-			 VALUES (?, ?, ?, FALSE, FALSE, ?)`,
-			uuid.New().String(), invitation.GroupID, userID, now,
+			 VALUES (?, ?, ?, FALSE, ?, ?)`,
+			uuid.New().String(), invitation.GroupID, userID, founding, now,
 		); err != nil {
 			if strings.Contains(err.Error(), "Duplicate entry") {
 				return ErrGroupAlreadyMember
@@ -1436,100 +1451,123 @@ func (r *GroupRepository) AcceptInvitation(ctx context.Context, invitationID, us
 // Graduation
 // =============================================================================
 
-// CheckAndGraduate checks if a provisional group has met its founding threshold
-// and graduates it to active status, promoting founding members to admin.
+// foundingFlagTx locks the group row and reports whether members joining now
+// are founding members (the group is still provisional). The lock serializes
+// joins with graduation.
+func foundingFlagTx(ctx context.Context, tx *sql.Tx, groupID string) (bool, error) {
+	var status string
+	err := tx.QueryRowContext(ctx, "SELECT status FROM `groups` WHERE id = ? FOR UPDATE", groupID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrGroupNotFound
+	}
+	if err != nil {
+		return false, fmt.Errorf("select group status for update: %w", err)
+	}
+	return status == string(models.GroupStatusProvisional), nil
+}
+
+// CheckAndGraduate checks if a provisional group has enough postcard-verified
+// members to meet its founding threshold and graduates it to active status,
+// promoting its verified founding members to admin.
 // Returns true if the group was graduated, false if no action was taken.
 func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) (bool, error) {
-	group, err := r.GetByID(ctx, groupID)
-	if err != nil {
-		return false, err
-	}
-
-	if group.Status != models.GroupStatusProvisional {
-		return false, nil
-	}
-
-	threshold, err := r.GetFoundingThreshold(ctx, groupID)
-	if err != nil {
-		return false, fmt.Errorf("get founding threshold: %w", err)
-	}
-
-	memberCount, err := r.GetMemberCount(ctx, groupID)
-	if err != nil {
-		return false, fmt.Errorf("get member count: %w", err)
-	}
-
-	if memberCount < threshold {
-		return false, nil
-	}
-
-	err = r.db.Transaction(ctx, func(tx *sql.Tx) error {
-		// Graduate the group
-		result, err := tx.ExecContext(ctx,
-			"UPDATE `groups` SET status = 'active', graduated_at = NOW() WHERE id = ? AND status = 'provisional'",
-			groupID,
-		)
-		if err != nil {
-			return fmt.Errorf("graduate group: %w", err)
+	graduated := false
+	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		var status string
+		var groupThreshold sql.NullInt64
+		err := tx.QueryRowContext(ctx,
+			"SELECT status, founding_threshold FROM `groups` WHERE id = ? FOR UPDATE", groupID,
+		).Scan(&status, &groupThreshold)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrGroupNotFound
 		}
-
-		rowsAffected, err := result.RowsAffected()
 		if err != nil {
-			return fmt.Errorf("check rows affected: %w", err)
+			return fmt.Errorf("select group for update: %w", err)
 		}
-		if rowsAffected == 0 {
-			// Another goroutine already graduated this group
+		if status != string(models.GroupStatusProvisional) {
 			return nil
 		}
 
-		// Get founding members before promoting them
-		rows, err := tx.QueryContext(ctx,
-			"SELECT user_id FROM group_members WHERE group_id = ? AND is_founding_member = TRUE",
-			groupID,
-		)
+		var threshold int
+		if groupThreshold.Valid {
+			threshold = int(groupThreshold.Int64)
+		} else {
+			var value string
+			err := tx.QueryRowContext(ctx,
+				"SELECT config_value FROM platform_config WHERE config_key = ?", "group_founding_threshold",
+			).Scan(&value)
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("get default founding threshold: %w",
+					fmt.Errorf("platform config key not found: %s", "group_founding_threshold"))
+			}
+			if err != nil {
+				return fmt.Errorf("get default founding threshold: %w", err)
+			}
+			threshold, err = strconv.Atoi(value)
+			if err != nil {
+				return fmt.Errorf("get founding threshold: invalid founding threshold value: %w", err)
+			}
+		}
+
+		rows, err := tx.QueryContext(ctx, `
+			SELECT gm.user_id, gm.is_founding_member
+			FROM group_members gm
+			JOIN users u ON u.id = gm.user_id
+			WHERE gm.group_id = ? AND u.postcard_verified = TRUE
+		`, groupID)
 		if err != nil {
-			return fmt.Errorf("get founding members: %w", err)
+			return fmt.Errorf("get verified members: %w", err)
 		}
 		defer func() { _ = rows.Close() }()
 
+		verifiedCount := 0
 		var foundingUserIDs []string
 		for rows.Next() {
 			var uid string
-			if err := rows.Scan(&uid); err != nil {
-				return fmt.Errorf("scan founding member: %w", err)
+			var founding bool
+			if err := rows.Scan(&uid, &founding); err != nil {
+				return fmt.Errorf("scan verified member: %w", err)
 			}
-			foundingUserIDs = append(foundingUserIDs, uid)
+			verifiedCount++
+			if founding {
+				foundingUserIDs = append(foundingUserIDs, uid)
+			}
 		}
 		if err := rows.Err(); err != nil {
-			return fmt.Errorf("iterate founding members: %w", err)
+			return fmt.Errorf("iterate verified members: %w", err)
 		}
 		_ = rows.Close()
 
-		// Promote founding members to admin
-		_, err = tx.ExecContext(ctx,
-			"UPDATE group_members SET is_admin = TRUE WHERE group_id = ? AND is_founding_member = TRUE",
-			groupID,
-		)
-		if err != nil {
-			return fmt.Errorf("promote founding members: %w", err)
+		if verifiedCount < threshold {
+			return nil
 		}
 
-		// Insert membership placeholders for each promoted user (now admin tier)
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE `groups` SET status = 'active', graduated_at = NOW() WHERE id = ?", groupID,
+		); err != nil {
+			return fmt.Errorf("graduate group: %w", err)
+		}
+
 		secretRepo := NewEncryptedSecretRepository(r.db)
 		for _, userID := range foundingUserIDs {
+			if _, err := tx.ExecContext(ctx,
+				"UPDATE group_members SET is_admin = TRUE WHERE group_id = ? AND user_id = ?",
+				groupID, userID,
+			); err != nil {
+				return fmt.Errorf("promote founding member %s: %w", userID, err)
+			}
 			if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
 				return fmt.Errorf("insert membership placeholders for user %s: %w", userID, err)
 			}
 		}
 
+		graduated = true
 		return nil
 	})
-
 	if err != nil {
 		return false, err
 	}
-
-	return true, nil
+	return graduated, nil
 }
 
 // =============================================================================
