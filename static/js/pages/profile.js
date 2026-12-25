@@ -752,7 +752,7 @@ async function handleDeleteAccount() {
     const contentHtml = `
         ${warningsHtml}
         <p style="margin-bottom: 1rem;">
-            Your account and group memberships will be deleted. Some records are kept, as described on the About page.
+            This action is <strong>permanent and cannot be undone</strong>. Your account and group memberships will be deleted. Some records are kept, as described on the About page.
         </p>
         <p style="margin-bottom: 1rem;">Enter your password to confirm:</p>
         <div class="form-group">
