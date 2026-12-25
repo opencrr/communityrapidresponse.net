@@ -5617,3 +5617,88 @@ func TestGroupHandler_CreateSignalGroup_ResidentIneligibleRecipientRejected(t *t
 		t.Errorf("Expected nothing stored, found %d signal groups", count)
 	}
 }
+
+func TestGroupHandler_NonMemberVerifiedResident_SeesResidentResourceNotChat(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	admin := suite.createTestUser("grpres_nmres_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	resident := suite.createTestUser("grpres_nmres_resident", models.TierVouched, false)
+	region := suite.createTestRegion("GrpNMResidentRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, true)
+	// The resident is postcard-verified and verified in the group's region, but is not a group member.
+	_ = suite.regionRepo.AddUserToRegion(ctx, resident.ID, region.ID, false)
+	if _, err := suite.db.ExecContext(ctx, "UPDATE users SET postcard_verified = TRUE WHERE id = ?", resident.ID); err != nil {
+		t.Fatalf("Failed to mark resident postcard verified: %v", err)
+	}
+	resident.PostcardVerified = true
+
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "NM Resident Group",
+		Visibility: "listed",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create group failed: %v", err)
+	}
+	if _, err := suite.db.ExecContext(ctx, "UPDATE `groups` SET status = 'active', visibility = 'listed', graduated_at = NOW() WHERE id = ?", group.ID); err != nil {
+		t.Fatalf("Failed to activate group: %v", err)
+	}
+	defer suite.cleanup([]string{admin.ID, resident.ID}, []string{region.ID}, []string{group.ID})
+
+	if _, err := suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "Resident Resource", URL: "https://resident.example.com", AccessTier: "resident",
+	}); err != nil {
+		t.Fatalf("CreateResource failed: %v", err)
+	}
+	if _, err := suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "Member Resource", URL: "https://member.example.com", AccessTier: "member",
+	}); err != nil {
+		t.Fatalf("CreateResource failed: %v", err)
+	}
+	for name, tier := range map[string]models.AccessTier{"NM Resident Chat": models.AccessTierResident, "NM Open Chat": models.AccessTierOpen} {
+		sg := &models.SignalGroup{OwnerGroupID: &group.ID, GroupName: name, AccessTier: tier, CreatedBy: &admin.ID}
+		if err := suite.signalGroupRepo.CreateForOwnerGroup(ctx, sg); err != nil {
+			t.Fatalf("Failed to create signal group: %v", err)
+		}
+	}
+
+	newReq := func(path string) *http.Request {
+		req := httptest.NewRequest("GET", path, nil)
+		q := req.URL.Query()
+		q.Set("id", group.ID)
+		req.URL.RawQuery = q.Encode()
+		return req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(resident)))
+	}
+
+	rec := httptest.NewRecorder()
+	suite.handler.ListResources(rec, newReq("/api/v1/groups/"+group.ID+"/resources"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ListResources expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resResp map[string][]models.GroupResource
+	_ = json.NewDecoder(rec.Body).Decode(&resResp)
+	if len(resResp["resources"]) != 1 || resResp["resources"][0].AccessTier != models.AccessTierResident {
+		t.Errorf("Expected exactly the Resident resource, got %+v", resResp["resources"])
+	}
+
+	rec = httptest.NewRecorder()
+	suite.handler.ListSignalGroups(rec, newReq("/api/v1/groups/"+group.ID+"/signal-groups"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ListSignalGroups expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var sgResp map[string]interface{}
+	_ = json.NewDecoder(rec.Body).Decode(&sgResp)
+	sgs, ok := sgResp["signal_groups"].([]interface{})
+	if !ok {
+		t.Fatalf("Expected signal_groups array, got %v", sgResp)
+	}
+	if len(sgs) != 1 {
+		t.Fatalf("Expected only the open chat for a non-member resident, got %d chats", len(sgs))
+	}
+	if body := rec.Body.String(); strings.Contains(body, "NM Resident Chat") || !strings.Contains(body, "NM Open Chat") {
+		t.Errorf("Resident chat must be hidden and open chat visible: %s", body)
+	}
+}
