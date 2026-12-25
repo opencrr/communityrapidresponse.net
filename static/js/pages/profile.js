@@ -21,6 +21,7 @@ import { changePasswordWithBackup } from '../crypto/passwordChange.js';
 import { describeRecoveryOutcome, describeRegenerationOutcome, describePendingStatus } from '../crypto/recoveryOutcome.js';
 import { getKeys, getKeyStatus } from '../api/encryption.js';
 import { escapeHtml } from '../utils/html.js';
+import { mountEncryptionKeysSection } from './encryptionKeysSection.js';
 
 // Password held only while the key-regeneration confirmation is open; cleared on every exit path.
 let heldRecoveryPassword = null;
@@ -96,6 +97,8 @@ export async function render(container) {
                     ${renderRegionsSection(regions)}
                 </section>
 
+                <section class="profile-section hidden" id="encryption-keys-section"></section>
+
                 <section class="profile-section">
                     <h2>Account Settings</h2>
                     ${renderSettingsSection()}
@@ -105,6 +108,7 @@ export async function render(container) {
     `;
 
     bindEventHandlers();
+    await mountEncryptionKeysSection(container.querySelector('#encryption-keys-section'));
     await refreshPendingStatus();
 }
 
@@ -656,7 +660,7 @@ async function runRegeneration(password) {
         const result = await regenerateEncryptionKeysAfterReset(password, { previousBackup, counter });
         password = null;
         showRecoveryResult(describeRegenerationOutcome(result));
-        if (result.status !== 'failure') {
+        if (result.status === 'rekey-pending') {
             closeRecoveryForm();
         }
         await refreshPendingStatus();

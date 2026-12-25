@@ -103,7 +103,7 @@ export function describeRegenerationOutcome(result) {
             detail: 'Your new keys are saved in this browser and backed up with your current password. Encrypted links stay unavailable until another eligible member re-shares access with your new keys.',
         };
     }
-    if (result?.status === 'failure') {
+    if (result?.status === 'failure' || result?.status === 'invalid-password' || result?.status === 'backup-changed') {
         return {
             tone: 'error',
             title: 'New keys were not created',

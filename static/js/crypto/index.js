@@ -12,6 +12,7 @@ import {
     clearLocalKeysIf,
     loadUnboundFromIndexedDB,
     addUserIdToStoredKey,
+    readOwnOrUnboundKey,
     getKeyCounter,
     exportPublicKey,
     backupPrivateKey,
@@ -429,7 +430,8 @@ export async function recoverEncryptionAfterPasswordReset(password, deps = {}) {
  * @param {string} newPassword - the account's current password (also wraps the new backup)
  * @param {object} [deps] - optional injected rotateKeys/loadFromIndexedDB/storeInIndexedDB (for tests);
  *   previousBackup is the server backup ({public_key, wrapped_private_key}) the caller fetched
- * @returns {Promise<{status: string, message: string, localStored: boolean, partial: boolean}>}
+ * @returns {Promise<{status: string, message: string, localStored: boolean, partial: boolean}>} status is
+ *   rekey-pending, invalid-password (403 invalid_password), backup-changed (409 key_backup_changed) or failure
  */
 export async function regenerateEncryptionKeysAfterReset(newPassword, deps = {}) {
     const rotateKeys = deps.rotateKeys || encryptionAPI.rotateKeys;
@@ -482,8 +484,11 @@ export async function regenerateEncryptionKeysAfterReset(newPassword, deps = {})
 
             const refusal = keyWriteRefusalMessage(err);
             if (refusal) {
+                const code = err.data && err.data.error;
                 return {
-                    status: 'failure',
+                    status: code === 'invalid_password' ? 'invalid-password'
+                        : code === 'key_backup_changed' ? 'backup-changed'
+                            : 'failure',
                     message: refusal,
                     localStored: !!oldKeypair,
                     partial: false
@@ -554,8 +559,137 @@ export async function regenerateEncryptionKeysAfterReset(newPassword, deps = {})
     }
 }
 
+/**
+ * Find this account's local key record (no user id, or this user's id) and keep it when its pair
+ * matches `publicKey`. A record with no user id gets this user's id, under the counter rule.
+ *
+ * Statuses: kept (counter is the value after any write), none (no such record, or it does not match),
+ * read-failed (the record could not be read), write-failed (the user id could not be added).
+ *
+ * @param {string} userId
+ * @param {string} publicKey - base64 public key from the server backup
+ * @param {number} counter - read before the first request
+ * @param {object} [deps] - injectable readOwnOrUnboundKey/addUserIdToStoredKey. A caller that holds the key
+ *   lock passes the HoldingLock variant of addUserIdToStoredKey.
+ * @returns {Promise<{status: string, counter: number}>}
+ */
+export async function keepMatchingLocalKey(userId, publicKey, counter, deps = {}) {
+    const readRecord = deps.readOwnOrUnboundKey || readOwnOrUnboundKey;
+    const addUserId = deps.addUserIdToStoredKey || addUserIdToStoredKey;
+
+    let record;
+    try {
+        record = await readRecord(userId);
+    } catch (err) {
+        console.error('Failed to read the stored key:', err);
+        return { status: 'read-failed', counter };
+    }
+    if (!record || !await verifyAccountKeyIdentity(record.publicKey, record.privateKey, publicKey)) {
+        return { status: 'none', counter };
+    }
+    if (record.hasUserId) {
+        return { status: 'kept', counter };
+    }
+    try {
+        const next = await addUserId(userId, counter);
+        return next === null ? { status: 'write-failed', counter } : { status: 'kept', counter: next };
+    } catch (err) {
+        console.error('Failed to add the user id to the stored key:', err);
+        return { status: 'write-failed', counter };
+    }
+}
+
+/**
+ * Check whether this password opens the server key backup, and keep a working copy of the key on this
+ * device where possible. Never sends a POST or PUT and never calls unlockForUser.
+ *
+ * Statuses: restored (localStored tells whether this device now holds the key), local-key-kept (the backup
+ * does not open but a matching local key was kept), backup-locked (carries the fetched public_key and
+ * wrapped_private_key), no-backup (404), failure.
+ *
+ * @param {string} password
+ * @param {string} userId
+ * @param {object} [deps] - injectable getKeys/readOwnOrUnboundKey/addUserIdToStoredKey/storeInIndexedDB/getKeyCounter
+ * @returns {Promise<{status: string, localStored?: boolean, public_key?: string, wrapped_private_key?: string}>}
+ */
+export async function probeBackup(password, userId, deps = {}) {
+    const getKeys = deps.getKeys || encryptionAPI.getKeys;
+    const storeLocal = deps.storeInIndexedDB || storeInIndexedDB;
+    const readCounter = deps.getKeyCounter || getKeyCounter;
+
+    if (!userId) {
+        return { status: 'failure' };
+    }
+    try {
+        const counter = await readCounter();
+        let backup;
+        try {
+            backup = await getKeys(expectedUserHeaders(userId));
+        } catch (err) {
+            if (err instanceof ApiError && err.status === 404) {
+                return { status: 'no-backup' };
+            }
+            return { status: 'failure' };
+        }
+        if (!backup || !backup.public_key || !backup.wrapped_private_key) {
+            return { status: 'failure' };
+        }
+
+        let opened = null;
+        try {
+            const privateKey = await restorePrivateKey(
+                backup.wrapped_private_key, backup.key_salt, backup.key_iv, password
+            );
+            const publicKey = await importPublicKey(backup.public_key);
+            if (await verifyAccountKeyIdentity(publicKey, privateKey, backup.public_key)) {
+                opened = { publicKey, privateKey };
+            }
+        } catch {
+            opened = null;
+        }
+
+        const local = await keepMatchingLocalKey(userId, backup.public_key, counter, deps);
+        if (local.status === 'read-failed') {
+            return { status: 'failure' };
+        }
+
+        if (opened) {
+            if (local.status === 'kept') {
+                return { status: 'restored', localStored: true };
+            }
+            if (local.status === 'write-failed') {
+                return { status: 'restored', localStored: false };
+            }
+            try {
+                const next = await storeLocal(opened, userId, counter);
+                return { status: 'restored', localStored: next !== null };
+            } catch (err) {
+                console.error('Failed to store restored keys locally:', err);
+                return { status: 'restored', localStored: false };
+            }
+        }
+
+        if (local.status === 'kept') {
+            return { status: 'local-key-kept' };
+        }
+        if (local.status === 'write-failed') {
+            return { status: 'failure' };
+        }
+        return {
+            status: 'backup-locked',
+            public_key: backup.public_key,
+            wrapped_private_key: backup.wrapped_private_key,
+        };
+    } catch (err) {
+        console.error('Failed to check the encryption backup:', err);
+        return { status: 'failure' };
+    }
+}
+
 export const KEYS_LOCKED_MESSAGE = 'Your encrypted chat links could not be unlocked on this device.';
 export const ONLY_COPY_WARNING = 'Logging out will remove the only working copy of your encryption key.';
+export const BACKUP_LOCKED_MESSAGE =
+    'Your encryption backup could not be opened with this password. Go to your profile to create new encryption keys.';
 export const RELOGIN_TO_UNLOCK_MESSAGE =
     'Log out and log in again to unlock your encrypted chat links on this device.';
 

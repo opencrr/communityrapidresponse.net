@@ -68,6 +68,48 @@ async function writeKeyRecord(expectedCounter, apply) {
     });
 }
 
+const KEY_LOCK_NAME = 'crr-crypto-key';
+let injectedLocks;
+
+/**
+ * Replace the lock manager (for tests). Pass undefined to use navigator.locks again.
+ * @param {{request: Function}|null|undefined} locks - null simulates a browser without Web Locks
+ */
+export function setKeyLockManager(locks) {
+    injectedLocks = locks;
+}
+
+function lockManager() {
+    if (injectedLocks !== undefined) {
+        return injectedLocks;
+    }
+    return (typeof navigator !== 'undefined' && navigator.locks) || null;
+}
+
+/**
+ * Whether the exclusive key lock can be taken in this browser.
+ * @returns {boolean}
+ */
+export function keyLocksAvailable() {
+    return !!lockManager();
+}
+
+/**
+ * Run `fn` holding the exclusive Web Lock `crr-crypto-key`. The lock is not reentrant: code that
+ * already holds it must use the *HoldingLock store functions. Without Web Locks, `fn` runs unlocked.
+ * Clears never take this lock, so logout never waits.
+ * @template T
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export async function withKeyLock(fn) {
+    const locks = lockManager();
+    if (!locks) {
+        return fn();
+    }
+    return locks.request(KEY_LOCK_NAME, { mode: 'exclusive' }, () => fn());
+}
+
 function requireCounter(expectedCounter) {
     if (!Number.isInteger(expectedCounter)) {
         throw new Error('An expected key counter is required');
@@ -96,6 +138,17 @@ export async function getKeyCounter() {
  * @returns {Promise<number|null>} the new counter, or null if the write was refused
  */
 export async function storeInIndexedDB(keypair, userId, expectedCounter) {
+    return withKeyLock(() => storeInIndexedDBHoldingLock(keypair, userId, expectedCounter));
+}
+
+/**
+ * Same as storeInIndexedDB, for code that already holds the key lock.
+ * @param {CryptoKeyPair} keypair
+ * @param {string} userId
+ * @param {number} expectedCounter
+ * @returns {Promise<number|null>}
+ */
+export async function storeInIndexedDBHoldingLock(keypair, userId, expectedCounter) {
     if (!userId) {
         throw new Error('A user id is required to store a key');
     }
@@ -126,6 +179,26 @@ async function readKeyRecord() {
     } catch {
         return null;
     }
+}
+
+/**
+ * Read the stored key record for a user who may hold it: the record has this user's id or none.
+ * Unlike the loaders above, a read error is thrown, not hidden.
+ * @param {string} userId
+ * @returns {Promise<{publicKey: CryptoKey, privateKey: CryptoKey, hasUserId: boolean}|null>}
+ */
+export async function readOwnOrUnboundKey(userId) {
+    const db = await openDB();
+    const record = await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const request = tx.objectStore(STORE_NAME).get(KEY_ID);
+        request.onsuccess = () => resolve(request.result || null);
+        request.onerror = () => reject(request.error);
+    });
+    if (!record || (record.userId && record.userId !== userId)) {
+        return null;
+    }
+    return { publicKey: record.publicKey, privateKey: record.privateKey, hasUserId: !!record.userId };
 }
 
 /**
@@ -164,6 +237,16 @@ export async function loadUnboundFromIndexedDB() {
  * @returns {Promise<number|null>} the new counter, or null if refused
  */
 export async function addUserIdToStoredKey(userId, expectedCounter) {
+    return withKeyLock(() => addUserIdToStoredKeyHoldingLock(userId, expectedCounter));
+}
+
+/**
+ * Same as addUserIdToStoredKey, for code that already holds the key lock.
+ * @param {string} userId
+ * @param {number} expectedCounter
+ * @returns {Promise<number|null>}
+ */
+export async function addUserIdToStoredKeyHoldingLock(userId, expectedCounter) {
     if (!userId) {
         throw new Error('A user id is required');
     }
