@@ -28,7 +28,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   - Postcard-verified only: Read-only access to Signal groups
   - Vouch-verified only: Read-only access to Signal groups (vouched by 2+ verified users)
   - **Admin (Both postcard AND vouch verified)**: Can create regions, manage Signal groups, vouch for others
-  - **Superuser**: Global admin access to all regions. Must be created directly in the database (is_superuser flag). Can grant/revoke vouch verification for any user. Can delete any region or group, delete or globally block any non-superuser user other than themselves, and unblock blocked users (single-actor, no consensus required). Mitigations: DB-only superuser creation, DB re-check on every admin call, comprehensive audit logging.
+  - **Superuser**: Global admin access to all regions. Must be created directly in the database (is_superuser flag). Can grant/revoke vouch verification for any user. Can delete any region or group, delete or globally block any non-superuser user other than themselves, and unblock blocked users (single-actor, no consensus required). **Key revocation**: When promoted to superuser, all wrapped encrypted_secret_keys are revoked (immediately via CLI recipes, or by the periodic worker at the configured interval for direct DB changes). Revocation does not recall plaintext already decrypted in a browser. Mitigations: DB-only superuser creation, DB re-check on every admin call, comprehensive audit logging.
 - **Geographic Hierarchy**: City Block → Neighborhood → Locality (optional) → City/Town → County → State
   - Locality is for boroughs/sub-city divisions (e.g., Brooklyn in NYC)
   - Most neighborhoods (~92%) and some localities lack polygon boundaries

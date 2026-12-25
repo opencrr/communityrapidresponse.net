@@ -87,6 +87,14 @@ A **superuser** flag (`is_superuser`) is set directly in the database and
 bypasses scoping for administrative tooling such as auditing, blocklists, and
 emergency vouch grants.
 
+**Key revocation on superuser promotion**: When a user is promoted to superuser
+(by setting `is_superuser = TRUE`), all encrypted_secret_keys rows (wrapped or
+placeholder) held by that user are revoked. This prevents the superuser from
+holding wrapped keys to any secrets. The revocation does not recall plaintext
+already decrypted in a browser or other clients. CLI recipes revoke keys
+immediately; direct database modifications are revoked at server startup or by
+the periodic worker at the configured interval (default: 1 hour).
+
 ### Geographic Hierarchy
 
 ```

@@ -491,6 +491,10 @@ func (h *VerificationHandler) VerifyCode(w http.ResponseWriter, r *http.Request)
 			writeServerError(w, r, txErr, "Failed to verify code", "verification", "confirm_verification")
 			return
 		}
+
+		// The user is now postcard-verified, which may complete the founding
+		// threshold of provisional groups they belong to.
+		h.graduateProvisionalGroups(r, claims.UserID)
 	} else {
 		// Fallback for when db is not available (e.g., tests)
 		var err error
@@ -1093,4 +1097,26 @@ func generatePostcardRef() (string, error) {
 		}
 	}
 	return string(result), nil
+}
+
+// graduateProvisionalGroups checks every provisional group the user belongs to
+// for graduation. Failures are logged and never fail the verification response.
+func (h *VerificationHandler) graduateProvisionalGroups(r *http.Request, userID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	defer cancel()
+
+	groupRepo := database.NewGroupRepository(h.db)
+	groups, err := groupRepo.ListByUser(ctx, userID)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to list user groups for graduation check", "user_id", userID, "error", err)
+		return
+	}
+	for _, g := range groups {
+		if g.Status != models.GroupStatusProvisional {
+			continue
+		}
+		if _, err := groupRepo.CheckAndGraduate(ctx, g.ID); err != nil {
+			slog.WarnContext(ctx, "failed to check group graduation", "group_id", g.ID, "user_id", userID, "error", err)
+		}
+	}
 }

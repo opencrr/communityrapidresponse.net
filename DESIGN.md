@@ -2559,6 +2559,39 @@ All data stored by the system must be encrypted at rest to protect against unaut
    - Docker volumes must use encrypted storage
    - Documentation must include encryption setup instructions
 
+### Superuser Key Revocation
+
+Superusers hold no wrapped or placeholder encrypted_secret_keys. When a user is
+promoted to superuser (by setting `is_superuser = TRUE` in the database), all
+encrypted_secret_keys rows held by that user are revoked: immediately when
+promotion goes through the CLI recipes (`just create-superuser`,
+`just promote-superuser`), or at server startup or the next periodic worker run
+for direct database modifications. This prevents any superuser from holding
+wrapped or placeholder keys to any Signal group or connection secrets.
+
+**Guarantees**:
+- CLI recipes (`just create-superuser`, `just promote-superuser`, etc.) revoke
+  keys immediately after setting the `is_superuser` flag.
+- Direct database modifications are covered by the application's periodic
+  superuser key revocation worker, which runs at startup and then at a
+  configurable interval (default: 1 hour via `SUPERUSER_KEY_REVOCATION_INTERVAL`).
+- Promotion is a database-only operation; there is no application API endpoint
+  that sets `is_superuser`.
+- Superusers who already have plaintext decrypted in their browser or other
+  clients can continue using that plaintext; revocation only prevents them from
+  receiving wrapped keys and cannot recall already-decrypted material.
+
+**Non-Goals**:
+- Automatic re-encryption or rotation of secrets held by other users.
+- Changes to the superuser's own `user_encryption_keys` keypair.
+- Revocation of Open-tier plaintext links.
+
+**Implementation**: The CLI recipes delete wrapped keys immediately by running
+the same query as `DeleteSuperuserKeys()` in internal/database/encrypted_secrets.go.
+The application runs `DeleteSuperuserKeys()` periodically as a background worker
+to revoke any wrapped keys held by users who were promoted via direct database
+modification or other out-of-band means.
+
 ### Data Privacy
 
 1. **Zero Address Storage**
