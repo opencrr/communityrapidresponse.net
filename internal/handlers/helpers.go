@@ -248,9 +248,46 @@ func logAuditError(r *http.Request, err error, action string) {
 // getPathParam extracts a path parameter from the URL
 // This is a simple implementation - in production, use a router like chi
 func getPathParam(r *http.Request, name string) string {
-	// This will be replaced with proper router parameter extraction
-	// For now, we'll use query params as a fallback for path params
-	return r.URL.Query().Get(name)
+	if value := r.URL.Query().Get(name); value != "" {
+		return value
+	}
+
+	path := r.URL.Path
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	if len(parts) == 0 {
+		return ""
+	}
+
+	switch {
+	case strings.HasPrefix(path, "/api/v1/groups/") && name == "id":
+		if len(parts) > 2 {
+			return parts[2]
+		}
+	case strings.HasPrefix(path, "/api/v1/groups/") && name == "user_id":
+		if len(parts) > 4 && parts[3] == "blocked-users" {
+			return parts[4]
+		}
+		if len(parts) > 4 && parts[3] == "trust-vouches" {
+			return parts[4]
+		}
+	case strings.HasPrefix(path, "/api/v1/groups/") && name == "rid":
+		if len(parts) > 4 && parts[3] == "resources" {
+			return parts[4]
+		}
+	case strings.HasPrefix(path, "/api/v1/communities/") && name == "id":
+		if len(parts) > 2 {
+			return parts[2]
+		}
+	case strings.HasPrefix(path, "/api/v1/schools/") && name == "id":
+		if len(parts) > 2 {
+			return parts[2]
+		}
+	case strings.HasPrefix(path, "/api/v1/school-districts/") && name == "id":
+		if len(parts) > 2 {
+			return parts[2]
+		}
+	}
+	return ""
 }
 
 // NotificationServiceInterface defines the interface for notification operations

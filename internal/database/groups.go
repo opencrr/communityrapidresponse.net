@@ -715,19 +715,23 @@ func (r *GroupRepository) promoteMembers(ctx context.Context, tx *sql.Tx, groupI
 	if err != nil {
 		return fmt.Errorf("find eligible members: %w", err)
 	}
-	defer rows.Close()
 
 	var memberIDs []string
 	for rows.Next() {
 		var userID string
 		var vouchCount int
 		if err := rows.Scan(&userID, &vouchCount); err != nil {
+			_ = rows.Close()
 			return fmt.Errorf("scan member: %w", err)
 		}
 		memberIDs = append(memberIDs, userID)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return err
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close rows: %w", err)
 	}
 
 	// Promote each member and insert placeholders

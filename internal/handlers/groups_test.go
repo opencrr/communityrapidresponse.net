@@ -5942,7 +5942,7 @@ func TestGroupHandler_Update_TrustedVouchThreshold_AuditsCorrectValues(t *testin
 	var thresholdLogs []models.AuditLog
 	for _, log := range response.Logs {
 		if log.Action == models.AuditActionGroupUpdated {
-			if log.Details != nil && len(log.Details) > 0 {
+			if len(log.Details) > 0 {
 				var details map[string]interface{}
 				if err := json.Unmarshal(log.Details, &details); err == nil {
 					if _, hasOld := details["old_trusted_vouch_threshold"]; hasOld {
