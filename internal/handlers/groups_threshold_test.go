@@ -130,7 +130,7 @@ func TestGroupHandler_Update_TrustedThreshold_LoweringPromotesAndInsertsPlacehol
 	// A trusted-tier secret owned by the group, and encryption keys for the member.
 	sgID, secretID := uuid.New().String(), uuid.New().String()
 	if _, err := db.ExecContext(ctx,
-		"INSERT INTO signal_groups (id, owner_group_id, group_name, invite_link, access_tier) VALUES (?, ?, 'Trusted chat', 'x', 'trusted')",
+		"INSERT INTO signal_groups (id, owner_group_id, group_name, access_tier) VALUES (?, ?, 'Trusted chat', 'trusted')",
 		sgID, f.group.ID); err != nil {
 		t.Fatalf("insert signal group: %v", err)
 	}
