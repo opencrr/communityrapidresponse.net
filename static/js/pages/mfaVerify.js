@@ -6,6 +6,8 @@ import { verify, verifyWithBackupCode } from '../api/mfa.js';
 import { ApiError } from '../api/client.js';
 import toast from '../components/toast.js';
 import { navigate } from '../app.js';
+import { clearPendingUnlock } from '../crypto/index.js';
+import { unlockAfterMfa } from '../utils/mfaUnlock.js';
 
 /**
  * Render the MFA verification page
@@ -157,6 +159,8 @@ async function handleTOTPVerify(event) {
             toast.warning(`You have ${response.backup_codes_count} backup codes remaining.`);
         }
 
+        await unlockAfterMfa(response.user);
+
         toast.success('Welcome back!');
         navigate('/groups');
     } catch (error) {
@@ -217,6 +221,8 @@ async function handleBackupVerify(event) {
             }
         }
 
+        await unlockAfterMfa(response.user);
+
         toast.success('Welcome back!');
         navigate('/groups');
     } catch (error) {
@@ -243,7 +249,7 @@ async function handleBackupVerify(event) {
 }
 
 export function cleanup() {
-    // No cleanup needed
+    clearPendingUnlock();
 }
 
 export default { render, cleanup };

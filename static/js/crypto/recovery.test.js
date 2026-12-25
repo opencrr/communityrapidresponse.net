@@ -19,6 +19,8 @@ import {
 } from './index.js';
 import { ApiError } from '../api/client.js';
 
+const TEST_USER_ID = 'user-1';
+
 // Mock IndexedDB storage
 let mockIndexedDBStore = null;
 
@@ -263,6 +265,7 @@ test('recover from server backup when IndexedDB is empty', async (t) => {
     // Call recovery with empty IndexedDB
     const result = await recoverEncryptionAfterPasswordReset(password, {
         getKeys: mockGetKeys,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
     });
@@ -310,6 +313,7 @@ test('preserve and rewrap matching extractable local key when server restore fai
     // Call recovery
     const result = await recoverEncryptionAfterPasswordReset(newPassword, {
         getKeys: mockGetKeys, // This returns the setup above
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
         updateKeys: trackingUpdateKeys,
@@ -325,6 +329,7 @@ test('preserve and rewrap matching extractable local key when server restore fai
 
     const result2 = await recoverEncryptionAfterPasswordReset(newPassword, {
         getKeys: mockGetKeys,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
         updateKeys: trackingUpdateKeys,
@@ -350,6 +355,7 @@ test('return regeneration-required when server backup fails and no matching loca
 
     const result = await recoverEncryptionAfterPasswordReset(password, {
         getKeys: mockGetKeys,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
     });
@@ -368,6 +374,7 @@ test('return failure on auth error during server restore', async (t) => {
 
     const result = await recoverEncryptionAfterPasswordReset(password, {
         getKeys: mockGetKeys,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
     });
@@ -411,6 +418,7 @@ test('return regeneration-required when local key is non-extractable', async (t)
     // Call with wrong password so restore fails
     const result = await recoverEncryptionAfterPasswordReset('wrongpass', {
         getKeys: mockGetKeysForNonExtractable,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
     });
@@ -444,6 +452,7 @@ test('return partial success when storage fails after server restore', async (t)
 
     const result = await recoverEncryptionAfterPasswordReset(password, {
         getKeys: mockGetKeysForStorage,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: failingStore,
     });
@@ -473,6 +482,7 @@ test('regenerate keys: generate, upload to server, then store locally', async (t
         generateBackupableKeypair: generateBackupableKeypair,
         exportPublicKey: exportPublicKey,
         backupPrivateKey: backupPrivateKey,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
     });
@@ -491,6 +501,7 @@ test('regenerate keys: without the previous backup, fail and send nothing', asyn
     let sent = false;
     const result = await regenerateEncryptionKeysAfterReset('newpass123', {
         rotateKeys: async () => { sent = true; },
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
     });
@@ -509,6 +520,7 @@ test('regenerate keys: a 409 from the server leaves local keys unchanged', async
         rotateKeys: async () => {
             throw new MockApiError('key_backup_changed', 409, { error: 'key_backup_changed' });
         },
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
     });
@@ -536,6 +548,7 @@ test('regenerate keys: return failure if server rotation fails, preserving old k
         generateBackupableKeypair: generateBackupableKeypair,
         exportPublicKey: exportPublicKey,
         backupPrivateKey: backupPrivateKey,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
     });
@@ -559,6 +572,7 @@ test('regenerate keys: return partial success if storage fails after server rota
         generateBackupableKeypair: generateBackupableKeypair,
         exportPublicKey: exportPublicKey,
         backupPrivateKey: backupPrivateKey,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: failingStore,
     });
@@ -595,6 +609,7 @@ test('recovery: distinguish other-account local key from matching key', async (t
     // Try with wrong password so restore fails and we fall back to local key check
     const result = await recoverEncryptionAfterPasswordReset('wrong_password', {
         getKeys: failingGetKeys,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
     });
@@ -618,6 +633,7 @@ test('recovery: other-account local key is replaced when server backup decrypts'
             key_salt: serverBackup.salt,
             key_iv: serverBackup.iv,
         }),
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
     });
@@ -642,6 +658,7 @@ test('recovery: preserved rewrap sends a backup that decrypts with the new passw
             key_iv: oldBackup.iv,
         }),
         updateKeys: async (d) => { sent = d; },
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
     });
@@ -671,6 +688,7 @@ test('recovery: decryptable but identity-mismatched server backup falls back to 
     let updated = null;
     const result = await recoverEncryptionAfterPasswordReset(password, {
         getKeys: mockGetKeys,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
         updateKeys: async (data) => { updated = data; },
@@ -699,6 +717,7 @@ test('recovery: decryptable but identity-mismatched server backup with no local 
 
     const result = await recoverEncryptionAfterPasswordReset(password, {
         getKeys: mockGetKeys,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
         updateKeys: async () => { throw new Error('must not be called'); },
@@ -730,6 +749,7 @@ test('recovery: the preserved rewrap names the password and the backup it replac
     let sent = null;
     const result = await recoverEncryptionAfterPasswordReset(password, {
         getKeys: mockGetKeys,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
         updateKeys: async (data) => { sent = data; },
@@ -760,6 +780,7 @@ test('recovery: a refused rewrap (stale backup) reports failure and keeps local 
 
     const result = await recoverEncryptionAfterPasswordReset(password, {
         getKeys: mockGetKeys,
+        userId: TEST_USER_ID,
         loadFromIndexedDB: mockLoadFromIndexedDB,
         storeInIndexedDB: mockStoreInIndexedDB,
         updateKeys: async () => { throw new MockApiError('key_backup_changed', 409, { error: 'key_backup_changed' }); },

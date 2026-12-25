@@ -7,6 +7,7 @@ const DB_NAME = 'crr-crypto';
 const DB_VERSION = 1;
 const STORE_NAME = 'keys';
 const KEY_ID = 'user-keypair';
+const COUNTER_ID = 'key-counter';
 
 const PBKDF2_ITERATIONS = 600000;
 const RSA_KEY_SIZE = 2048;
@@ -29,45 +30,97 @@ function openDB() {
 }
 
 /**
- * Store keypair in IndexedDB (non-extractable)
- * @param {CryptoKeyPair} keypair
+ * Run one readwrite transaction over the key record and the counter record.
+ *
+ * Every write that goes through here increments the counter in the same transaction and resolves
+ * with the new value. When `expectedCounter` is given and the stored counter differs, nothing is
+ * written and the result is null. `apply(store, record)` receives the current key record and may
+ * return false to refuse (nothing is written, the counter is not incremented).
+ *
+ * @param {number|undefined} expectedCounter - undefined writes unconditionally
+ * @param {(store: IDBObjectStore, record: object|undefined) => boolean|void} apply
+ * @returns {Promise<number|null>} the new counter, or null if the write was refused
  */
-export async function storeInIndexedDB(keypair) {
+async function writeKeyRecord(expectedCounter, apply) {
     const db = await openDB();
     return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
-        store.put({
-            id: KEY_ID,
-            publicKey: keypair.publicKey,
-            privateKey: keypair.privateKey,
-        });
-        tx.oncomplete = () => resolve();
+        let result = null;
+        const counterRequest = store.get(COUNTER_ID);
+        counterRequest.onsuccess = () => {
+            const current = counterRequest.result ? counterRequest.result.value : 0;
+            if (expectedCounter !== undefined && current !== expectedCounter) {
+                return;
+            }
+            const recordRequest = store.get(KEY_ID);
+            recordRequest.onsuccess = () => {
+                if (apply(store, recordRequest.result) === false) {
+                    return;
+                }
+                result = current + 1;
+                store.put({ id: COUNTER_ID, value: result });
+            };
+        };
+        tx.oncomplete = () => resolve(result);
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+    });
+}
+
+function requireCounter(expectedCounter) {
+    if (!Number.isInteger(expectedCounter)) {
+        throw new Error('An expected key counter is required');
+    }
+}
+
+/**
+ * Read the key counter. Read it once, before the first request of a key operation.
+ * @returns {Promise<number>}
+ */
+export async function getKeyCounter() {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const request = tx.objectStore(STORE_NAME).get(COUNTER_ID);
+        request.onsuccess = () => resolve(request.result ? request.result.value : 0);
+        request.onerror = () => reject(request.error);
     });
 }
 
 /**
- * Load keypair from IndexedDB
- * @returns {Promise<{publicKey: CryptoKey, privateKey: CryptoKey}|null>}
+ * Store keypair in IndexedDB (non-extractable), bound to one account.
+ * @param {CryptoKeyPair} keypair
+ * @param {string} userId - the account the key belongs to
+ * @param {number} expectedCounter - nothing is written if the stored counter differs
+ * @returns {Promise<number|null>} the new counter, or null if the write was refused
  */
-export async function loadFromIndexedDB() {
+export async function storeInIndexedDB(keypair, userId, expectedCounter) {
+    if (!userId) {
+        throw new Error('A user id is required to store a key');
+    }
+    requireCounter(expectedCounter);
+    return writeKeyRecord(expectedCounter, (store) => {
+        store.put({
+            id: KEY_ID,
+            userId,
+            publicKey: keypair.publicKey,
+            privateKey: keypair.privateKey,
+        });
+    });
+}
+
+/**
+ * Read the stored key record
+ * @returns {Promise<object|null>}
+ */
+async function readKeyRecord() {
     try {
         const db = await openDB();
-        return new Promise((resolve, reject) => {
+        return await new Promise((resolve, reject) => {
             const tx = db.transaction(STORE_NAME, 'readonly');
-            const store = tx.objectStore(STORE_NAME);
-            const request = store.get(KEY_ID);
-            request.onsuccess = () => {
-                if (request.result) {
-                    resolve({
-                        publicKey: request.result.publicKey,
-                        privateKey: request.result.privateKey,
-                    });
-                } else {
-                    resolve(null);
-                }
-            };
+            const request = tx.objectStore(STORE_NAME).get(KEY_ID);
+            request.onsuccess = () => resolve(request.result || null);
             request.onerror = () => reject(request.error);
         });
     } catch {
@@ -76,25 +129,82 @@ export async function loadFromIndexedDB() {
 }
 
 /**
- * Check if a local key exists in IndexedDB
+ * Load this user's keypair from IndexedDB. A record without a user id, or with another user's id,
+ * counts as absent.
+ * @param {string} userId
+ * @returns {Promise<{publicKey: CryptoKey, privateKey: CryptoKey}|null>}
+ */
+export async function loadFromIndexedDB(userId) {
+    if (!userId) {
+        return null;
+    }
+    const record = await readKeyRecord();
+    if (!record || !record.userId || record.userId !== userId) {
+        return null;
+    }
+    return { publicKey: record.publicKey, privateKey: record.privateKey };
+}
+
+/**
+ * Load a keypair stored by an older version, with no user id.
+ * @returns {Promise<{publicKey: CryptoKey, privateKey: CryptoKey}|null>}
+ */
+export async function loadUnboundFromIndexedDB() {
+    const record = await readKeyRecord();
+    if (!record || record.userId) {
+        return null;
+    }
+    return { publicKey: record.publicKey, privateKey: record.privateKey };
+}
+
+/**
+ * Add a user id to a stored record that has none.
+ * @param {string} userId
+ * @param {number} expectedCounter
+ * @returns {Promise<number|null>} the new counter, or null if refused
+ */
+export async function addUserIdToStoredKey(userId, expectedCounter) {
+    if (!userId) {
+        throw new Error('A user id is required');
+    }
+    requireCounter(expectedCounter);
+    return writeKeyRecord(expectedCounter, (store, record) => {
+        if (!record || record.userId) {
+            return false;
+        }
+        store.put({ ...record, userId });
+    });
+}
+
+/**
+ * Check if this user has a local key in IndexedDB
+ * @param {string} userId
  * @returns {Promise<boolean>}
  */
-export async function hasLocalKey() {
-    const keys = await loadFromIndexedDB();
+export async function hasLocalKey(userId) {
+    const keys = await loadFromIndexedDB(userId);
     return keys !== null;
 }
 
 /**
- * Clear keys from IndexedDB
+ * Clear keys from IndexedDB unconditionally (logout, account deletion).
+ * @returns {Promise<number>} the new counter
  */
 export async function clearLocalKeys() {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
+    return writeKeyRecord(undefined, (store) => {
         store.delete(KEY_ID);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+    });
+}
+
+/**
+ * Clear keys from IndexedDB only if the counter still equals the value read before the operation.
+ * @param {number} expectedCounter
+ * @returns {Promise<number|null>} the new counter, or null if refused
+ */
+export async function clearLocalKeysIf(expectedCounter) {
+    requireCounter(expectedCounter);
+    return writeKeyRecord(expectedCounter, (store) => {
+        store.delete(KEY_ID);
     });
 }
 

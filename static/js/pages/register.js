@@ -6,7 +6,6 @@ import { register } from '../api/auth.js';
 import { ApiError } from '../api/client.js';
 import toast from '../components/toast.js';
 import { navigate } from '../app.js';
-import { initializeEncryption } from '../crypto/index.js';
 import { escapeHtml } from '../utils/html.js';
 
 const MIN_PASSWORD_LENGTH = 12;
@@ -134,9 +133,6 @@ async function handleSubmit(event) {
 
     try {
         const response = await register({ username, email, password });
-
-        // Initialize encryption keys (generate keypair, backup to server)
-        await initializeEncryption(password);
 
         // Check if email verification is required
         if (response.email_verification_sent) {
