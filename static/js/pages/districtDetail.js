@@ -10,10 +10,12 @@ import { renderMeshtasticCardHTML, initMeshtasticCardQR, bindMeshtasticCopyButto
 import { isAuthenticated } from '../utils/store.js';
 import { getPrivateKey, decryptSecret } from '../crypto/index.js';
 import { escapeHtml } from '../utils/html.js';
+import { loadMapbox } from '../utils/loadMapbox.js';
 
 let districtId = null;
 let districtData = null;
 let mapInstance = null;
+let renderToken = null;
 
 /**
  * Render the district detail page
@@ -21,6 +23,8 @@ let mapInstance = null;
  * @param {Object} params - Route params
  */
 export async function render(container, params) {
+    const token = {};
+    renderToken = token;
     districtId = params.id;
 
     container.innerHTML = `
@@ -32,9 +36,12 @@ export async function render(container, params) {
     `;
 
     try {
-        districtData = await getDistrict(districtId);
-        renderDistrictPage(container);
+        const loaded = await getDistrict(districtId);
+        if (token !== renderToken) return;
+        districtData = loaded;
+        renderDistrictPage(container, token);
     } catch (error) {
+        if (token !== renderToken) return;
         console.error('Failed to load district:', error);
         container.innerHTML = `
             <div class="page">
@@ -54,7 +61,7 @@ export async function render(container, params) {
 /**
  * Render the full district page
  */
-async function renderDistrictPage(container) {
+async function renderDistrictPage(container, token) {
     const district = districtData;
     const schools = district.schools || [];
 
@@ -145,19 +152,24 @@ async function renderDistrictPage(container) {
 
     // Initialize map if geometry is available
     if (district.geometry) {
-        initDistrictMap(district);
+        initDistrictMap(district, token).catch((error) => {
+            console.error('Failed to initialize district map:', error);
+        });
     }
 
     // Load meshtastic channels for authenticated users
-    await loadMeshtasticChannels();
+    await loadMeshtasticChannels(token);
 }
 
 /**
  * Initialize the district boundary map
  */
-function initDistrictMap(district) {
+async function initDistrictMap(district, token) {
     const mapContainer = document.getElementById('district-map');
-    if (!mapContainer) return;
+    if (!mapContainer || token !== renderToken) return;
+
+    await loadMapbox();
+    if (token !== renderToken || !mapContainer.isConnected) return;
 
     destroyMap();
 
@@ -171,6 +183,7 @@ function initDistrictMap(district) {
         container: mapContainer,
         interactive: true,
         onLoad: (map) => {
+            if (token !== renderToken) return;
             addRegionsLayer(map, geojson);
             fitToBounds(map, geojson, { maxZoom: 12 });
         },
@@ -180,7 +193,7 @@ function initDistrictMap(district) {
 /**
  * Load and render Meshtastic channels for the district
  */
-async function loadMeshtasticChannels() {
+async function loadMeshtasticChannels(token) {
     const channelsContainer = document.getElementById('district-meshtastic-channels');
     if (!channelsContainer) return;
 
@@ -198,6 +211,7 @@ async function loadMeshtasticChannels() {
 
     try {
         const response = await listMeshtasticChannels({ district_id: districtId });
+        if (token !== renderToken) return;
         const channels = response.channels || [];
 
         if (channels.length === 0) {
@@ -213,6 +227,7 @@ async function loadMeshtasticChannels() {
         } else {
             // Decrypt channel URLs
             const privateKey = await getPrivateKey();
+            if (token !== renderToken) return;
             const decryptedChannels = await Promise.all(channels.map(async (channel) => {
                 let url = null;
                 const secret = channel.encrypted_secret;
@@ -223,6 +238,7 @@ async function loadMeshtasticChannels() {
                 }
                 return { ...channel, _decryptedURL: url };
             }));
+            if (token !== renderToken) return;
 
             channelsContainer.innerHTML = `
                 <div class="dashboard-grid">
@@ -250,6 +266,7 @@ async function loadMeshtasticChannels() {
             `);
         }
     } catch (error) {
+        if (token !== renderToken) return;
         console.error('Failed to load district Meshtastic channels:', error);
         if (error.status === 403) {
             channelsContainer.innerHTML = `
@@ -287,6 +304,7 @@ function formatDistrictType(type) {
 
 
 export function cleanup() {
+    renderToken = null;
     if (mapInstance) {
         destroyMap();
         mapInstance = null;

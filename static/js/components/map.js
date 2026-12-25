@@ -78,23 +78,52 @@ export function initMap(options = {}) {
         return null;
     }
 
-    mapboxgl.accessToken = MAPBOX_TOKEN;
+    const showUnavailable = () => {
+        const containerElement = typeof container === 'string'
+            ? document.getElementById(container)
+            : container;
+        if (containerElement) {
+            containerElement.innerHTML = `
+                <div class="empty-state">
+                    <div class="empty-state__icon">&#x1F5FA;</div>
+                    <h3 class="empty-state__title">Map Unavailable</h3>
+                    <p class="empty-state__description">
+                        The map could not be loaded in this browser.
+                    </p>
+                </div>
+            `;
+        }
+    };
 
-    const map = new mapboxgl.Map({
-        container,
-        style: 'mapbox://styles/mapbox/light-v11',
-        center,
-        zoom,
-        interactive,
-        ...(restrictToUS && { maxBounds: US_BOUNDS }),
-    });
+    if (!window.mapboxgl) {
+        showUnavailable();
+        return null;
+    }
 
-    if (interactive) {
-        map.addControl(new mapboxgl.NavigationControl(), 'top-right');
-        map.addControl(new mapboxgl.GeolocateControl({
-            positionOptions: { enableHighAccuracy: true },
-            trackUserLocation: false,
-        }), 'top-right');
+    let map;
+    try {
+        mapboxgl.accessToken = MAPBOX_TOKEN;
+
+        map = new mapboxgl.Map({
+            container,
+            style: 'mapbox://styles/mapbox/light-v11',
+            center,
+            zoom,
+            interactive,
+            ...(restrictToUS && { maxBounds: US_BOUNDS }),
+        });
+
+        if (interactive) {
+            map.addControl(new mapboxgl.NavigationControl(), 'top-right');
+            map.addControl(new mapboxgl.GeolocateControl({
+                positionOptions: { enableHighAccuracy: true },
+                trackUserLocation: false,
+            }), 'top-right');
+        }
+    } catch (error) {
+        console.error('Map initialization failed:', error);
+        showUnavailable();
+        return null;
     }
 
     map.on('load', () => {
@@ -489,37 +518,6 @@ export function destroyMap() {
 }
 
 /**
- * Create map legend HTML
- * @returns {string} Legend HTML
- */
-export function createLegendHtml() {
-    return `
-        <div class="map-legend">
-            <div class="map-legend__item">
-                <div class="map-legend__color" style="background: ${REGION_COLORS.state}"></div>
-                <span>State</span>
-            </div>
-            <div class="map-legend__item">
-                <div class="map-legend__color" style="background: ${REGION_COLORS.county}"></div>
-                <span>County</span>
-            </div>
-            <div class="map-legend__item">
-                <div class="map-legend__color" style="background: ${REGION_COLORS.city}"></div>
-                <span>City</span>
-            </div>
-            <div class="map-legend__item">
-                <div class="map-legend__color" style="background: ${REGION_COLORS.locality}"></div>
-                <span>Locality</span>
-            </div>
-            <div class="map-legend__item">
-                <div class="map-legend__color" style="background: ${REGION_COLORS.neighborhood}"></div>
-                <span>Neighborhood</span>
-            </div>
-        </div>
-    `;
-}
-
-/**
  * Check if a polygon's centroid is within US bounds
  * This is a client-side validation before submitting to the server
  * @param {Object} geometry - GeoJSON Polygon geometry
@@ -837,7 +835,6 @@ export default {
     getMap,
     getDraw,
     destroyMap,
-    createLegendHtml,
     isGeometryWithinUS,
     searchPlaces,
     getPlaceBoundary,

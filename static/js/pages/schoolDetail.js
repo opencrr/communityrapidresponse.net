@@ -10,8 +10,10 @@ import { isAuthenticated } from '../utils/store.js';
 import { navigate } from '../app.js';
 import toast from '../components/toast.js';
 import { escapeHtml } from '../utils/html.js';
+import { loadMapbox } from '../utils/loadMapbox.js';
 
 let schoolMapInstance = null;
+let renderToken = null;
 
 /**
  * Render the school detail page
@@ -20,6 +22,8 @@ let schoolMapInstance = null;
  */
 export async function render(container, params) {
     const schoolId = params.id;
+    const token = {};
+    renderToken = token;
 
     container.innerHTML = `
         <div class="page">
@@ -33,8 +37,10 @@ export async function render(container, params) {
 
     try {
         const school = await getSchool(schoolId);
-        renderSchoolDetail(container, school);
+        if (token !== renderToken) return;
+        renderSchoolDetail(container, school, token);
     } catch (error) {
+        if (token !== renderToken) return;
         console.error('Failed to load school:', error);
         container.innerHTML = `
             <div class="page page--centered">
@@ -54,7 +60,7 @@ export async function render(container, params) {
 /**
  * Render school detail content
  */
-function renderSchoolDetail(container, school) {
+function renderSchoolDetail(container, school, token) {
     const authenticated = isAuthenticated();
     const hasGroup = !!school.group_id;
 
@@ -113,7 +119,9 @@ function renderSchoolDetail(container, school) {
     bindEvents(school);
 
     if (school.latitude && school.longitude) {
-        initSchoolMap(school);
+        initSchoolMap(school, token).catch((error) => {
+            console.error('Failed to initialize school map:', error);
+        });
     }
 }
 
@@ -152,9 +160,12 @@ function renderGroupSection(school, hasGroup) {
 /**
  * Initialize school location map with optional district boundary
  */
-async function initSchoolMap(school) {
+async function initSchoolMap(school, token) {
     const mapContainer = document.getElementById('school-map');
-    if (!mapContainer) return;
+    if (!mapContainer || token !== renderToken) return;
+
+    await loadMapbox();
+    if (token !== renderToken || !mapContainer.isConnected) return;
 
     destroyMap();
 
@@ -166,6 +177,7 @@ async function initSchoolMap(school) {
         zoom: 13,
         interactive: true,
         onLoad: async (map) => {
+            if (token !== renderToken) return;
             new mapboxgl.Marker({ color: '#ef4444' })
                 .setLngLat(schoolCenter)
                 .setPopup(new mapboxgl.Popup().setHTML(`<strong>${escapeHtml(school.name)}</strong>`))
@@ -174,6 +186,7 @@ async function initSchoolMap(school) {
             if (school.district_id) {
                 try {
                     const districtData = await getDistrict(school.district_id);
+                    if (token !== renderToken) return;
                     if (districtData && districtData.geometry) {
                         const feature = districtToFeature(districtData);
                         const geojson = {
@@ -197,6 +210,7 @@ function bindEvents(school) {
     const joinBtn = document.getElementById('join-btn');
     if (joinBtn) {
         joinBtn.addEventListener('click', async () => {
+            const token = renderToken;
             joinBtn.disabled = true;
             joinBtn.textContent = 'Joining...';
             try {
@@ -208,10 +222,12 @@ function bindEvents(school) {
                 } else {
                     // Reload school detail to show the group link
                     const updatedSchool = await getSchool(school.id);
+                    if (token !== renderToken) return;
                     const container = document.getElementById('main');
-                    if (container) renderSchoolDetail(container, updatedSchool);
+                    if (container) renderSchoolDetail(container, updatedSchool, token);
                 }
             } catch (error) {
+                if (token !== renderToken) return;
                 if (error.data?.error === 'invite_required') {
                     // Group already exists; joining is by invite only. Neutral, not an error.
                     const cardBody = joinBtn.closest('.card__body');
@@ -246,6 +262,7 @@ function bindEvents(school) {
 }
 
 export function cleanup() {
+    renderToken = null;
     if (schoolMapInstance) {
         destroyMap();
         schoolMapInstance = null;
