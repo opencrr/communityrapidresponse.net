@@ -855,7 +855,7 @@ create-superuser-batch EMAIL USERNAME PASSWORD: _maybe-db-start
 promote-superuser EMAIL: _maybe-db-start
     @echo "👑 Promoting user to superuser: {{EMAIL}}"
     @just _db-query "UPDATE users SET is_superuser = TRUE, email_verified = TRUE, postcard_verified = TRUE, vouch_verified = TRUE, verification_tier = 2 WHERE email = '{{EMAIL}}';"
-    # Revoke wrapped keys immediately; see DeleteSuperuserKeys function
+    @# Revoke wrapped keys immediately; see DeleteSuperuserKeys function
     @just _db-query "DELETE FROM encrypted_secret_keys WHERE user_id IN (SELECT id FROM users WHERE is_superuser = TRUE);"
     @echo "✅ User promoted to superuser"
 

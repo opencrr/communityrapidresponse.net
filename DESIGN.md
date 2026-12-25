@@ -2561,11 +2561,13 @@ All data stored by the system must be encrypted at rest to protect against unaut
 
 ### Superuser Key Revocation
 
-Superusers hold no wrapped encrypted_secret_keys. When a user is promoted to
-superuser (by setting `is_superuser = TRUE` in the database), all
-encrypted_secret_keys rows held by that user are immediately revoked. This
-prevents any superuser from holding wrapped keys to any Signal group or
-connection secrets.
+Superusers hold no wrapped or placeholder encrypted_secret_keys. When a user is
+promoted to superuser (by setting `is_superuser = TRUE` in the database), all
+encrypted_secret_keys rows held by that user are revoked: immediately when
+promotion goes through the CLI recipes (`just create-superuser`,
+`just promote-superuser`), or at server startup or the next periodic worker run
+for direct database modifications. This prevents any superuser from holding
+wrapped or placeholder keys to any Signal group or connection secrets.
 
 **Guarantees**:
 - CLI recipes (`just create-superuser`, `just promote-superuser`, etc.) revoke
