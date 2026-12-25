@@ -33,7 +33,7 @@ type VerificationHandler struct {
 	verificationRepo    *database.VerificationRepository
 	userRepo            *database.UserRepository
 	regionRepo          *database.RegionRepository
-	mailService     services.PostgridServiceInterface
+	mailService         services.PostgridServiceInterface
 	mapboxService       services.MapboxServiceInterface
 	auditRepo           *database.AuditRepository
 	notificationService NotificationServiceInterface
@@ -57,7 +57,7 @@ func NewVerificationHandler(
 		verificationRepo: verificationRepo,
 		userRepo:         userRepo,
 		regionRepo:       regionRepo,
-		mailService:  mailService,
+		mailService:      mailService,
 		mapboxService:    mapboxService,
 		auditRepo:        auditRepo,
 	}

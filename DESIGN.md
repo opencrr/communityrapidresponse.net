@@ -300,7 +300,7 @@ Community Rapid Response uses Lob for address validation and postcard delivery. 
 
 **Privacy-First Address Flow:**
 
-All address processing happens in a single API request. The address exists only in server memory, is validated, and is immediately sent to Lob for mailing. We store only tracking information (lob_request_id), never the address itself.
+All address processing happens in a single API request. The address exists only in server memory, is validated, and is immediately sent to Lob for mailing. We store only tracking information (postcard_request_id), never the address itself.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -312,7 +312,7 @@ All address processing happens in a single API request. The address exists only 
 │  4. Validate coordinates within claimed region              │
 │  5. Generate verification code                              │
 │  6. Lob: Send postcard (address goes to Lob)     │
-│  7. Store: code, region, boundary info, lob_request_id│
+│  7. Store: code, region, boundary info, postcard_request_id│
 │  8. Address DISCARDED from memory - never written to DB    │
 │                                                             │
 └─────────────────────────────────────────────────────────────┘
@@ -510,7 +510,7 @@ CREATE TABLE verification_requests (
     verification_code VARCHAR(32) UNIQUE NOT NULL,
     -- NO ADDRESS FIELDS - address is never persisted, only passed through to Lob
     status VARCHAR(50) NOT NULL DEFAULT 'pending', -- 'pending', 'mailed', 'verified', 'expired'
-    lob_request_id VARCHAR(255) NOT NULL, -- Track Lob API call (required for delivery status)
+    postcard_request_id VARCHAR(255) NOT NULL, -- Track Lob API call (required for delivery status)
     -- Store boundary info for granting admin rights upon verification
     boundary_type VARCHAR(50) NOT NULL, -- 'city', 'town', 'county'
     boundary_name VARCHAR(255) NOT NULL,
@@ -2136,7 +2136,7 @@ The entire address validation, geocoding, and postcard mailing happens in a sing
      - Create unique 8-character alphanumeric code
    - **Send postcard immediately via Lob Print & Mail API:**
      - Address sent directly to Lob (not stored by us)
-     - Receive `lob_request_id` for tracking
+     - Receive `postcard_request_id` for tracking
 
 3. **Store tracking record (NO address)**
    - Save to `verification_requests` table:

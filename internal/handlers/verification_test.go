@@ -27,7 +27,7 @@ type verificationTestSuite struct {
 	userRepo         *database.UserRepository
 	regionRepo       *database.RegionRepository
 	verificationRepo *database.VerificationRepository
-	mailService  *mocks.MockMailService
+	mailService      *mocks.MockMailService
 	mapboxService    *mocks.MockMapboxService
 	handler          *VerificationHandler
 }
@@ -56,7 +56,7 @@ func setupVerificationTestSuite(t *testing.T) *verificationTestSuite {
 		userRepo:         userRepo,
 		regionRepo:       regionRepo,
 		verificationRepo: verificationRepo,
-		mailService:  mailService,
+		mailService:      mailService,
 		mapboxService:    mapboxService,
 		handler:          handler,
 	}
@@ -88,7 +88,7 @@ func setupVerificationTestSuiteWithDB(t *testing.T) *verificationTestSuite {
 		userRepo:         userRepo,
 		regionRepo:       regionRepo,
 		verificationRepo: verificationRepo,
-		mailService:  mailService,
+		mailService:      mailService,
 		mapboxService:    mapboxService,
 		handler:          handler,
 	}
@@ -2628,9 +2628,9 @@ func TestVerificationHandler_DistrictNameFallback_ReverseGeocodeSuppliesCountyNa
 	suite.mapboxService.DefaultLatitude = 43.0
 	suite.mapboxService.DefaultLongitude = -122.5
 	suite.mapboxService.DefaultBoundaryState = "DistrictTest State"
-	suite.mapboxService.DefaultCountyName = "" // Empty - will trigger ReverseGeocode
+	suite.mapboxService.DefaultCountyName = ""                      // Empty - will trigger ReverseGeocode
 	suite.mapboxService.DefaultDistrictName = "DistrictTest County" // ReverseGeocode should provide this
-	suite.mapboxService.DefaultBoundaryName = "DistrictTest City" // ReverseGeocode returns city as BoundaryName
+	suite.mapboxService.DefaultBoundaryName = "DistrictTest City"   // ReverseGeocode returns city as BoundaryName
 
 	reqBody := map[string]interface{}{
 		"address": map[string]string{

@@ -141,7 +141,7 @@ func SetupNotificationE2ETest(t *testing.T) *NotificationE2ETestSuite {
 	jwtAuth := middleware.NewJWTAuth(jwtConfig)
 
 	// Create mock services for testing
-	mockPostgrid := mocks.NewMockMailService()
+	mockMail := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 
 	// Create handlers with notification service
@@ -149,7 +149,7 @@ func SetupNotificationE2ETest(t *testing.T) *NotificationE2ETestSuite {
 	regionHandler := handlers.NewRegionHandler(regionRepo, userRepo, mockMapbox, nil)
 	verificationHandler := handlers.NewVerificationHandler(
 		nil, verifyRepo, userRepo, regionRepo,
-		mockPostgrid, mockMapbox, nil,
+		mockMail, mockMapbox, nil,
 	)
 	verificationHandler.SetNotificationService(notificationService)
 

@@ -21,12 +21,12 @@ import (
 
 // MailProviderTestSuite holds dependencies for mail provider tests
 type MailProviderTestSuite struct {
-	t            *testing.T
-	db           *database.DB
-	server       *httptest.Server
-	userRepo     *database.UserRepository
-	regionRepo   *database.RegionRepository
-	verifyRepo   *database.VerificationRepository
+	t          *testing.T
+	db         *database.DB
+	server     *httptest.Server
+	userRepo   *database.UserRepository
+	regionRepo *database.RegionRepository
+	verifyRepo *database.VerificationRepository
 	jwtAuth    *middleware.JWTAuth
 	mockMail   *mocks.MockMailService
 	mockMapbox *mocks.MockMapboxService

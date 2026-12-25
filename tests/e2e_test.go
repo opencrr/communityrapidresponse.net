@@ -94,7 +94,7 @@ func SetupE2ETest(t *testing.T) *E2ETestSuite {
 	jwtAuth.SetStatusCache(statusCache)
 
 	// Create mock services for testing
-	mockPostgrid := mocks.NewMockMailService()
+	mockMail := mocks.NewMockMailService()
 	mockMapbox := mocks.NewMockMapboxService()
 
 	passwordResetRepo := database.NewPasswordResetRepository(db)
@@ -108,7 +108,7 @@ func SetupE2ETest(t *testing.T) *E2ETestSuite {
 	regionHandler := handlers.NewRegionHandler(regionRepo, userRepo, mockMapbox, nil)
 	verificationHandler := handlers.NewVerificationHandler(
 		nil, verifyRepo, userRepo, regionRepo,
-		mockPostgrid, mockMapbox, nil,
+		mockMail, mockMapbox, nil,
 	)
 	adminHandler := handlers.NewAdminHandler(userRepo, regionRepo, nil)
 

@@ -73,7 +73,7 @@ against a protected resource endpoint and vice versa.
 
 Two independent verification paths, both required to become an admin:
 
-1. **Postcard verification** — physical mail through Lob/Lob to a real
+1. **Postcard verification** — physical mail through Lob to a real
    address. Address is never persisted (see "Zero address storage" below). On
    success, the user gains read-only access in their region.
 2. **Vouch verification** — two existing fully-verified users from a shared
@@ -139,7 +139,7 @@ Schools (sourced from NCES) and school districts run in parallel to regions:
 ## Data Flow: Verification (Zero Address Storage)
 
 ```
-[User] --address--> [API] -> [Lob/Lob validate]
+[User] --address--> [API] -> [Lob validate]
                              |--reject PO Box/CMRA
                              v
                        [Mapbox geocode]
@@ -150,7 +150,7 @@ Schools (sourced from NCES) and school districts run in parallel to regions:
                              v
        [Create pending user_regions entries at each level]
                              v
-              [Lob/Lob mails postcard with one-time code]
+              [Lob mails postcard with one-time code]
                              v
               [Address dropped from memory — never written to DB]
 
@@ -159,7 +159,7 @@ Later:
 ```
 
 The DB never sees a street address. Only city/county/state names, region
-boundaries (from OpenStreetMap via Mapbox), and a Lob/Lob tracking ID are
+boundaries (from OpenStreetMap via Mapbox), and a Lob tracking ID are
 persisted.
 
 ## Spatial Storage Notes

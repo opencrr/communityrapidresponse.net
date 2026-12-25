@@ -475,9 +475,9 @@ Findings are classified by **category** and **priority**.
 | `internal/services/mapbox_test.go:248` | complexity | deep-nesting | TestMapboxService_GeocodeAddress_CountyFallback: brace depth 7 (>5) |
 | `internal/services/mapbox_test.go:310` | complexity | deep-nesting | TestMapboxService_GeocodeAddress_FullHierarchy: brace depth 7 (>5) |
 | `internal/services/notification_worker_test.go:1` | size | oversized-file | 793 lines (>500) |
-| `internal/services/Lob_test.go:1` | size | oversized-file | 917 lines (>500) |
-| `internal/services/Lob_test.go:322` | complexity | deep-nesting | TestLobService_ValidateAddress_Undeliverable: brace depth 6 (>5) |
-| `internal/services/Lob_test.go:730` | complexity | deep-nesting | TestLobService_ValidateAddress_ErrorReasonExtraction: brace depth 6 (>5) |
+| `internal/services/lob_test.go:1` | size | oversized-file | 917 lines (>500) |
+| `internal/services/lob_test.go:322` | complexity | deep-nesting | TestLobService_ValidateAddress_Undeliverable: brace depth 6 (>5) |
+| `internal/services/lob_test.go:730` | complexity | deep-nesting | TestLobService_ValidateAddress_ErrorReasonExtraction: brace depth 6 (>5) |
 | `internal/services/ratelimit_test.go:65` | size | long-function | TestDBRateLimiter_Allow: 97 lines (>80) |
 | `internal/services/ratelimit_test.go:283` | size | long-function | TestInMemoryRateLimiter_Allow: 96 lines (>80) |
 | `internal/services/sendgrid_test.go:209` | size | long-function | TestSendGridEmailService_Send_TrackingSettings: 96 lines (>80) |

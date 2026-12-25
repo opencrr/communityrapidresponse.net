@@ -21,16 +21,16 @@ import (
 
 // IntegrationTestSuite holds all dependencies for integration tests
 type IntegrationTestSuite struct {
-	t               *testing.T
-	db              *database.DB
-	server          *httptest.Server
-	userRepo        *database.UserRepository
-	regionRepo      *database.RegionRepository
-	verifyRepo      *database.VerificationRepository
-	groupRepo       *database.SignalGroupRepository
-	jwtAuth         *middleware.JWTAuth
-	mockMail    *mocks.MockMailService
-	mockMapbox      *mocks.MockMapboxService
+	t          *testing.T
+	db         *database.DB
+	server     *httptest.Server
+	userRepo   *database.UserRepository
+	regionRepo *database.RegionRepository
+	verifyRepo *database.VerificationRepository
+	groupRepo  *database.SignalGroupRepository
+	jwtAuth    *middleware.JWTAuth
+	mockMail   *mocks.MockMailService
+	mockMapbox *mocks.MockMapboxService
 }
 
 // SetupIntegrationTest creates a new test suite with mocked external services
@@ -117,16 +117,16 @@ func SetupIntegrationTest(t *testing.T) *IntegrationTestSuite {
 	server := httptest.NewServer(handler)
 
 	suite := &IntegrationTestSuite{
-		t:               t,
-		db:              db,
-		server:          server,
-		userRepo:        userRepo,
-		regionRepo:      regionRepo,
-		verifyRepo:      verifyRepo,
-		groupRepo:       groupRepo,
-		jwtAuth:         jwtAuth,
-		mockMail:    mockMail,
-		mockMapbox:      mockMapbox,
+		t:          t,
+		db:         db,
+		server:     server,
+		userRepo:   userRepo,
+		regionRepo: regionRepo,
+		verifyRepo: verifyRepo,
+		groupRepo:  groupRepo,
+		jwtAuth:    jwtAuth,
+		mockMail:   mockMail,
+		mockMapbox: mockMapbox,
 	}
 
 	t.Cleanup(func() {

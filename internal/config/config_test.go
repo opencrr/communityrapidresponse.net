@@ -327,7 +327,6 @@ func TestValidate(t *testing.T) {
 		}
 	})
 
-
 	t.Run("production with SECURE_COOKIES=false fails", func(t *testing.T) {
 		cfg := validProdConfig()
 		cfg.Server.SecureCookies = false
