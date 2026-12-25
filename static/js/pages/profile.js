@@ -17,8 +17,9 @@ import {
     describeRegenerationOutcome,
     markRekeyPending,
     isRekeyPending,
-    clearRekeyPending,
 } from '../crypto/recoveryOutcome.js';
+import { reconcileRekeyPending } from '../crypto/rekeyReconcile.js';
+import { listMyGroups, listSignalGroups, getSignalGroupSecret } from '../api/groups.js';
 import { escapeHtml } from '../utils/html.js';
 
 /**
@@ -319,8 +320,8 @@ function renderPendingStatus() {
     return `
         <div class="alert alert--warning">
             <div class="alert__content">
-                <p><strong>Encrypted links pending.</strong> You regenerated your encryption keys. Links stay unavailable until another eligible member re-shares them with your new key. Check your groups to see which are still pending.</p>
-                <p><a href="/groups" data-link>Go to My Groups</a> &middot; <button type="button" class="btn btn--ghost btn--sm" id="dismiss-recovery-status-btn">Dismiss</button></p>
+                <p><strong>Encrypted links pending.</strong> You regenerated your encryption keys. Links stay unavailable until another eligible member re-shares them with your new key. This status stays until none of your encrypted links are pending.</p>
+                <p><a href="/groups" data-link>Go to My Groups</a></p>
             </div>
         </div>
     `;
@@ -618,10 +619,13 @@ function bindRecoveryHandlers() {
         showBtn.classList.remove('hidden');
     });
 
-    document.getElementById('dismiss-recovery-status-btn')?.addEventListener('click', () => {
-        clearRekeyPending(getUser()?.id);
-        document.getElementById('recovery-status')?.classList.add('hidden');
-    });
+    // Authoritative check: the marker only clears once no restricted chat is still key-pending
+    const userId = getUser()?.id;
+    if (isRekeyPending(userId)) {
+        reconcileRekeyPending(userId, { listMyGroups, listSignalGroups, getSignalGroupSecret }).then((state) => {
+            if (state === 'usable') document.getElementById('recovery-status')?.classList.add('hidden');
+        });
+    }
 
     form.addEventListener('submit', handleRecovery);
 }
@@ -703,9 +707,13 @@ function confirmRegeneration() {
                 onClick: async () => {
                     const password = pendingRecoveryPassword;
                     pendingRecoveryPassword = '';
+                    const recoveryBtn = document.getElementById('recovery-btn');
+                    if (recoveryBtn) recoveryBtn.disabled = true;
+                    showRecoveryResult('info', 'Generating new encryption keys\u2026');
                     try {
                         const outcome = describeRegenerationOutcome(await regenerateEncryptionKeysAfterReset(password));
                         if (outcome.kind === 'error') {
+                            document.getElementById('recovery-result')?.classList.add('hidden');
                             showRecoveryError(outcome.message);
                             return;
                         }
@@ -714,15 +722,13 @@ function confirmRegeneration() {
                         if (status) {
                             status.innerHTML = renderPendingStatus();
                             status.classList.remove('hidden');
-                            document.getElementById('dismiss-recovery-status-btn')?.addEventListener('click', () => {
-                                clearRekeyPending(getUser()?.id);
-                                status.classList.add('hidden');
-                            });
                         }
                         showRecoveryResult(outcome.kind === 'warning' ? 'warning' : 'info', outcome.message);
                     } catch (error) {
                         console.error('Regeneration failed:', error);
                         showRecoveryError('Key regeneration did not complete. Your existing local keys were not changed. You can try again.');
+                    } finally {
+                        if (recoveryBtn) recoveryBtn.disabled = false;
                     }
                 },
             },

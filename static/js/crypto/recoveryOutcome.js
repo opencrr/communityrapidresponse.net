@@ -29,6 +29,12 @@ export function describeRecoveryOutcome(result) {
     case 'regeneration-required':
         return { kind: 'confirm-regeneration', message: result.message || '' };
     default:
+        if (/no server backup/i.test(result?.message || '')) {
+            return {
+                kind: 'error',
+                message: 'No encryption key backup exists on the server for your account, so there is nothing to recover. Your existing local keys were not changed.',
+            };
+        }
         return {
             kind: 'error',
             message: 'Recovery did not complete. Your existing local keys were not changed. Check your connection and try again.',
