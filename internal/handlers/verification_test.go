@@ -3380,3 +3380,70 @@ func assertSanitizedCityFailureResponse(t *testing.T, body []byte, lat, lng floa
 		}
 	}
 }
+
+func TestVerificationHandler_VerifyCode_GraduatesProvisionalGroup(t *testing.T) {
+	suite := setupVerificationTestSuiteWithDB(t)
+	ctx := context.Background()
+	groupRepo := database.NewGroupRepository(suite.db)
+
+	creator := suite.createTestUser("verif_grad_creator", models.TierUnverified)
+	joiner := suite.createTestUser("verif_grad_joiner", models.TierUnverified)
+	region := suite.createTestRegion("Verify Graduation Region", models.RegionTypeCity, nil, creator.ID)
+	if _, err := suite.db.ExecContext(ctx, "UPDATE users SET postcard_verified = TRUE WHERE id = ?", creator.ID); err != nil {
+		t.Fatalf("Failed to mark creator verified: %v", err)
+	}
+
+	group, err := groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:      "Verify Graduation Group",
+		RegionIDs: []string{region.ID},
+	}, creator.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	defer func() {
+		_, _ = suite.db.ExecContext(ctx, "DELETE FROM group_members WHERE group_id = ?", group.ID)
+		_, _ = suite.db.ExecContext(ctx, "DELETE FROM group_regions WHERE group_id = ?", group.ID)
+		_, _ = suite.db.ExecContext(ctx, "DELETE FROM `groups` WHERE id = ?", group.ID)
+		suite.cleanup(creator.ID, joiner.ID)
+		suite.cleanupRegions(region.ID)
+	}()
+	if _, err := suite.db.ExecContext(ctx, "UPDATE `groups` SET founding_threshold = 2 WHERE id = ?", group.ID); err != nil {
+		t.Fatalf("Failed to set threshold: %v", err)
+	}
+	if err := groupRepo.JoinGroupTransactional(ctx, group.ID, joiner.ID); err != nil {
+		t.Fatalf("Failed to join group: %v", err)
+	}
+
+	code := "grad1234"
+	suite.createVerificationRequest(joiner.ID, region.ID, code, models.VerificationStatusMailed)
+
+	bodyBytes, _ := json.Marshal(map[string]interface{}{"verification_code": code})
+	req := httptest.NewRequest("POST", "/api/v1/verification/postcard/verify", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), &middleware.Claims{
+		UserID:           joiner.ID,
+		Email:            joiner.Email,
+		VerificationTier: models.TierUnverified,
+	}))
+
+	rec := httptest.NewRecorder()
+	suite.handler.VerifyCode(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected status 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	g, err := groupRepo.GetByID(ctx, group.ID)
+	if err != nil {
+		t.Fatalf("GetByID failed: %v", err)
+	}
+	if g.Status != models.GroupStatusActive {
+		t.Errorf("Expected group status active after verification, got %q", g.Status)
+	}
+	m, err := groupRepo.GetMember(ctx, group.ID, joiner.ID)
+	if err != nil || m == nil {
+		t.Fatalf("GetMember = %v, %v", m, err)
+	}
+	if !m.IsAdmin {
+		t.Error("Expected verified founding joiner to be admin after graduation")
+	}
+}
