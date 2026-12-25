@@ -202,6 +202,7 @@ approval.
 | POST   | `/api/v1/encryption/keys/rotate`                  | `full` | Rotate user keys                       |
 | GET    | `/api/v1/encryption/public-keys`                  | `full` | Lookup public keys for a set of users  |
 | GET    | `/api/v1/encryption/pending-rekeys`                | `full` | List pending rekey requests            |
+| GET    | `/api/v1/encryption/key-status`                   | `full` | `pending_secrets`: own secrets awaiting re-share |
 | POST   | `/api/v1/encryption/rekey`                        | `full` | Submit rekey payloads                  |
 
 ### Deletion Proposals (Consensus Delete)

@@ -196,6 +196,16 @@ func (r *EncryptedSecretRepository) GetWrappedDEKStatus(ctx context.Context, sec
 	return wrappedDEK, rekeyNeeded, err
 }
 
+// CountPendingForUser counts the user's wrapped-key rows that cannot be used yet: placeholders
+// (empty wrapped_dek) and rows flagged for re-keying, across every kind of encrypted secret.
+// These are exactly the rows for which secret reads return key_pending.
+func (r *EncryptedSecretRepository) CountPendingForUser(ctx context.Context, userID string) (int, error) {
+	query := `SELECT COUNT(*) FROM encrypted_secret_keys WHERE user_id = ? AND (wrapped_dek = '' OR rekey_needed = TRUE)`
+	var count int
+	err := r.db.QueryRowContext(ctx, query, userID).Scan(&count)
+	return count, err
+}
+
 // UpdatePayloadAndKeys atomically updates the encrypted payload and all wrapped keys
 func (r *EncryptedSecretRepository) UpdatePayloadAndKeys(ctx context.Context, secretID, payload, iv, updatedBy string, wrappedKeys []models.WrappedKeyEntry) error {
 	return r.db.Transaction(ctx, func(tx *sql.Tx) error {

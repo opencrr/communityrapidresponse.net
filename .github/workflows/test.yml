@@ -134,6 +134,105 @@ jobs:
           path: coverage.out
           retention-days: 14
 
+  playwright:
+    name: Playwright (encryption recovery)
+    runs-on: ubuntu-latest
+
+    services:
+      mariadb:
+        image: mariadb:11.2
+        env:
+          MYSQL_ROOT_PASSWORD: testroot
+          MYSQL_DATABASE: communityrapidresponse_test
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    env:
+      ENVIRONMENT: development
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_USER: root
+      DB_PASSWORD: testroot
+      DB_NAME: communityrapidresponse_test
+      JWT_SECRET: ci_playwright_jwt_secret_at_least_32_characters
+      MFA_ENCRYPTION_KEY: ci-playwright-mfa-key-32-chars!!
+      MFA_REQUIRED: 'true'
+      EMAIL_ENABLED: 'true'
+      EMAIL_BACKEND: smtp
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: 2525
+      EMAIL_VERIFICATION_URL: http://localhost:3000/verify-email
+      RATE_LIMIT_ENABLED: 'false'
+      SERVER_HOST: 127.0.0.1
+      SERVER_PORT: 8080
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Wait for MariaDB
+        run: |
+          for i in {1..30}; do
+            if mysqladmin ping -h 127.0.0.1 -u root -ptestroot --silent 2>/dev/null; then
+              echo "MariaDB is ready"
+              break
+            fi
+            echo "Waiting for MariaDB... ($i/30)"
+            sleep 2
+          done
+
+      - name: Run migrations and seed fixtures
+        run: |
+          for migration in migrations/*.up.sql; do
+            mysql -h 127.0.0.1 -u root -ptestroot communityrapidresponse_test < "$migration"
+          done
+          go build -o bin/server ./cmd/server
+          go build -o bin/seed-fixtures ./cmd/seed-fixtures
+          ./bin/seed-fixtures
+
+      - name: Install Playwright
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run encryption recovery spec
+        run: |
+          nohup ./bin/server > server.log 2>&1 &
+          nohup node tests/playwright/serve.mjs > web.log 2>&1 &
+          for i in {1..30}; do
+            curl -sf http://localhost:3000/health && break
+            sleep 1
+          done
+          npx playwright test tests/playwright/encryption-recovery.spec.js --reporter=line
+
+      - name: Upload Playwright results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-results
+          path: |
+            test-results/
+            server.log
+            web.log
+          retention-days: 7
+
   lint:
     name: Lint
     runs-on: ubuntu-latest

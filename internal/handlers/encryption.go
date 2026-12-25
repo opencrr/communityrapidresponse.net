@@ -516,6 +516,32 @@ func (h *EncryptionHandler) GetPendingRekeys(w http.ResponseWriter, r *http.Requ
 	})
 }
 
+// GetKeyStatus handles GET /api/v1/encryption/key-status
+// Reports how many of the caller's encrypted secrets are still waiting for a member to
+// re-share access (placeholder or rekey_needed rows), so the client can show pending
+// status until every link is usable.
+func (h *EncryptionHandler) GetKeyStatus(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.GetUserFromContext(r.Context())
+	if claims == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
+		return
+	}
+
+	pending := 0
+	if h.encryptedSecretRepo != nil {
+		var err error
+		pending, err = h.encryptedSecretRepo.CountPendingForUser(r.Context(), claims.UserID)
+		if err != nil {
+			writeServerError(w, r, err, "Failed to get encryption key status", "encryption", "get_key_status")
+			return
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"pending_secrets": pending,
+	})
+}
+
 // SubmitRekeys handles POST /api/v1/encryption/rekey
 // Accepts a batch of re-keyed wrapped DEKs
 func (h *EncryptionHandler) SubmitRekeys(w http.ResponseWriter, r *http.Request) {

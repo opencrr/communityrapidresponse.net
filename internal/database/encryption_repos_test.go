@@ -895,6 +895,102 @@ func TestEncryptedSecretRepository_GetPendingRekeys_GroupAndConnectionOwned(t *t
 	})
 }
 
+func TestEncryptedSecretRepository_CountPendingForUser(t *testing.T) {
+	db := testDB(t)
+	secretRepo := NewEncryptedSecretRepository(db)
+	channelRepo := NewMeshtasticChannelRepository(db)
+	ctx := context.Background()
+
+	user1 := encCreateUser(t, db, "es_count1")
+	user2 := encCreateUser(t, db, "es_count2")
+	region := encCreateRegion(t, db, user1.ID, "Count Pending Region")
+	group := encCreateSignalGroup(t, db, region.ID, user1.ID)
+	channel := &models.MeshtasticChannel{
+		RegionID:    strPtr(region.ID),
+		ChannelName: "Count Pending Mesh",
+		CreatedBy:   strPtr(user1.ID),
+	}
+	if err := channelRepo.Create(ctx, channel); err != nil {
+		t.Fatalf("Failed to create meshtastic channel: %v", err)
+	}
+
+	defer func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE user_id IN (?, ?)", user1.ID, user2.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE signal_group_id = ? OR meshtastic_channel_id = ?", group.ID, channel.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM meshtastic_channels WHERE id = ?", channel.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", user1.ID, user2.ID)
+	}()
+
+	signalSecret := &models.EncryptedSecret{
+		SecretType:       models.SecretTypeSignalInvite,
+		SignalGroupID:    strPtr(group.ID),
+		EncryptedPayload: "count_payload",
+		EncryptionIV:     "count_iv_1234567",
+		UpdatedBy:        user1.ID,
+	}
+	if err := secretRepo.Create(ctx, signalSecret, []models.WrappedKeyEntry{
+		{UserID: user1.ID, WrappedDEK: "dek_user1"},
+		{UserID: user2.ID, WrappedDEK: "dek_user2"},
+	}); err != nil {
+		t.Fatalf("Failed to create signal secret: %v", err)
+	}
+	// user2's Meshtastic row is a placeholder (empty wrapped_dek), as after joining.
+	meshSecret := &models.EncryptedSecret{
+		SecretType:          models.SecretTypeMeshtasticChannel,
+		MeshtasticChannelID: strPtr(channel.ID),
+		EncryptedPayload:    "count_mesh_payload",
+		EncryptionIV:        "count_mesh_iv_123",
+		UpdatedBy:           user1.ID,
+	}
+	if err := secretRepo.Create(ctx, meshSecret, []models.WrappedKeyEntry{
+		{UserID: user1.ID, WrappedDEK: "mesh_dek_user1"},
+		{UserID: user2.ID, WrappedDEK: ""},
+	}); err != nil {
+		t.Fatalf("Failed to create meshtastic secret: %v", err)
+	}
+
+	count := func(userID string) int {
+		t.Helper()
+		n, err := secretRepo.CountPendingForUser(ctx, userID)
+		if err != nil {
+			t.Fatalf("CountPendingForUser failed: %v", err)
+		}
+		return n
+	}
+
+	if got := count(user1.ID); got != 0 {
+		t.Errorf("user1 before rotation: expected 0 pending, got %d", got)
+	}
+	if got := count(user2.ID); got != 1 {
+		t.Errorf("user2 with one placeholder: expected 1 pending, got %d", got)
+	}
+
+	// Key rotation flags every row for the user, Signal and Meshtastic alike.
+	if err := secretRepo.FlagRekeyForUser(ctx, user1.ID); err != nil {
+		t.Fatalf("FlagRekeyForUser failed: %v", err)
+	}
+	if got := count(user1.ID); got != 2 {
+		t.Errorf("user1 after rotation: expected 2 pending, got %d", got)
+	}
+
+	// Each completed rekey makes one link usable again; the count only reaches zero
+	// once every row is re-wrapped.
+	if err := secretRepo.SubmitRekey(ctx, signalSecret.ID, user1.ID, "dek_user1_new"); err != nil {
+		t.Fatalf("SubmitRekey (signal) failed: %v", err)
+	}
+	if got := count(user1.ID); got != 1 {
+		t.Errorf("user1 after signal rekey: expected 1 pending (meshtastic), got %d", got)
+	}
+	if err := secretRepo.SubmitRekey(ctx, meshSecret.ID, user1.ID, "mesh_dek_user1_new"); err != nil {
+		t.Fatalf("SubmitRekey (meshtastic) failed: %v", err)
+	}
+	if got := count(user1.ID); got != 0 {
+		t.Errorf("user1 after all rekeys: expected 0 pending, got %d", got)
+	}
+}
+
 func TestEncryptedSecretRepository_GetPendingRekeys_MeshtasticSecrets(t *testing.T) {
 	db := testDB(t)
 	secretRepo := NewEncryptedSecretRepository(db)

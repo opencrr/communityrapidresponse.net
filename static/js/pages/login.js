@@ -113,10 +113,13 @@ async function handleSubmit(event) {
             return;
         }
 
-        // Restore or initialize encryption keys
+        // Restore or initialize encryption keys. The login response reports
+        // has_encryption_keys on the user object; initializing when a backup exists
+        // would overwrite it. If restoring fails (e.g. after a password reset), the
+        // backup is left intact for Profile > Recover Encrypted Links.
         const hasKey = await hasLocalKey();
         if (!hasKey) {
-            if (response.has_encryption_keys) {
+            if (response.user?.has_encryption_keys) {
                 await restoreEncryption(password);
             } else {
                 await initializeEncryption(password);

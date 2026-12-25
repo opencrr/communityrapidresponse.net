@@ -151,6 +151,7 @@ func (r *Router) Setup() http.Handler {
 	r.mux.HandleFunc("/api/v1/encryption/keys/rotate", r.authenticated(r.methodHandler(http.MethodPost, r.handleEncryptionKeysRotate)))
 	r.mux.HandleFunc("/api/v1/encryption/public-keys", r.authenticated(r.methodHandler(http.MethodGet, r.handleEncryptionPublicKeys)))
 	r.mux.HandleFunc("/api/v1/encryption/pending-rekeys", r.authenticated(r.methodHandler(http.MethodGet, r.handleEncryptionPendingRekeys)))
+	r.mux.HandleFunc("/api/v1/encryption/key-status", r.authenticated(r.methodHandler(http.MethodGet, r.handleEncryptionKeyStatus)))
 	r.mux.HandleFunc("/api/v1/encryption/rekey", r.authenticated(r.methodHandler(http.MethodPost, r.handleEncryptionRekey)))
 	r.mux.HandleFunc("/api/v1/encryption/report-undecryptable", r.authenticated(r.methodHandler(http.MethodPost, r.handleEncryptionReportUndecryptable)))
 	r.mux.HandleFunc("/api/v1/encryption/pending-group-rotations", r.authenticated(r.methodHandler(http.MethodGet, r.handleEncryptionPendingGroupRotations)))
@@ -479,6 +480,15 @@ func (r *Router) handleEncryptionPendingRekeys(w http.ResponseWriter, req *http.
 		return
 	}
 	r.encryption.GetPendingRekeys(w, req)
+}
+
+// handleEncryptionKeyStatus handles GET /api/v1/encryption/key-status
+func (r *Router) handleEncryptionKeyStatus(w http.ResponseWriter, req *http.Request) {
+	if r.encryption == nil {
+		writeError(w, http.StatusNotFound, "not_found", "Endpoint not available")
+		return
+	}
+	r.encryption.GetKeyStatus(w, req)
 }
 
 // handleEncryptionRekey handles POST /api/v1/encryption/rekey
