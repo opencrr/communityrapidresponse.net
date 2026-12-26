@@ -214,15 +214,28 @@ func TestGroupHistory_Pagination(t *testing.T) {
 	f := newHistoryFixture(t)
 	base := time.Now().UTC().Truncate(time.Second)
 	sys := func(e *models.GroupHistoryEntry) { e.ActorKind = "system" }
-	// Newest first: e5 > e4 > {e3a, e3b tied} > e1. Pages of 2 put the page
-	// boundary between e4 and the tie (page 2 = tie pair via id order), and
-	// e5/e4 differ only by microseconds within the same second.
+	// Newest first: e5 > e4 > {t2, t1 tied} > e1. e5 and e4 differ only by
+	// microseconds within the same second; a limit-1 first page puts the page
+	// boundary between them. Pages of 2 put it between e4 and the tie.
 	e1 := f.add(nil, base, sys)
 	tie := base.Add(time.Second)
 	t1 := f.add(nil, tie, func(e *models.GroupHistoryEntry) { sys(e); e.ID = "00000000-0000-0000-0000-00000000000a" })
 	t2 := f.add(nil, tie, func(e *models.GroupHistoryEntry) { sys(e); e.ID = "00000000-0000-0000-0000-00000000000b" })
 	e4 := f.add(nil, base.Add(2*time.Second+100*time.Microsecond), sys)
 	e5 := f.add(nil, base.Add(2*time.Second+456*time.Microsecond), sys)
+
+	// Boundary between e5 and e4: a cursor truncated to seconds would skip e4.
+	m := decodeHistory(t, f.get(f.admin, "limit=1"))
+	if len(m.Entries) != 1 || m.Entries[0]["id"] != e5 || m.NextBefore == nil || m.NextBeforeID == nil {
+		t.Fatalf("micro page 1: %+v", m)
+	}
+	if want := base.Add(2*time.Second + 456*time.Microsecond).Format(time.RFC3339Nano); *m.NextBefore != want {
+		t.Errorf("next_before = %s, want %s", *m.NextBefore, want)
+	}
+	m2 := decodeHistory(t, f.get(f.admin, url.Values{"limit": {"1"}, "before": {*m.NextBefore}, "before_id": {*m.NextBeforeID}}.Encode()))
+	if len(m2.Entries) != 1 || m2.Entries[0]["id"] != e4 {
+		t.Fatalf("micro page 2 should be e4: %+v", m2.Entries)
+	}
 
 	r1 := decodeHistory(t, f.get(f.admin, "limit=2"))
 	if len(r1.Entries) != 2 || r1.NextBefore == nil || r1.NextBeforeID == nil {
@@ -231,8 +244,8 @@ func TestGroupHistory_Pagination(t *testing.T) {
 	if r1.Entries[0]["id"] != e5 || r1.Entries[1]["id"] != e4 {
 		t.Fatalf("page 1 ids: %v", r1.Entries)
 	}
-	if !strings.Contains(*r1.NextBefore, ".000100") && !strings.Contains(*r1.NextBefore, ".0001") {
-		t.Errorf("next_before lost microseconds: %s", *r1.NextBefore)
+	if want := base.Add(2*time.Second + 100*time.Microsecond).Format(time.RFC3339Nano); *r1.NextBefore != want {
+		t.Errorf("next_before = %s, want %s", *r1.NextBefore, want)
 	}
 	if _, err := time.Parse(time.RFC3339Nano, *r1.NextBefore); err != nil {
 		t.Errorf("next_before not RFC3339Nano: %v", err)
