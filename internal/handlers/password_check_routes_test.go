@@ -163,9 +163,10 @@ func TestPasswordCheckRoutes_SharedLimit(t *testing.T) {
 	}
 	for _, rt := range routes {
 		rec := rt.call(f, user, key, "not-the-password")
+		raw := append([]byte(nil), rec.Body.Bytes()...)
 		requireErrorCode(t, rec, http.StatusTooManyRequests, "password_attempts_exceeded")
 		var resp ErrorResponse
-		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		_ = json.Unmarshal(raw, &resp)
 		if resp.Message != exceededMessage {
 			t.Errorf("%s: message = %q", rt.name, resp.Message)
 		}
