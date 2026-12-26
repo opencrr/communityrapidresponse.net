@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -6135,4 +6136,370 @@ func TestGroupHandler_NonMemberVerifiedResident_SeesResidentResourceNotChat(t *t
 	if strings.Contains(body, "NM Resident Chat") || !strings.Contains(body, "NM Open Chat") {
 		t.Errorf("Resident chat must be hidden and open chat visible: %s", body)
 	}
+}
+
+// pv3NewGroup creates a group in region owned by owner. When listed, the group is
+// made active and listed (Create always stores an unlisted group).
+func pv3NewGroup(t *testing.T, suite *GroupTestSuite, name string, regionID, ownerID string, listed bool) *models.Group {
+	t.Helper()
+	ctx := context.Background()
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       name,
+		Visibility: "unlisted",
+		RegionIDs:  []string{regionID},
+	}, ownerID)
+	if err != nil {
+		t.Fatalf("Create group failed: %v", err)
+	}
+	if listed {
+		if _, err := suite.db.ExecContext(ctx, "UPDATE `groups` SET status = 'active', visibility = 'listed' WHERE id = ?", group.ID); err != nil {
+			t.Fatalf("make group listed failed: %v", err)
+		}
+	}
+	return group
+}
+
+// pv3AddTierResources creates the five tier resources in the group.
+func pv3AddTierResources(t *testing.T, suite *GroupTestSuite, groupID, creatorID string) {
+	t.Helper()
+	tiers := []struct{ title, tier string }{
+		{"open", "open"}, {"resident", "resident"}, {"member", "member"},
+		{"trusted", "trusted"}, {"admin_only", "admin_only"},
+	}
+	for _, tr := range tiers {
+		if _, err := suite.groupRepo.CreateResource(context.Background(), groupID, creatorID, &models.CreateResourceRequest{
+			Title: tr.title, URL: "https://" + tr.title + ".example.com", AccessTier: tr.tier,
+		}); err != nil {
+			t.Fatalf("CreateResource %s failed: %v", tr.title, err)
+		}
+	}
+}
+
+// pv3ListTitles calls ListResources and returns the status, sorted titles and recorder.
+func pv3ListTitles(suite *GroupTestSuite, caller *models.User, groupID string) (int, []string, *httptest.ResponseRecorder) {
+	req := httptest.NewRequest("GET", "/resources?id="+groupID, nil)
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(caller)))
+	rec := httptest.NewRecorder()
+	suite.handler.ListResources(rec, req)
+	var response map[string][]models.GroupResource
+	_ = json.Unmarshal(rec.Body.Bytes(), &response)
+	titles := []string{}
+	for _, res := range response["resources"] {
+		titles = append(titles, res.Title)
+	}
+	sort.Strings(titles)
+	return rec.Code, titles, rec
+}
+
+func pv3ExpectList(t *testing.T, label string, suite *GroupTestSuite, caller *models.User, groupID string, want ...string) {
+	t.Helper()
+	code, titles, rec := pv3ListTitles(suite, caller, groupID)
+	if code != http.StatusOK {
+		t.Errorf("%s: expected 200, got %d: %s", label, code, rec.Body.String())
+		return
+	}
+	sort.Strings(want)
+	if strings.Join(titles, ",") != strings.Join(want, ",") {
+		t.Errorf("%s: expected resources %v, got %v", label, want, titles)
+	}
+}
+
+// pv3CheckError decodes an ErrorResponse and checks status, error and message.
+func pv3CheckError(t *testing.T, label string, rec *httptest.ResponseRecorder, status int, errCode, message string) {
+	t.Helper()
+	if rec.Code != status {
+		t.Errorf("%s: expected %d, got %d: %s", label, status, rec.Code, rec.Body.String())
+	}
+	var er ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &er); err != nil {
+		t.Errorf("%s: body does not decode: %v", label, err)
+		return
+	}
+	if er.Error != errCode || er.Message != message {
+		t.Errorf("%s: expected error %q message %q, got %q %q", label, errCode, message, er.Error, er.Message)
+	}
+}
+
+func pv3Update(suite *GroupTestSuite, caller *models.User, groupID, resourceID string, body map[string]string) *httptest.ResponseRecorder {
+	b, _ := json.Marshal(body)
+	req := httptest.NewRequest("PUT", "/resources?id="+groupID+"&rid="+resourceID, bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(caller)))
+	rec := httptest.NewRecorder()
+	suite.handler.UpdateResource(rec, req)
+	return rec
+}
+
+// pv3CheckUnchanged reads the resource back and compares it with the original.
+func pv3CheckUnchanged(t *testing.T, label string, suite *GroupTestSuite, orig *models.GroupResource) {
+	t.Helper()
+	got, err := suite.groupRepo.GetResource(context.Background(), orig.ID)
+	if err != nil {
+		t.Errorf("%s: GetResource failed: %v", label, err)
+		return
+	}
+	if got.Title != orig.Title || got.URL != orig.URL || got.AccessTier != orig.AccessTier {
+		t.Errorf("%s: resource changed: title %q url %q tier %q", label, got.Title, got.URL, got.AccessTier)
+	}
+	if got.Description == nil || orig.Description == nil {
+		t.Errorf("%s: description is nil", label)
+	} else if *got.Description != *orig.Description {
+		t.Errorf("%s: description changed to %q", label, *got.Description)
+	}
+}
+
+// pv3UpdateGroup is a group with an Admins-only and an Open resource.
+type pv3UpdateGroup struct {
+	group     *models.Group
+	adminOnly *models.GroupResource
+	open      *models.GroupResource
+}
+
+func pv3NewUpdateGroup(t *testing.T, suite *GroupTestSuite, name, regionID string, owner, openCreator *models.User, listed bool) pv3UpdateGroup {
+	t.Helper()
+	ctx := context.Background()
+	group := pv3NewGroup(t, suite, name, regionID, owner.ID, listed)
+	adminOnly, err := suite.groupRepo.CreateResource(ctx, group.ID, owner.ID, &models.CreateResourceRequest{
+		Title: name + " admin res", URL: "https://adminres.example.com/" + group.ID, Description: name + " admin desc", AccessTier: "admin_only",
+	})
+	if err != nil {
+		t.Fatalf("CreateResource failed: %v", err)
+	}
+	open, err := suite.groupRepo.CreateResource(ctx, group.ID, openCreator.ID, &models.CreateResourceRequest{
+		Title: name + " open res", URL: "https://openres.example.com/" + group.ID, Description: name + " open desc", AccessTier: "open",
+	})
+	if err != nil {
+		t.Fatalf("CreateResource failed: %v", err)
+	}
+	return pv3UpdateGroup{group: group, adminOnly: adminOnly, open: open}
+}
+
+// pv3ForbiddenRound sends the eight forbidden PUTs to each group.
+func pv3ForbiddenRound(t *testing.T, suite *GroupTestSuite, caller *models.User, groups []pv3UpdateGroup) {
+	t.Helper()
+	for _, g := range groups {
+		for _, res := range []*models.GroupResource{g.adminOnly, g.open} {
+			tier := "member"
+			if res.AccessTier == models.AccessTierAdminOnly {
+				tier = "open"
+			}
+			bodies := []map[string]string{
+				{"title": "Changed title"},
+				{"url": "https://example.com/changed"},
+				{"description": "Changed description"},
+				{"access_tier": tier},
+			}
+			for _, body := range bodies {
+				label := fmt.Sprintf("group %s resource %s body %v", g.group.ID, res.ID, body)
+				rec := pv3Update(suite, caller, g.group.ID, res.ID, body)
+				pv3CheckError(t, label, rec, http.StatusForbidden, "forbidden", "You must be an admin of this group")
+				pv3CheckUnchanged(t, label, suite, res)
+			}
+		}
+	}
+}
+
+func TestGroupHandler_ListResources_SuperuserNonMember(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	owner := suite.createTestUser("pv3_ls_nm_owner", models.TierVouched, false)
+	superuser := suite.createTestUser("pv3_ls_nm_super", models.TierVouched, true)
+	region := suite.createTestRegion("Pv3LsNmRegion", models.RegionTypeCity, nil)
+	ctx := context.Background()
+	if err := suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false); err != nil {
+		t.Fatalf("add owner to region: %v", err)
+	}
+
+	unlisted := pv3NewGroup(t, suite, "Pv3 Ls Nm Unlisted", region.ID, owner.ID, false)
+	listed := pv3NewGroup(t, suite, "Pv3 Ls Nm Listed", region.ID, owner.ID, true)
+	defer suite.cleanup([]string{owner.ID, superuser.ID}, []string{region.ID}, []string{unlisted.ID, listed.ID})
+	pv3AddTierResources(t, suite, unlisted.ID, owner.ID)
+	pv3AddTierResources(t, suite, listed.ID, owner.ID)
+
+	pv3ExpectList(t, "unlisted", suite, superuser, unlisted.ID, "open")
+	pv3ExpectList(t, "listed", suite, superuser, listed.ID, "open")
+}
+
+func TestGroupHandler_ListResources_SuperuserVerifiedResident(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	owner := suite.createTestUser("pv3_ls_vr_owner", models.TierVouched, false)
+	superuser := suite.createTestUser("pv3_ls_vr_super", models.TierVouched, true)
+	childSuper := suite.createTestUser("pv3_ls_vr_childsuper", models.TierVouched, true)
+	ordinary := suite.createTestUser("pv3_ls_vr_user", models.TierVouched, false)
+	region := suite.createTestRegion("Pv3LsVrRegion", models.RegionTypeCity, nil)
+	childRegion := suite.createTestRegion("Pv3LsVrChildRegion", models.RegionTypeNeighborhood, &region.ID)
+	ctx := context.Background()
+	if err := suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false); err != nil {
+		t.Fatalf("add owner to region: %v", err)
+	}
+
+	group := pv3NewGroup(t, suite, "Pv3 Ls Vr Group", region.ID, owner.ID, false)
+	defer suite.cleanup([]string{owner.ID, superuser.ID, childSuper.ID, ordinary.ID}, []string{childRegion.ID, region.ID}, []string{group.ID})
+	pv3AddTierResources(t, suite, group.ID, owner.ID)
+
+	// 1. Pending membership does not count.
+	if _, err := suite.regionRepo.AddUserToRegionPending(ctx, superuser.ID, region.ID); err != nil {
+		t.Fatalf("AddUserToRegionPending failed: %v", err)
+	}
+	pv3ExpectList(t, "pending", suite, superuser, group.ID, "open")
+
+	// 2. Verified membership.
+	if err := suite.regionRepo.UpgradeUserRegionToVerified(ctx, superuser.ID, region.ID, false); err != nil {
+		t.Fatalf("UpgradeUserRegionToVerified failed: %v", err)
+	}
+	pv3ExpectList(t, "verified", suite, superuser, group.ID, "open", "resident")
+
+	// 3. Child region membership.
+	if err := suite.regionRepo.AddUserToRegion(ctx, childSuper.ID, childRegion.ID, false); err != nil {
+		t.Fatalf("AddUserToRegion child failed: %v", err)
+	}
+	pv3ExpectList(t, "child region", suite, childSuper, group.ID, "open", "resident")
+
+	// 4. An ordinary non-member of an unlisted group gets 404.
+	if err := suite.regionRepo.AddUserToRegion(ctx, ordinary.ID, region.ID, false); err != nil {
+		t.Fatalf("AddUserToRegion ordinary failed: %v", err)
+	}
+	code, titles, rec := pv3ListTitles(suite, ordinary, group.ID)
+	pv3CheckError(t, "ordinary user", rec, http.StatusNotFound, "not_found", "Group not found")
+	if code == http.StatusOK || len(titles) != 0 {
+		t.Errorf("ordinary user: expected no resources, got %v", titles)
+	}
+}
+
+func pv3MemberListTest(t *testing.T, prefix string, makeTrusted, makeAdmin bool, want ...string) {
+	suite := setupGroupTestSuite(t)
+	owner := suite.createTestUser(prefix+"_owner", models.TierVouched, false)
+	superuser := suite.createTestUser(prefix+"_super", models.TierVouched, true)
+	region := suite.createTestRegion("Region_"+prefix, models.RegionTypeCity, nil)
+	ctx := context.Background()
+	if err := suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false); err != nil {
+		t.Fatalf("add owner to region: %v", err)
+	}
+
+	group := pv3NewGroup(t, suite, "Group "+prefix, region.ID, owner.ID, false)
+	defer suite.cleanup([]string{owner.ID, superuser.ID}, []string{region.ID}, []string{group.ID})
+	pv3AddTierResources(t, suite, group.ID, owner.ID)
+
+	if err := suite.groupRepo.AddMember(ctx, group.ID, superuser.ID, makeAdmin, false); err != nil {
+		t.Fatalf("AddMember failed: %v", err)
+	}
+	if makeTrusted {
+		if _, err := suite.db.ExecContext(ctx, "UPDATE group_members SET trust_level = 'trusted' WHERE group_id = ? AND user_id = ?", group.ID, superuser.ID); err != nil {
+			t.Fatalf("set trusted failed: %v", err)
+		}
+	}
+	pv3ExpectList(t, prefix, suite, superuser, group.ID, want...)
+}
+
+func TestGroupHandler_ListResources_SuperuserMember(t *testing.T) {
+	pv3MemberListTest(t, "pv3_ls_mem", false, false, "open", "member")
+}
+
+func TestGroupHandler_ListResources_SuperuserTrustedMember(t *testing.T) {
+	pv3MemberListTest(t, "pv3_ls_trust", true, false, "open", "member", "trusted")
+}
+
+func TestGroupHandler_ListResources_SuperuserGroupAdmin(t *testing.T) {
+	pv3MemberListTest(t, "pv3_ls_adm", false, true, "open", "member", "trusted", "admin_only")
+}
+
+func TestGroupHandler_UpdateResource_SuperuserNonMemberForbidden(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	owner := suite.createTestUser("pv3_up_nm_owner", models.TierVouched, false)
+	superuser := suite.createTestUser("pv3_up_nm_super", models.TierVouched, true)
+	region := suite.createTestRegion("Pv3UpNmRegion", models.RegionTypeCity, nil)
+	if err := suite.regionRepo.AddUserToRegion(context.Background(), owner.ID, region.ID, false); err != nil {
+		t.Fatalf("add owner to region: %v", err)
+	}
+
+	g1 := pv3NewUpdateGroup(t, suite, "Pv3UpNmOne", region.ID, owner, superuser, false)
+	g2 := pv3NewUpdateGroup(t, suite, "Pv3UpNmTwo", region.ID, owner, superuser, true)
+	defer suite.cleanup([]string{owner.ID, superuser.ID}, []string{region.ID}, []string{g1.group.ID, g2.group.ID})
+
+	pv3ForbiddenRound(t, suite, superuser, []pv3UpdateGroup{g1, g2})
+}
+
+func TestGroupHandler_UpdateResource_SuperuserMemberNotAdminForbidden(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	ctx := context.Background()
+	owner := suite.createTestUser("pv3_up_mem_owner", models.TierVouched, false)
+	superuser := suite.createTestUser("pv3_up_mem_super", models.TierVouched, true)
+	region := suite.createTestRegion("Pv3UpMemRegion", models.RegionTypeCity, nil)
+	if err := suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false); err != nil {
+		t.Fatalf("add owner to region: %v", err)
+	}
+
+	g1 := pv3NewUpdateGroup(t, suite, "Pv3UpMemOne", region.ID, owner, superuser, false)
+	g2 := pv3NewUpdateGroup(t, suite, "Pv3UpMemTwo", region.ID, owner, superuser, true)
+	defer suite.cleanup([]string{owner.ID, superuser.ID}, []string{region.ID}, []string{g1.group.ID, g2.group.ID})
+
+	for _, g := range []pv3UpdateGroup{g1, g2} {
+		if err := suite.groupRepo.AddMember(ctx, g.group.ID, superuser.ID, false, false); err != nil {
+			t.Fatalf("AddMember failed: %v", err)
+		}
+	}
+	pv3ForbiddenRound(t, suite, superuser, []pv3UpdateGroup{g1, g2})
+
+	for _, g := range []pv3UpdateGroup{g1, g2} {
+		if _, err := suite.db.ExecContext(ctx, "UPDATE group_members SET trust_level = 'trusted' WHERE group_id = ? AND user_id = ?", g.group.ID, superuser.ID); err != nil {
+			t.Fatalf("set trusted failed: %v", err)
+		}
+	}
+	pv3ForbiddenRound(t, suite, superuser, []pv3UpdateGroup{g1, g2})
+}
+
+func TestGroupHandler_UpdateResource_SuperuserGroupAdminAllowed(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	ctx := context.Background()
+	owner := suite.createTestUser("pv3_up_adm_owner", models.TierVouched, false)
+	superuser := suite.createTestUser("pv3_up_adm_super", models.TierVouched, true)
+	region := suite.createTestRegion("Pv3UpAdmRegion", models.RegionTypeCity, nil)
+	if err := suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false); err != nil {
+		t.Fatalf("add owner to region: %v", err)
+	}
+
+	g1 := pv3NewUpdateGroup(t, suite, "Pv3UpAdmOne", region.ID, owner, owner, false)
+	g2 := pv3NewUpdateGroup(t, suite, "Pv3UpAdmTwo", region.ID, owner, owner, false)
+	defer suite.cleanup([]string{owner.ID, superuser.ID}, []string{region.ID}, []string{g1.group.ID, g2.group.ID})
+
+	if err := suite.groupRepo.AddMember(ctx, g1.group.ID, superuser.ID, true, false); err != nil {
+		t.Fatalf("AddMember failed: %v", err)
+	}
+
+	// 1. Allowed: a superuser who is a group admin can still edit.
+	body, _ := json.Marshal(map[string]string{
+		"title": "New title", "url": "https://example.com/new", "description": "New description", "access_tier": "member",
+	})
+	req := httptest.NewRequest("PUT", "/resources?id="+g1.group.ID+"&rid="+g1.adminOnly.ID, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(superuser)))
+	rec := httptest.NewRecorder()
+	suite.handler.UpdateResource(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("allowed update: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	got, getErr := suite.groupRepo.GetResource(ctx, g1.adminOnly.ID)
+	if getErr != nil {
+		t.Fatalf("GetResource failed: %v", getErr)
+	}
+	if got.Title != "New title" || got.URL != "https://example.com/new" || got.AccessTier != models.AccessTierMember ||
+		got.Description == nil || *got.Description != "New description" {
+		t.Errorf("allowed update: stored values not updated: %+v", got)
+	}
+
+	// 2. Admin of a different group only.
+	rec = pv3Update(suite, superuser, g2.group.ID, g2.open.ID, map[string]string{"title": "Changed title"})
+	pv3CheckError(t, "other group", rec, http.StatusForbidden, "forbidden", "You must be an admin of this group")
+	pv3CheckUnchanged(t, "other group", suite, g2.open)
+
+	second, err := suite.groupRepo.CreateResource(ctx, g2.group.ID, owner.ID, &models.CreateResourceRequest{
+		Title: "Pv3UpAdmTwo second open", URL: "https://second.example.com", Description: "second desc", AccessTier: "open",
+	})
+	if err != nil {
+		t.Fatalf("CreateResource failed: %v", err)
+	}
+
+	// 3. Resource belongs to a different group.
+	rec = pv3Update(suite, superuser, g1.group.ID, second.ID, map[string]string{"title": "Changed title"})
+	pv3CheckError(t, "mismatched group", rec, http.StatusNotFound, "not_found", "Resource not found")
+	pv3CheckUnchanged(t, "mismatched group", suite, second)
 }
