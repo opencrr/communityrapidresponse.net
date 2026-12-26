@@ -85,3 +85,15 @@ test('pending status counts links and does not promise access', () => {
     assert.match(many, /^3 encrypted links shared with you are not usable yet/);
     assert.match(many, /stays unavailable while no eligible member is active/);
 });
+
+test('a password-check refusal shows the server message without the retry text', () => {
+    const serverMessage = 'Too many incorrect passwords. Wait 15 minutes and try again.';
+    const result = { status: 'failure', message: 'Password check refused; local keys unchanged', serverMessage };
+    for (const out of [describeRecoveryOutcome(result), describeRegenerationOutcome(result)]) {
+        assert.strictEqual(out.tone, 'error');
+        assert.match(out.detail, /Too many incorrect passwords/);
+        assert.match(out.detail, /were not changed/);
+        assert.doesNotMatch(out.detail, /You can try again\./);
+        assert.doesNotMatch(out.detail, /did not complete/);
+    }
+});

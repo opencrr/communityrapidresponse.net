@@ -790,3 +790,27 @@ test('recovery: a refused rewrap (stale backup) reports failure and keeps local 
     assert.strictEqual(result.message, 'Key backup changed; local keys unchanged');
     assert.strictEqual(mockIndexedDBStore, localKeypair);
 });
+
+test('recovery keeps status failure and adds serverMessage when the rewrap is refused by the password check', async () => {
+    const password = 'oldpass123';
+    const localKeypair = await generateBackupableKeypair();
+    mockIndexedDBStore = localKeypair;
+    mockApiClient.getKeysResponse = {
+        public_key: await exportPublicKey(localKeypair.publicKey),
+        wrapped_private_key: 'invalid_backup_data',
+        key_salt: 'invalid_salt',
+        key_iv: 'invalid_iv',
+    };
+    const message = 'Too many incorrect passwords. Wait 15 minutes and try again.';
+    const result = await recoverEncryptionAfterPasswordReset(password, {
+        getKeys: mockGetKeys,
+        userId: TEST_USER_ID,
+        loadFromIndexedDB: mockLoadFromIndexedDB,
+        storeInIndexedDB: mockStoreInIndexedDB,
+        updateKeys: async () => {
+            throw new ApiError('password_attempts_exceeded', 429, { error: 'password_attempts_exceeded', message });
+        },
+    });
+    assert.strictEqual(result.status, 'failure');
+    assert.strictEqual(result.serverMessage, message);
+});

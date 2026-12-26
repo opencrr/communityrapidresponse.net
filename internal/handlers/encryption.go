@@ -32,6 +32,7 @@ type EncryptionHandler struct {
 	connectionRepo      *database.ConnectionRepository
 	auditRepo           *database.AuditRepository
 	notificationService NotificationServiceInterface
+	passwordChecker     *PasswordChecker
 }
 
 // NewEncryptionHandler creates a new encryption handler
@@ -59,6 +60,36 @@ func NewEncryptionHandler(
 		connectionRepo:      connectionRepo,
 		auditRepo:           auditRepo,
 	}
+}
+
+// SetPasswordChecker sets the checker used for the password on key writes.
+func (h *EncryptionHandler) SetPasswordChecker(c *PasswordChecker) {
+	h.passwordChecker = c
+}
+
+// HasPasswordChecker reports whether a password checker is set.
+func (h *EncryptionHandler) HasPasswordChecker() bool {
+	return h.passwordChecker != nil
+}
+
+// checkKeyWritePassword runs the password check before a key-write transaction. Without a checker
+// it does nothing and the password is compared under the row lock. It returns false after writing
+// the response.
+func (h *EncryptionHandler) checkKeyWritePassword(w http.ResponseWriter, r *http.Request, claims *middleware.Claims, password string) (VerifiedPassword, bool) {
+	if h.passwordChecker == nil {
+		return VerifiedPassword{}, true
+	}
+	verified, err := h.passwordChecker.Check(r.Context(), claims.UserID, password)
+	if err == nil {
+		return verified, true
+	}
+	if errors.Is(err, ErrPasswordRequired) {
+		err = ErrPasswordIncorrect
+	}
+	if !writePasswordCheckError(w, err, errKeyInvalidPassword.status, errKeyInvalidPassword.message) {
+		writeServerError(w, r, err, "Failed to check password", "encryption", "check_password")
+	}
+	return VerifiedPassword{}, false
 }
 
 // SetNotificationService sets the notification service
@@ -146,15 +177,26 @@ func writeKeyWriteError(w http.ResponseWriter, err error) bool {
 	return false
 }
 
-// lockUserForKeyWrite locks the caller's user row, rejects a token that token_invalidated_at has
-// invalidated (same comparison as the auth middleware), and checks password against the locked hash.
-func (h *EncryptionHandler) lockUserForKeyWrite(ctx context.Context, tx *sql.Tx, claims *middleware.Claims, password string) error {
+// lockUserForKeyWrite locks the caller's user row, then confirms the password. With a checker it
+// confirms the earlier check (token and password hash unchanged); without one it rejects a token
+// that token_invalidated_at has invalidated (same comparison as the auth middleware) and compares
+// password against the locked hash.
+func (h *EncryptionHandler) lockUserForKeyWrite(ctx context.Context, tx *sql.Tx, claims *middleware.Claims, password string, verified VerifiedPassword) error {
 	locked, err := h.userRepo.LockForUpdateTx(ctx, tx, claims.UserID)
 	if errors.Is(err, database.ErrUserNotFound) {
 		return errTokenRevoked
 	}
 	if err != nil {
 		return err
+	}
+	if h.passwordChecker != nil {
+		if err := verified.ConfirmTx(claims, locked); err != nil {
+			if errors.Is(err, ErrPasswordIncorrect) {
+				return errKeyInvalidPassword
+			}
+			return err
+		}
+		return nil
 	}
 	if locked.TokenInvalidatedAt != nil && claims.IssuedAt != nil && !claims.IssuedAt.After(*locked.TokenInvalidatedAt) {
 		return errTokenRevoked
@@ -205,6 +247,11 @@ func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 		KeyIV:             req.KeyIV,
 	}
 
+	verified, ok := h.checkKeyWritePassword(w, r, claims, req.CurrentPassword)
+	if !ok {
+		return
+	}
+
 	// Group memberships are read outside the transaction; they only drive placeholder rows.
 	userGroups, err := h.groupRepo.GetUserGroups(r.Context(), claims.UserID)
 	if err != nil {
@@ -214,7 +261,7 @@ func (h *EncryptionHandler) UploadKeys(w http.ResponseWriter, r *http.Request) {
 
 	// Create only: the insert never overwrites, so a concurrent or repeated first upload gets 409.
 	if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
-		if err := h.lockUserForKeyWrite(r.Context(), tx, claims, req.CurrentPassword); err != nil {
+		if err := h.lockUserForKeyWrite(r.Context(), tx, claims, req.CurrentPassword, verified); err != nil {
 			return err
 		}
 		if err := h.encryptionKeyRepo.CreateTx(r.Context(), tx, key); err != nil {
@@ -300,8 +347,13 @@ func (h *EncryptionHandler) UpdateKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	verified, ok := h.checkKeyWritePassword(w, r, claims, req.CurrentPassword)
+	if !ok {
+		return
+	}
+
 	if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
-		if err := h.lockUserForKeyWrite(r.Context(), tx, claims, req.CurrentPassword); err != nil {
+		if err := h.lockUserForKeyWrite(r.Context(), tx, claims, req.CurrentPassword, verified); err != nil {
 			return err
 		}
 		stored, err := h.encryptionKeyRepo.GetByUserIDForUpdateTx(r.Context(), tx, claims.UserID)
@@ -369,8 +421,13 @@ func (h *EncryptionHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 		KeyIV:             req.KeyIV,
 	}
 
+	verified, ok := h.checkKeyWritePassword(w, r, claims, req.CurrentPassword)
+	if !ok {
+		return
+	}
+
 	if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
-		if err := h.lockUserForKeyWrite(r.Context(), tx, claims, req.CurrentPassword); err != nil {
+		if err := h.lockUserForKeyWrite(r.Context(), tx, claims, req.CurrentPassword, verified); err != nil {
 			return err
 		}
 		stored, err := h.encryptionKeyRepo.GetByUserIDForUpdateTx(r.Context(), tx, claims.UserID)

@@ -8,6 +8,7 @@ import { getCurrentUser, getDeletionWarnings, deleteAccount } from '../api/auth.
 import { getVerificationStatus as getVerificationStatusAPI } from '../api/verification.js';
 import { getMyRegions } from '../api/regions.js';
 import { ApiError } from '../api/client.js';
+import { passwordCheckServerMessage } from '../utils/passwordCheckError.js';
 import toast from '../components/toast.js';
 import * as modal from '../components/modal.js';
 import { navigate } from '../app.js';
@@ -856,7 +857,10 @@ async function handleDeleteAccount() {
                         }
 
                         let errorMessage = 'An error occurred. Please try again.';
-                        if (error instanceof ApiError) {
+                        const serverMessage = passwordCheckServerMessage(error);
+                        if (serverMessage) {
+                            errorMessage = serverMessage;
+                        } else if (error instanceof ApiError) {
                             if (error.status === 401) {
                                 errorMessage = 'Password is incorrect.';
                             } else if (error.status === 403) {

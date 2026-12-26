@@ -288,6 +288,13 @@ func main() {
 	verificationHandler.SetNotificationService(notificationService)
 	encryptionHandler.SetNotificationService(notificationService)
 
+	passwordChecker := handlers.NewPasswordChecker(db, userRepo)
+	authHandler.SetPasswordChecker(passwordChecker)
+	encryptionHandler.SetPasswordChecker(passwordChecker)
+	if !authHandler.HasPasswordChecker() || !encryptionHandler.HasPasswordChecker() {
+		log.Fatalf("Password checker is not set on every handler that confirms passwords")
+	}
+
 	// Setup CSRF protection
 	csrfConfig := &handlers.CSRFConfig{
 		Enabled:       true,
