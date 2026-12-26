@@ -116,7 +116,10 @@ func (c *PasswordChecker) reserve(ctx context.Context, userID string, now, windo
 	}
 
 	if attempts > PasswordCheckLimit {
-		_ = tx.Rollback()
+		// The rollback is what keeps a refused attempt uncounted; without it, fail closed.
+		if err := tx.Rollback(); err != nil {
+			return unavailable(err)
+		}
 		left := int((windowStart.Add(PasswordCheckWindow).Sub(now) + time.Second - 1) / time.Second)
 		maxSeconds := int(PasswordCheckWindow / time.Second)
 		if left < 1 {
