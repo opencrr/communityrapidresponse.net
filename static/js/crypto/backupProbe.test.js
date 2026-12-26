@@ -562,3 +562,36 @@ test('Recover flow: the backup seen by the failed unlock is what the rotate is p
     assert.strictEqual(server.calls.rotated[0].body.previous_wrapped_private_key, locked.wrapped_private_key);
     assert.strictEqual(await km.hasLocalKey('A'), false);
 });
+
+test('a password-check refusal on rotate shows the server message and changes nothing', async () => {
+    for (const [status, code, message] of [
+        [429, 'password_attempts_exceeded', 'Too many incorrect passwords. Wait 15 minutes and try again.'],
+        [503, 'password_check_unavailable', 'Password check is unavailable. Try again shortly.'],
+    ]) {
+        fake.reset();
+        const { server: backup } = await newAccountKey(OTHER);
+        const rotateError = new ApiError(code, status, { error: code, message });
+        const state = { backup, rotateError };
+        const server = fakeServer(state);
+        const s = makeSection(server);
+        await toBackupLocked(s);
+        await s.confirmCreate(PASSWORD);
+        assert.strictEqual(server.calls.rotate, 1);
+        assert.strictEqual(s.state.message, `${message} Your encryption keys were not changed.`);
+        assert.ok(!s.state.message.includes('You can try again.'));
+        assert.strictEqual(s.state.visible, true);
+        assert.strictEqual(await km.hasLocalKey('A'), false);
+    }
+});
+
+test('regeneration keeps status failure and adds serverMessage for a password-check refusal', async () => {
+    const message = 'Too many incorrect passwords. Wait 15 minutes and try again.';
+    const { server: backup } = await newAccountKey(OTHER);
+    const result = await crypt.regenerateEncryptionKeysAfterReset(PASSWORD, {
+        userId: 'A',
+        previousBackup: { public_key: backup.public_key, wrapped_private_key: backup.wrapped_private_key },
+        rotateKeys: async () => { throw new ApiError('password_attempts_exceeded', 429, { error: 'password_attempts_exceeded', message }); },
+    });
+    assert.strictEqual(result.status, 'failure');
+    assert.strictEqual(result.serverMessage, message);
+});

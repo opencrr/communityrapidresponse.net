@@ -206,6 +206,8 @@ export function createEncryptionKeysSection(deps = {}) {
                     finish(MESSAGES.invalidPassword);
                 } else if (outcome.status === 'backup-changed') {
                     finish(MESSAGES.backupChanged);
+                } else if (outcome.serverMessage) {
+                    finish(`${outcome.serverMessage} Your encryption keys were not changed.`);
                 } else {
                     finish(MESSAGES.unconfirmed);
                 }

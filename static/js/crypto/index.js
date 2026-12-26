@@ -3,6 +3,8 @@
  * Combines key management and envelope encryption into a simple interface
  */
 
+import { passwordCheckServerMessage } from '../utils/passwordCheckError.js';
+
 import {
     generateBackupableKeypair,
     storeInIndexedDB,
@@ -376,6 +378,17 @@ export async function recoverEncryptionAfterPasswordReset(password, deps = {}) {
             } catch (rewrapErr) {
                 console.error('Failed to rewrap local key on server:', rewrapErr);
 
+                const serverMessage = passwordCheckServerMessage(rewrapErr);
+                if (serverMessage) {
+                    return {
+                        status: 'failure',
+                        message: 'Password check refused; local keys unchanged',
+                        serverMessage,
+                        localStored: true,
+                        partial: false
+                    };
+                }
+
                 const refusal = keyWriteRefusalMessage(rewrapErr);
                 if (refusal) {
                     return {
@@ -487,6 +500,17 @@ export async function regenerateEncryptionKeysAfterReset(newPassword, deps = {})
             }, headers);
         } catch (err) {
             console.error('Failed to rotate keys on server:', err);
+
+            const serverMessage = passwordCheckServerMessage(err);
+            if (serverMessage) {
+                return {
+                    status: 'failure',
+                    message: 'Password check refused; local keys unchanged',
+                    serverMessage,
+                    localStored: !!oldKeypair,
+                    partial: false
+                };
+            }
 
             const refusal = keyWriteRefusalMessage(err);
             if (refusal) {
