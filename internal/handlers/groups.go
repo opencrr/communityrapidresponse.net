@@ -1847,7 +1847,7 @@ func (h *GroupHandler) ListResources(w http.ResponseWriter, r *http.Request) {
 	// Filter resources by access tier
 	var filteredResources []models.GroupResource
 	for _, resource := range allResources {
-		if isSuperuser || (resource.AccessTier == models.AccessTierResident && isVerifiedResident) || database.UserMeetsAccessTier(resource.AccessTier, true, isVerifiedResident, memberInfo) {
+		if (resource.AccessTier == models.AccessTierResident && isVerifiedResident) || database.UserMeetsAccessTier(resource.AccessTier, true, isVerifiedResident, memberInfo) {
 			filteredResources = append(filteredResources, resource)
 		}
 	}
@@ -1887,11 +1887,7 @@ func (h *GroupHandler) UpdateResource(w http.ResponseWriter, r *http.Request) {
 		writeServerError(w, r, err, "Failed to check permissions", "group", "update_resource")
 		return
 	}
-	isSuperuser, ok := h.verifySuperuser(w, r, claims.UserID)
-	if !ok {
-		return
-	}
-	if !isAdmin && !isSuperuser {
+	if !isAdmin {
 		writeError(w, http.StatusForbidden, "forbidden", "You must be an admin of this group")
 		return
 	}

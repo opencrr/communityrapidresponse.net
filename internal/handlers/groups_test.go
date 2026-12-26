@@ -4592,6 +4592,916 @@ func TestGroupHandler_DeleteResource_AdminSuccess(t *testing.T) {
 	}
 }
 
+// --- Superuser Resource Access Tests ---
+
+func TestGroupHandler_ListResources_SuperuserNonMember(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	superuser := suite.createTestUser("su_nonmem_list", models.TierVouched, true)
+	admin := suite.createTestUser("su_nonmem_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	region := suite.createTestRegion("SuNonMemListRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	// Create unlisted group
+	unlistedGroup, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Unlisted Resource Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create unlisted group failed: %v", err)
+	}
+
+	// Create listed group with same region and admin
+	listedGroup, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Listed Resource Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create listed group failed: %v", err)
+	}
+	_, _ = suite.db.ExecContext(ctx, "UPDATE `groups` SET status = 'active', visibility = 'listed' WHERE id = ?", listedGroup.ID)
+
+	// Create resources in both groups
+	for _, groupID := range []string{unlistedGroup.ID, listedGroup.ID} {
+		_, _ = suite.groupRepo.CreateResource(ctx, groupID, admin.ID, &models.CreateResourceRequest{
+			Title:       "open",
+			URL:         "https://example.com/open",
+			Description: "Open resource",
+			AccessTier:  "open",
+		})
+		_, _ = suite.groupRepo.CreateResource(ctx, groupID, admin.ID, &models.CreateResourceRequest{
+			Title:       "resident",
+			URL:         "https://example.com/resident",
+			Description: "Resident resource",
+			AccessTier:  "resident",
+		})
+		_, _ = suite.groupRepo.CreateResource(ctx, groupID, admin.ID, &models.CreateResourceRequest{
+			Title:       "member",
+			URL:         "https://example.com/member",
+			Description: "Member resource",
+			AccessTier:  "member",
+		})
+		_, _ = suite.groupRepo.CreateResource(ctx, groupID, admin.ID, &models.CreateResourceRequest{
+			Title:       "trusted",
+			URL:         "https://example.com/trusted",
+			Description: "Trusted resource",
+			AccessTier:  "trusted",
+		})
+		_, _ = suite.groupRepo.CreateResource(ctx, groupID, admin.ID, &models.CreateResourceRequest{
+			Title:       "admin_only",
+			URL:         "https://example.com/admin",
+			Description: "Admin only resource",
+			AccessTier:  "admin_only",
+		})
+	}
+
+	defer suite.cleanup([]string{superuser.ID, admin.ID}, []string{region.ID}, []string{unlistedGroup.ID, listedGroup.ID})
+
+	superuserClaims := suite.claimsForUser(superuser)
+
+	// Test unlisted group
+	req := httptest.NewRequest("GET", "/resources?id="+unlistedGroup.ID, nil)
+	ctx = middleware.ContextWithUser(req.Context(), superuserClaims)
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+	suite.handler.ListResources(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Unlisted group: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var unlistedResp map[string][]models.GroupResource
+	_ = json.NewDecoder(rec.Body).Decode(&unlistedResp)
+	unlistedResources := unlistedResp["resources"]
+	if len(unlistedResources) != 1 {
+		t.Fatalf("Unlisted group: expected 1 Open resource, got %d", len(unlistedResources))
+	}
+	if unlistedResources[0].Title != "open" {
+		t.Errorf("Unlisted group: expected 'open' title, got %q", unlistedResources[0].Title)
+	}
+
+	// Test listed group
+	req = httptest.NewRequest("GET", "/resources?id="+listedGroup.ID, nil)
+	ctx = middleware.ContextWithUser(req.Context(), superuserClaims)
+	req = req.WithContext(ctx)
+	rec = httptest.NewRecorder()
+	suite.handler.ListResources(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Listed group: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var listedResp map[string][]models.GroupResource
+	_ = json.NewDecoder(rec.Body).Decode(&listedResp)
+	listedResources := listedResp["resources"]
+	if len(listedResources) != 1 {
+		t.Fatalf("Listed group: expected 1 Open resource, got %d", len(listedResources))
+	}
+	if listedResources[0].Title != "open" {
+		t.Errorf("Listed group: expected 'open' title, got %q", listedResources[0].Title)
+	}
+}
+
+func TestGroupHandler_ListResources_SuperuserVerifiedResident(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	superuser := suite.createTestUser("su_verified_res_1", models.TierVouched, true)
+	childSuperuser := suite.createTestUser("su_verified_res_child", models.TierVouched, true)
+	ordinaryUser := suite.createTestUser("su_verified_res_ordinary", models.TierVouched, false)
+	admin := suite.createTestUser("su_verified_res_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+
+	ctx := context.Background()
+
+	// Create parent and child regions
+	region := suite.createTestRegion("SuVerifiedResParent", models.RegionTypeCity, nil)
+	childRegion := suite.createTestRegion("SuVerifiedResChild", models.RegionTypeNeighborhood, &region.ID)
+
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Verified Resident Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create group failed: %v", err)
+	}
+
+	// Create resources
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title:       "open",
+		URL:         "https://example.com/open",
+		Description: "Open",
+		AccessTier:  "open",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title:       "resident",
+		URL:         "https://example.com/resident",
+		Description: "Resident",
+		AccessTier:  "resident",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title:       "member",
+		URL:         "https://example.com/member",
+		Description: "Member",
+		AccessTier:  "member",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title:       "trusted",
+		URL:         "https://example.com/trusted",
+		Description: "Trusted",
+		AccessTier:  "trusted",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title:       "admin_only",
+		URL:         "https://example.com/admin",
+		Description: "Admin only",
+		AccessTier:  "admin_only",
+	})
+
+	defer suite.cleanup([]string{superuser.ID, childSuperuser.ID, ordinaryUser.ID, admin.ID}, []string{childRegion.ID, region.ID}, []string{group.ID})
+
+	// Test 1: Pending membership (should only see Open)
+	_, _ = suite.regionRepo.AddUserToRegionPending(ctx, superuser.ID, region.ID)
+
+	req := httptest.NewRequest("GET", "/resources?id="+group.ID, nil)
+	ctx = middleware.ContextWithUser(req.Context(), suite.claimsForUser(superuser))
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+	suite.handler.ListResources(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Pending: expected 200, got %d", rec.Code)
+	}
+	var respPending map[string][]models.GroupResource
+	_ = json.NewDecoder(rec.Body).Decode(&respPending)
+	if len(respPending["resources"]) != 1 || respPending["resources"][0].Title != "open" {
+		t.Errorf("Pending: expected 1 Open resource, got %v", respPending["resources"])
+	}
+
+	// Test 2: Verified membership (should see Open and Resident)
+	_ = suite.regionRepo.UpgradeUserRegionToVerified(ctx, superuser.ID, region.ID, false)
+
+	req = httptest.NewRequest("GET", "/resources?id="+group.ID, nil)
+	ctx = middleware.ContextWithUser(req.Context(), suite.claimsForUser(superuser))
+	req = req.WithContext(ctx)
+	rec = httptest.NewRecorder()
+	suite.handler.ListResources(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Verified: expected 200, got %d", rec.Code)
+	}
+	var respVerified map[string][]models.GroupResource
+	_ = json.NewDecoder(rec.Body).Decode(&respVerified)
+	expectedTitles := map[string]bool{"open": false, "resident": false}
+	if len(respVerified["resources"]) != 2 {
+		t.Errorf("Verified: expected 2 resources, got %d", len(respVerified["resources"]))
+	}
+	for _, r := range respVerified["resources"] {
+		if _, exists := expectedTitles[r.Title]; exists {
+			expectedTitles[r.Title] = true
+		}
+	}
+	for title, found := range expectedTitles {
+		if !found {
+			t.Errorf("Verified: expected to find %q", title)
+		}
+	}
+
+	// Test 3: Child region (should see Open and Resident)
+	_ = suite.regionRepo.AddUserToRegion(ctx, childSuperuser.ID, childRegion.ID, false)
+
+	req = httptest.NewRequest("GET", "/resources?id="+group.ID, nil)
+	ctx = middleware.ContextWithUser(req.Context(), suite.claimsForUser(childSuperuser))
+	req = req.WithContext(ctx)
+	rec = httptest.NewRecorder()
+	suite.handler.ListResources(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Child region: expected 200, got %d", rec.Code)
+	}
+	var respChild map[string][]models.GroupResource
+	_ = json.NewDecoder(rec.Body).Decode(&respChild)
+	expectedTitles2 := map[string]bool{"open": false, "resident": false}
+	if len(respChild["resources"]) != 2 {
+		t.Errorf("Child region: expected 2 resources, got %d", len(respChild["resources"]))
+	}
+	for _, r := range respChild["resources"] {
+		if _, exists := expectedTitles2[r.Title]; exists {
+			expectedTitles2[r.Title] = true
+		}
+	}
+	for title, found := range expectedTitles2 {
+		if !found {
+			t.Errorf("Child region: expected to find %q", title)
+		}
+	}
+
+	// Test 4: Ordinary user, no membership (should get 404)
+	req = httptest.NewRequest("GET", "/resources?id="+group.ID, nil)
+	ctx = middleware.ContextWithUser(req.Context(), suite.claimsForUser(ordinaryUser))
+	req = req.WithContext(ctx)
+	rec = httptest.NewRecorder()
+	suite.handler.ListResources(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("Ordinary user: expected 404, got %d", rec.Code)
+	}
+	var errorResp map[string]interface{}
+	_ = json.NewDecoder(rec.Body).Decode(&errorResp)
+	if errorResp["error"] != "not_found" || errorResp["message"] != "Group not found" {
+		t.Errorf("Ordinary user: expected not_found/Group not found, got %v", errorResp)
+	}
+}
+
+func TestGroupHandler_ListResources_SuperuserMember(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	superuser := suite.createTestUser("su_member_list", models.TierVouched, true)
+	admin := suite.createTestUser("su_member_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	region := suite.createTestRegion("SuMemberListRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Superuser Member Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create group failed: %v", err)
+	}
+
+	// Add superuser as member
+	_ = suite.groupRepo.AddMember(ctx, group.ID, superuser.ID, false, false)
+
+	// Create resources
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "open", URL: "https://example.com/open", Description: "Open", AccessTier: "open",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "resident", URL: "https://example.com/resident", Description: "Resident", AccessTier: "resident",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "member", URL: "https://example.com/member", Description: "Member", AccessTier: "member",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "trusted", URL: "https://example.com/trusted", Description: "Trusted", AccessTier: "trusted",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "admin_only", URL: "https://example.com/admin", Description: "Admin", AccessTier: "admin_only",
+	})
+
+	defer suite.cleanup([]string{superuser.ID, admin.ID}, []string{region.ID}, []string{group.ID})
+
+	req := httptest.NewRequest("GET", "/resources?id="+group.ID, nil)
+	ctx = middleware.ContextWithUser(req.Context(), suite.claimsForUser(superuser))
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+	suite.handler.ListResources(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d", rec.Code)
+	}
+
+	var resp map[string][]models.GroupResource
+	_ = json.NewDecoder(rec.Body).Decode(&resp)
+	expectedTitles := map[string]bool{"open": false, "member": false}
+	if len(resp["resources"]) != 2 {
+		t.Errorf("Expected 2 resources (Open and Member), got %d", len(resp["resources"]))
+	}
+	for _, r := range resp["resources"] {
+		if _, exists := expectedTitles[r.Title]; exists {
+			expectedTitles[r.Title] = true
+		}
+	}
+	for title, found := range expectedTitles {
+		if !found {
+			t.Errorf("Expected to find %q", title)
+		}
+	}
+}
+
+func TestGroupHandler_ListResources_SuperuserTrustedMember(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	superuser := suite.createTestUser("su_trusted_list", models.TierVouched, true)
+	admin := suite.createTestUser("su_trusted_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	region := suite.createTestRegion("SuTrustedListRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Superuser Trusted Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create group failed: %v", err)
+	}
+
+	// Add superuser as trusted member
+	_ = suite.groupRepo.AddMember(ctx, group.ID, superuser.ID, false, false)
+	_, _ = suite.db.ExecContext(ctx, "UPDATE group_members SET trust_level = 'trusted' WHERE group_id = ? AND user_id = ?", group.ID, superuser.ID)
+
+	// Create resources
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "open", URL: "https://example.com/open", Description: "Open", AccessTier: "open",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "resident", URL: "https://example.com/resident", Description: "Resident", AccessTier: "resident",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "member", URL: "https://example.com/member", Description: "Member", AccessTier: "member",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "trusted", URL: "https://example.com/trusted", Description: "Trusted", AccessTier: "trusted",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "admin_only", URL: "https://example.com/admin", Description: "Admin", AccessTier: "admin_only",
+	})
+
+	defer suite.cleanup([]string{superuser.ID, admin.ID}, []string{region.ID}, []string{group.ID})
+
+	req := httptest.NewRequest("GET", "/resources?id="+group.ID, nil)
+	ctx = middleware.ContextWithUser(req.Context(), suite.claimsForUser(superuser))
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+	suite.handler.ListResources(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d", rec.Code)
+	}
+
+	var resp map[string][]models.GroupResource
+	_ = json.NewDecoder(rec.Body).Decode(&resp)
+	expectedTitles := map[string]bool{"open": false, "member": false, "trusted": false}
+	if len(resp["resources"]) != 3 {
+		t.Errorf("Expected 3 resources (Open, Member, Trusted), got %d", len(resp["resources"]))
+	}
+	for _, r := range resp["resources"] {
+		if _, exists := expectedTitles[r.Title]; exists {
+			expectedTitles[r.Title] = true
+		}
+	}
+	for title, found := range expectedTitles {
+		if !found {
+			t.Errorf("Expected to find %q", title)
+		}
+	}
+}
+
+func TestGroupHandler_ListResources_SuperuserGroupAdmin(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	superuser := suite.createTestUser("su_admin_list", models.TierVouched, true)
+	admin := suite.createTestUser("su_admin_owner", models.TierVouched, false)
+	admin.VouchVerified = true
+	region := suite.createTestRegion("SuAdminListRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Superuser Admin Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create group failed: %v", err)
+	}
+
+	// Add superuser as group admin
+	_ = suite.groupRepo.AddMember(ctx, group.ID, superuser.ID, true, false)
+
+	// Create resources
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "open", URL: "https://example.com/open", Description: "Open", AccessTier: "open",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "resident", URL: "https://example.com/resident", Description: "Resident", AccessTier: "resident",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "member", URL: "https://example.com/member", Description: "Member", AccessTier: "member",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "trusted", URL: "https://example.com/trusted", Description: "Trusted", AccessTier: "trusted",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group.ID, admin.ID, &models.CreateResourceRequest{
+		Title: "admin_only", URL: "https://example.com/admin", Description: "Admin", AccessTier: "admin_only",
+	})
+
+	defer suite.cleanup([]string{superuser.ID, admin.ID}, []string{region.ID}, []string{group.ID})
+
+	req := httptest.NewRequest("GET", "/resources?id="+group.ID, nil)
+	ctx = middleware.ContextWithUser(req.Context(), suite.claimsForUser(superuser))
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+	suite.handler.ListResources(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d", rec.Code)
+	}
+
+	var resp map[string][]models.GroupResource
+	_ = json.NewDecoder(rec.Body).Decode(&resp)
+	expectedTitles := map[string]bool{"open": false, "member": false, "trusted": false, "admin_only": false}
+	if len(resp["resources"]) != 4 {
+		t.Errorf("Expected 4 resources (Open, Member, Trusted, Admin-only but NOT Resident), got %d", len(resp["resources"]))
+	}
+	for _, r := range resp["resources"] {
+		if _, exists := expectedTitles[r.Title]; exists {
+			expectedTitles[r.Title] = true
+		}
+	}
+	for title, found := range expectedTitles {
+		if !found {
+			t.Errorf("Expected to find %q", title)
+		}
+	}
+	// Verify resident is NOT present
+	for _, r := range resp["resources"] {
+		if r.Title == "resident" {
+			t.Error("Should not see Resident resource when not verified resident")
+		}
+	}
+}
+
+// --- Update Resource Forbidden Tests ---
+
+func TestGroupHandler_UpdateResource_SuperuserNonMemberForbidden(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	superuser := suite.createTestUser("su_upd_forbid_nonmem", models.TierVouched, true)
+	admin := suite.createTestUser("su_upd_forbid_admin1", models.TierVouched, false)
+	admin.VouchVerified = true
+	region := suite.createTestRegion("SuUpdForbidNonMemRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	// Create unlisted group
+	unlistedGroup, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Unlisted Update Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create unlisted group failed: %v", err)
+	}
+
+	// Create listed group
+	listedGroup, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Listed Update Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create listed group failed: %v", err)
+	}
+	_, _ = suite.db.ExecContext(ctx, "UPDATE `groups` SET status = 'active', visibility = 'listed' WHERE id = ?", listedGroup.ID)
+
+	// Create resources in both groups
+	var resourceIDs map[string][]string = make(map[string][]string)
+	for _, groupID := range []string{unlistedGroup.ID, listedGroup.ID} {
+		adminRes, _ := suite.groupRepo.CreateResource(ctx, groupID, admin.ID, &models.CreateResourceRequest{
+			Title:       "adminonly_res",
+			URL:         "https://example.com/admin",
+			Description: "Admin only",
+			AccessTier:  "admin_only",
+		})
+		openRes, _ := suite.groupRepo.CreateResource(ctx, groupID, admin.ID, &models.CreateResourceRequest{
+			Title:       "open_res",
+			URL:         "https://example.com/open",
+			Description: "Open resource",
+			AccessTier:  "open",
+		})
+		resourceIDs[groupID] = []string{adminRes.ID, openRes.ID}
+	}
+
+	defer suite.cleanup([]string{superuser.ID, admin.ID}, []string{region.ID}, []string{unlistedGroup.ID, listedGroup.ID})
+
+	superuserClaims := suite.claimsForUser(superuser)
+
+	// 16 forbidden requests as specified
+	forbiddenBodies := []map[string]string{
+		{"title": "Changed title"},
+		{"url": "https://example.com/changed"},
+		{"description": "Changed description"},
+		{"access_tier": "open"}, // For admin_only resource
+	}
+
+	alternateForbiddenBodies := []map[string]string{
+		{"title": "Changed title"},
+		{"url": "https://example.com/changed"},
+		{"description": "Changed description"},
+		{"access_tier": "member"}, // For open resource
+	}
+
+	for _, groupID := range []string{unlistedGroup.ID, listedGroup.ID} {
+		resourcePair := resourceIDs[groupID]
+		adminResID := resourcePair[0]
+		openResID := resourcePair[1]
+
+		// Test admin_only resource with forbiddenBodies
+		for i, body := range forbiddenBodies {
+			bodyBytes, _ := json.Marshal(body)
+			req := httptest.NewRequest("PUT", "/resources?id="+groupID+"&rid="+adminResID, bytes.NewReader(bodyBytes))
+			req.Header.Set("Content-Type", "application/json")
+			ctx = middleware.ContextWithUser(req.Context(), superuserClaims)
+			req = req.WithContext(ctx)
+			rec := httptest.NewRecorder()
+			suite.handler.UpdateResource(rec, req)
+
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("Admin-only resource body %d: expected 403, got %d", i+1, rec.Code)
+			}
+
+			var errResp map[string]interface{}
+			_ = json.NewDecoder(rec.Body).Decode(&errResp)
+			if errResp["error"] != "forbidden" || errResp["message"] != "You must be an admin of this group" {
+				t.Errorf("Admin-only resource body %d: wrong error response: %v", i+1, errResp)
+			}
+
+			// Verify resource unchanged
+			resource, _ := suite.groupRepo.GetResource(ctx, adminResID)
+			if resource.Title != "adminonly_res" || resource.Description == nil || *resource.Description != "Admin only" {
+				t.Errorf("Admin-only resource body %d: resource was modified", i+1)
+			}
+		}
+
+		// Test open resource with alternateForbiddenBodies
+		for i, body := range alternateForbiddenBodies {
+			bodyBytes, _ := json.Marshal(body)
+			req := httptest.NewRequest("PUT", "/resources?id="+groupID+"&rid="+openResID, bytes.NewReader(bodyBytes))
+			req.Header.Set("Content-Type", "application/json")
+			ctx = middleware.ContextWithUser(req.Context(), superuserClaims)
+			req = req.WithContext(ctx)
+			rec := httptest.NewRecorder()
+			suite.handler.UpdateResource(rec, req)
+
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("Open resource body %d: expected 403, got %d", i+1, rec.Code)
+			}
+
+			var errResp map[string]interface{}
+			_ = json.NewDecoder(rec.Body).Decode(&errResp)
+			if errResp["error"] != "forbidden" || errResp["message"] != "You must be an admin of this group" {
+				t.Errorf("Open resource body %d: wrong error response: %v", i+1, errResp)
+			}
+
+			// Verify resource unchanged
+			resource, _ := suite.groupRepo.GetResource(ctx, openResID)
+			if resource.Title != "open_res" || resource.Description == nil || *resource.Description != "Open resource" {
+				t.Errorf("Open resource body %d: resource was modified", i+1)
+			}
+		}
+	}
+}
+
+func TestGroupHandler_UpdateResource_SuperuserMemberNotAdminForbidden(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	superuser := suite.createTestUser("su_upd_member_forbid", models.TierVouched, true)
+	admin := suite.createTestUser("su_upd_member_admin2", models.TierVouched, false)
+	admin.VouchVerified = true
+	region := suite.createTestRegion("SuUpdMemberForbidRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	// Create unlisted group
+	unlistedGroup, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Unlisted Member Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create unlisted group failed: %v", err)
+	}
+
+	// Create listed group
+	listedGroup, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Listed Member Group",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create listed group failed: %v", err)
+	}
+	_, _ = suite.db.ExecContext(ctx, "UPDATE `groups` SET status = 'active', visibility = 'listed' WHERE id = ?", listedGroup.ID)
+
+	// Add superuser to both groups
+	_ = suite.groupRepo.AddMember(ctx, unlistedGroup.ID, superuser.ID, false, false)
+	_ = suite.groupRepo.AddMember(ctx, listedGroup.ID, superuser.ID, false, false)
+
+	// Create resources in both groups
+	var resourceIDs map[string][]string = make(map[string][]string)
+	for _, groupID := range []string{unlistedGroup.ID, listedGroup.ID} {
+		adminRes, _ := suite.groupRepo.CreateResource(ctx, groupID, admin.ID, &models.CreateResourceRequest{
+			Title:       "adminonly_res",
+			URL:         "https://example.com/admin",
+			Description: "Admin only",
+			AccessTier:  "admin_only",
+		})
+		openRes, _ := suite.groupRepo.CreateResource(ctx, groupID, admin.ID, &models.CreateResourceRequest{
+			Title:       "open_res",
+			URL:         "https://example.com/open",
+			Description: "Open resource",
+			AccessTier:  "open",
+		})
+		resourceIDs[groupID] = []string{adminRes.ID, openRes.ID}
+	}
+
+	defer suite.cleanup([]string{superuser.ID, admin.ID}, []string{region.ID}, []string{unlistedGroup.ID, listedGroup.ID})
+
+	superuserClaims := suite.claimsForUser(superuser)
+
+	forbiddenBodies := []map[string]string{
+		{"title": "Changed title"},
+		{"url": "https://example.com/changed"},
+		{"description": "Changed description"},
+		{"access_tier": "open"},
+	}
+
+	alternateForbiddenBodies := []map[string]string{
+		{"title": "Changed title"},
+		{"url": "https://example.com/changed"},
+		{"description": "Changed description"},
+		{"access_tier": "member"},
+	}
+
+	// Test pass 1: regular member
+	for _, groupID := range []string{unlistedGroup.ID, listedGroup.ID} {
+		resourcePair := resourceIDs[groupID]
+		adminResID := resourcePair[0]
+		openResID := resourcePair[1]
+
+		for i, body := range forbiddenBodies {
+			bodyBytes, _ := json.Marshal(body)
+			req := httptest.NewRequest("PUT", "/resources?id="+groupID+"&rid="+adminResID, bytes.NewReader(bodyBytes))
+			req.Header.Set("Content-Type", "application/json")
+			ctx = middleware.ContextWithUser(req.Context(), superuserClaims)
+			req = req.WithContext(ctx)
+			rec := httptest.NewRecorder()
+			suite.handler.UpdateResource(rec, req)
+
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("Pass 1 admin-only %d: expected 403, got %d", i+1, rec.Code)
+			}
+			var errResp map[string]interface{}
+			_ = json.NewDecoder(rec.Body).Decode(&errResp)
+			if errResp["error"] != "forbidden" {
+				t.Errorf("Pass 1 admin-only %d: wrong error: %v", i+1, errResp)
+			}
+		}
+
+		for i, body := range alternateForbiddenBodies {
+			bodyBytes, _ := json.Marshal(body)
+			req := httptest.NewRequest("PUT", "/resources?id="+groupID+"&rid="+openResID, bytes.NewReader(bodyBytes))
+			req.Header.Set("Content-Type", "application/json")
+			ctx = middleware.ContextWithUser(req.Context(), superuserClaims)
+			req = req.WithContext(ctx)
+			rec := httptest.NewRecorder()
+			suite.handler.UpdateResource(rec, req)
+
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("Pass 1 open %d: expected 403, got %d", i+1, rec.Code)
+			}
+		}
+	}
+
+	// Test pass 2: trusted member
+	for _, groupID := range []string{unlistedGroup.ID, listedGroup.ID} {
+		_, _ = suite.db.ExecContext(ctx, "UPDATE group_members SET trust_level = 'trusted' WHERE group_id = ? AND user_id = ?", groupID, superuser.ID)
+	}
+
+	for _, groupID := range []string{unlistedGroup.ID, listedGroup.ID} {
+		resourcePair := resourceIDs[groupID]
+		adminResID := resourcePair[0]
+		openResID := resourcePair[1]
+
+		for i, body := range forbiddenBodies {
+			bodyBytes, _ := json.Marshal(body)
+			req := httptest.NewRequest("PUT", "/resources?id="+groupID+"&rid="+adminResID, bytes.NewReader(bodyBytes))
+			req.Header.Set("Content-Type", "application/json")
+			ctx = middleware.ContextWithUser(req.Context(), superuserClaims)
+			req = req.WithContext(ctx)
+			rec := httptest.NewRecorder()
+			suite.handler.UpdateResource(rec, req)
+
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("Pass 2 admin-only %d: expected 403, got %d", i+1, rec.Code)
+			}
+		}
+
+		for i, body := range alternateForbiddenBodies {
+			bodyBytes, _ := json.Marshal(body)
+			req := httptest.NewRequest("PUT", "/resources?id="+groupID+"&rid="+openResID, bytes.NewReader(bodyBytes))
+			req.Header.Set("Content-Type", "application/json")
+			ctx = middleware.ContextWithUser(req.Context(), superuserClaims)
+			req = req.WithContext(ctx)
+			rec := httptest.NewRecorder()
+			suite.handler.UpdateResource(rec, req)
+
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("Pass 2 open %d: expected 403, got %d", i+1, rec.Code)
+			}
+		}
+	}
+}
+
+func TestGroupHandler_UpdateResource_SuperuserGroupAdminAllowed(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	superuser := suite.createTestUser("su_upd_admin_allowed", models.TierVouched, true)
+	admin := suite.createTestUser("su_upd_admin_allowed_owner", models.TierVouched, false)
+	admin.VouchVerified = true
+	region := suite.createTestRegion("SuUpdAdminAllowedRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	// Create first group (with superuser as admin)
+	group1, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Admin Group 1",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create group1 failed: %v", err)
+	}
+
+	// Create second group (superuser not a member)
+	group2, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name:       "Admin Group 2 Unlisted",
+		Visibility: "unlisted",
+		RegionIDs:  []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create group2 failed: %v", err)
+	}
+
+	// Add superuser as admin to group1
+	_ = suite.groupRepo.AddMember(ctx, group1.ID, superuser.ID, true, false)
+
+	// Create resources
+	adminRes1, _ := suite.groupRepo.CreateResource(ctx, group1.ID, admin.ID, &models.CreateResourceRequest{
+		Title:       "adminonly_1",
+		URL:         "https://example.com/admin1",
+		Description: "Admin resource 1",
+		AccessTier:  "admin_only",
+	})
+	_, _ = suite.groupRepo.CreateResource(ctx, group1.ID, admin.ID, &models.CreateResourceRequest{
+		Title:       "open_1",
+		URL:         "https://example.com/open1",
+		Description: "Open resource 1",
+		AccessTier:  "open",
+	})
+
+	res2a, _ := suite.groupRepo.CreateResource(ctx, group2.ID, admin.ID, &models.CreateResourceRequest{
+		Title:       "res2a",
+		URL:         "https://example.com/res2a",
+		Description: "Resource 2A",
+		AccessTier:  "open",
+	})
+	res2b, _ := suite.groupRepo.CreateResource(ctx, group2.ID, admin.ID, &models.CreateResourceRequest{
+		Title:       "res2b",
+		URL:         "https://example.com/res2b",
+		Description: "Resource 2B",
+		AccessTier:  "open",
+	})
+
+	defer suite.cleanup([]string{superuser.ID, admin.ID}, []string{region.ID}, []string{group1.ID, group2.ID})
+
+	superuserClaims := suite.claimsForUser(superuser)
+
+	// Check 1: Allowed update in group1
+	updateBody := map[string]string{
+		"title":       "Changed title",
+		"url":         "https://example.com/changed",
+		"description": "Changed description",
+		"access_tier": "member",
+	}
+	bodyBytes, _ := json.Marshal(updateBody)
+	req := httptest.NewRequest("PUT", "/resources?id="+group1.ID+"&rid="+adminRes1.ID, bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	ctx = middleware.ContextWithUser(req.Context(), superuserClaims)
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+	suite.handler.UpdateResource(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("Check 1: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify update
+	updated, _ := suite.groupRepo.GetResource(ctx, adminRes1.ID)
+	if updated.Title != "Changed title" || updated.URL != "https://example.com/changed" || updated.Description == nil || *updated.Description != "Changed description" || updated.AccessTier != "member" {
+		t.Errorf("Check 1: resource not properly updated: %+v", updated)
+	}
+
+	// Check 2: Forbidden - admin of different group
+	forbidBody := map[string]string{"title": "Changed title"}
+	forbidBytes, _ := json.Marshal(forbidBody)
+	req = httptest.NewRequest("PUT", "/resources?id="+group2.ID+"&rid="+res2a.ID, bytes.NewReader(forbidBytes))
+	req.Header.Set("Content-Type", "application/json")
+	ctx = middleware.ContextWithUser(req.Context(), superuserClaims)
+	req = req.WithContext(ctx)
+	rec = httptest.NewRecorder()
+	suite.handler.UpdateResource(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("Check 2: expected 403, got %d", rec.Code)
+	}
+	var errResp2 map[string]interface{}
+	_ = json.NewDecoder(rec.Body).Decode(&errResp2)
+	if errResp2["error"] != "forbidden" || errResp2["message"] != "You must be an admin of this group" {
+		t.Errorf("Check 2: wrong error response: %v", errResp2)
+	}
+
+	// Verify resource unchanged
+	res2aAfter, _ := suite.groupRepo.GetResource(ctx, res2a.ID)
+	if res2aAfter.Title != "res2a" {
+		t.Errorf("Check 2: resource should not be modified")
+	}
+
+	// Check 3: Mismatched group
+	mismatchBody := map[string]string{"title": "Changed title"}
+	mismatchBytes, _ := json.Marshal(mismatchBody)
+	req = httptest.NewRequest("PUT", "/resources?id="+group1.ID+"&rid="+res2b.ID, bytes.NewReader(mismatchBytes))
+	req.Header.Set("Content-Type", "application/json")
+	ctx = middleware.ContextWithUser(req.Context(), superuserClaims)
+	req = req.WithContext(ctx)
+	rec = httptest.NewRecorder()
+	suite.handler.UpdateResource(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("Check 3: expected 404, got %d", rec.Code)
+	}
+	var errResp3 map[string]interface{}
+	_ = json.NewDecoder(rec.Body).Decode(&errResp3)
+	if errResp3["error"] != "not_found" || errResp3["message"] != "Resource not found" {
+		t.Errorf("Check 3: wrong error response: %v", errResp3)
+	}
+
+	// Verify resource unchanged
+	res2bAfter, _ := suite.groupRepo.GetResource(ctx, res2b.ID)
+	if res2bAfter.Title != "res2b" {
+		t.Errorf("Check 3: resource should not be modified")
+	}
+}
+
 // --- Group Blocking: Repository Tests ---
 
 func TestGroupRepo_BlockGroup(t *testing.T) {
