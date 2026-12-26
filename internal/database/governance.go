@@ -82,6 +82,15 @@ func IsEligibleAdminTx(ctx context.Context, tx *sql.Tx, groupID, userID string) 
 	return len(ids) > 0, nil
 }
 
+// IsEligibleAdmin is IsEligibleAdminTx without a transaction or lock, for read-only pages.
+func (r *GroupRepository) IsEligibleAdmin(ctx context.Context, groupID, userID string) (bool, error) {
+	ids, err := queryIDs(ctx, r.db, eligibleAdminsSelect+` AND gm.user_id = ?`, groupID, userID)
+	if err != nil {
+		return false, err
+	}
+	return len(ids) > 0, nil
+}
+
 // AdminMemberIDs returns the user IDs of all is_admin members, sorted ascending,
 // with no eligibility filter and no lock.
 func (r *GroupRepository) AdminMemberIDs(ctx context.Context, groupID string) ([]string, error) {
