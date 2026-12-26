@@ -36,6 +36,7 @@ type GroupHandler struct {
 	auditRepo            *database.AuditRepository
 	encryptedSecretRepo  *database.EncryptedSecretRepository
 	rateLimiter          services.RateLimiter
+	groupHistoryRepo     *database.GroupHistoryRepository
 }
 
 // NewGroupHandler creates a new group handler.
@@ -2563,4 +2564,108 @@ func (h *GroupHandler) ListMeshtasticChannels(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"meshtastic_channels": filteredChannels,
 	})
+}
+
+var errGroupHistoryNotConfigured = errors.New("group history repository not configured")
+
+// SetGroupHistoryRepository sets the repository behind the group history route.
+func (h *GroupHandler) SetGroupHistoryRepository(repo *database.GroupHistoryRepository) {
+	h.groupHistoryRepo = repo
+}
+
+// ListHistory handles GET /api/v1/groups/{id}/history. Only eligible admins of the
+// group may read it; everyone else who is not a member gets 404. Superusers get no bypass.
+func (h *GroupHandler) ListHistory(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.GetUserFromContext(r.Context())
+	if claims == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
+		return
+	}
+	if h.groupHistoryRepo == nil {
+		writeServerError(w, r, errGroupHistoryNotConfigured, "Failed to list history", "group", "list_history")
+		return
+	}
+
+	groupID := getPathParam(r, "id")
+	if groupID == "" {
+		writeError(w, http.StatusBadRequest, "missing_parameter", "Group ID required")
+		return
+	}
+
+	q := r.URL.Query()
+	var cursor *models.GroupHistoryCursor
+	beforeStr, beforeID := q.Get("before"), q.Get("before_id")
+	if (beforeStr == "") != (beforeID == "") {
+		writeError(w, http.StatusBadRequest, "invalid_parameter", "before and before_id must be given together")
+		return
+	}
+	if beforeStr != "" {
+		t, err := time.Parse(time.RFC3339Nano, beforeStr)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_parameter", "before must be an RFC 3339 timestamp")
+			return
+		}
+		cursor = &models.GroupHistoryCursor{CreatedAt: t.UTC(), ID: beforeID}
+	}
+	limit := 0
+	if ls := q.Get("limit"); ls != "" {
+		n, err := strconv.Atoi(ls)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_parameter", "limit must be an integer")
+			return
+		}
+		limit = n
+	}
+
+	isMember, err := h.groupRepo.IsUserMember(r.Context(), groupID, claims.UserID)
+	if err != nil {
+		writeServerError(w, r, err, "Failed to check membership", "group", "list_history")
+		return
+	}
+	if !isMember {
+		writeError(w, http.StatusNotFound, "not_found", "Group not found")
+		return
+	}
+	eligible, err := h.groupRepo.IsEligibleAdmin(r.Context(), groupID, claims.UserID)
+	if err != nil {
+		writeServerError(w, r, err, "Failed to check admin status", "group", "list_history")
+		return
+	}
+	if !eligible {
+		writeError(w, http.StatusForbidden, "forbidden", "Only group admins can view history")
+		return
+	}
+
+	entries, err := h.groupHistoryRepo.ListForGroup(r.Context(), groupID, claims.UserID, "", cursor, limit)
+	if err != nil {
+		writeServerError(w, r, err, "Failed to list history", "group", "list_history")
+		return
+	}
+
+	type entryJSON struct {
+		ID            string  `json:"id"`
+		ActorKind     string  `json:"actor_kind"`
+		ActorUserID   *string `json:"actor_user_id"`
+		ActorUsername *string `json:"actor_username"`
+		Action        string  `json:"action"`
+		TargetType    *string `json:"target_type"`
+		TargetID      *string `json:"target_id"`
+		ProposalID    *string `json:"proposal_id"`
+		CreatedAt     string  `json:"created_at"`
+	}
+	out := make([]entryJSON, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, entryJSON{
+			ID: e.ID, ActorKind: e.ActorKind, ActorUserID: e.ActorUserID, ActorUsername: e.ActorUsername,
+			Action: e.Action, TargetType: e.TargetType, TargetID: e.TargetID, ProposalID: e.ProposalID,
+			CreatedAt: e.CreatedAt.UTC().Format(time.RFC3339Nano),
+		})
+	}
+	resp := map[string]any{"entries": out, "next_before": nil, "next_before_id": nil}
+	if len(entries) > 0 && len(entries) >= database.EffectiveGroupHistoryLimit(limit) {
+		last := entries[len(entries)-1]
+		resp["next_before"] = last.CreatedAt.UTC().Format(time.RFC3339Nano)
+		resp["next_before_id"] = last.ID
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

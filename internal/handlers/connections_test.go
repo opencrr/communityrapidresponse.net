@@ -81,6 +81,7 @@ func setupConnectionTestSuite(t *testing.T) *ConnectionTestSuite {
 	connectionHandler := NewConnectionHandler(connectionRepo, groupRepo, auditRepo, encryptedSecretRepo, userRepo)
 	meshtasticChannelRepo := database.NewMeshtasticChannelRepository(db)
 	groupHandler := NewGroupHandler(db, groupRepo, signalGroupRepo, meshtasticChannelRepo, regionRepo, userRepo, auditRepo, encryptedSecretRepo)
+	groupHandler.SetGroupHistoryRepository(database.NewGroupHistoryRepository(db))
 
 	jwtConfig := &config.JWTConfig{
 		Secret:          "test_secret_key_at_least_32_characters_long",

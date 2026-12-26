@@ -564,6 +564,20 @@ func (r *Router) handleGroupByID(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// Check for history sub-route: GET /api/v1/groups/{id}/history
+	if len(parts) >= 2 && parts[1] == "history" {
+		q := req.URL.Query()
+		q.Set("id", groupID)
+		req.URL.RawQuery = q.Encode()
+
+		if req.Method == http.MethodGet {
+			r.authenticated(r.groups.ListHistory)(w, req)
+			return
+		}
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed")
+		return
+	}
+
 	// Check for blocked-users sub-route:
 	//   POST   /api/v1/groups/{id}/blocked-users          → ban a user
 	//   DELETE /api/v1/groups/{id}/blocked-users/{userID} → lift a ban

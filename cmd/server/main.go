@@ -263,6 +263,7 @@ func main() {
 	groupRepo := database.NewGroupRepository(db)
 	groupHandler := handlers.NewGroupHandler(db, groupRepo, signalGroupRepo, meshtasticChannelRepo, regionRepo, userRepo, auditRepo, encryptedSecretRepo)
 	groupHandler.SetRateLimiter(rateLimiter)
+	groupHandler.SetGroupHistoryRepository(database.NewGroupHistoryRepository(db))
 
 	// Initialize school handler
 	schoolHandler := handlers.NewSchoolHandler(

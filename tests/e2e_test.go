@@ -127,6 +127,7 @@ func SetupE2ETest(t *testing.T) *E2ETestSuite {
 	connectionRepo := database.NewConnectionRepository(db)
 	encryptionHandler := handlers.NewEncryptionHandler(db, encryptionKeyRepo, encryptedSecretRepo, regionRepo, schoolRepo, userRepo, communityGroupRepo, groupRepo, connectionRepo, auditRepo)
 	groupHandler := handlers.NewGroupHandler(db, communityGroupRepo, groupRepo, meshtasticChannelRepo, regionRepo, userRepo, auditRepo, encryptedSecretRepo)
+	groupHandler.SetGroupHistoryRepository(database.NewGroupHistoryRepository(db))
 	connectionHandler := handlers.NewConnectionHandler(connectionRepo, communityGroupRepo, auditRepo, encryptedSecretRepo, userRepo)
 
 	// Create router (rate limiting disabled for tests)

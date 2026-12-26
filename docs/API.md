@@ -150,6 +150,7 @@ Note: the public API uses `/api/v1/communities/...`. Internally these are called
 | GET    | `/api/v1/groups/:id/invite-links`                 | `full` | List invite links (admin)            |
 | POST   | `/api/v1/groups/:id/invite-links`                 | `full` | Create invite link (admin)           |
 | GET    | `/api/v1/groups/:id/members`                      | `full` | List members                         |
+| GET    | `/api/v1/groups/:id/history`                      | `full` | Group history (eligible admins only; others: 404 non-member, 403 member). Query: `before` (RFC 3339) + `before_id` together, `limit` (default 50, max 100). Response `{entries, next_before, next_before_id}`; cursors are null on the last page |
 | POST   | `/api/v1/groups/:id/leave`                        | `full` | Leave group                          |
 | GET    | `/api/v1/groups/:id/signal-groups`                | `full` | List Signal groups in group          |
 | POST   | `/api/v1/groups/:id/signal-groups`                | `full` | Create Signal group (admin)          |

@@ -501,8 +501,18 @@ func (r *UserRepository) Delete(ctx context.Context, userID, emailFingerprint st
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := LockUsersTx(ctx, tx, userID); err != nil {
+		if errors.Is(err, ErrLockTargetMissing) {
+			return ErrUserNotFound
+		}
+		return err
+	}
+
 	// Audit rows survive the delete (user_id SET NULL); remove their IP/UA/identifying details first
 	if err := scrubAuditEntriesForUser(ctx, tx, userID); err != nil {
+		return err
+	}
+	if err := scrubGroupHistoryForUser(ctx, tx, userID); err != nil {
 		return err
 	}
 
@@ -884,7 +894,17 @@ func (r *UserRepository) SoftDelete(ctx context.Context, userID, scrubUUID, emai
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := LockUsersTx(ctx, tx, userID); err != nil {
+		if errors.Is(err, ErrLockTargetMissing) {
+			return ErrUserNotFound
+		}
+		return err
+	}
+
 	if err := scrubAuditEntriesForUser(ctx, tx, userID); err != nil {
+		return err
+	}
+	if err := scrubGroupHistoryForUser(ctx, tx, userID); err != nil {
 		return err
 	}
 

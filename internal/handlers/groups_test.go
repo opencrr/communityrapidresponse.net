@@ -81,6 +81,7 @@ func setupGroupTestSuite(t *testing.T) *GroupTestSuite {
 	meshtasticChannelRepo := database.NewMeshtasticChannelRepository(db)
 	encryptedSecretRepo := database.NewEncryptedSecretRepository(db)
 	handler := NewGroupHandler(db, groupRepo, signalGroupRepo, meshtasticChannelRepo, regionRepo, userRepo, auditRepo, encryptedSecretRepo)
+	handler.SetGroupHistoryRepository(database.NewGroupHistoryRepository(db))
 
 	jwtConfig := &config.JWTConfig{
 		Secret:          "test_secret_key_at_least_32_characters_long",
