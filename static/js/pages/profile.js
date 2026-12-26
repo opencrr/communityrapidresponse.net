@@ -334,9 +334,7 @@ function renderSettingsSection() {
         <div class="danger-zone">
             <h3>Delete Account</h3>
             <p>
-                Deleting your account will permanently remove all your data.
-                This cannot be undone. You will lose access to all groups,
-                connections, and verification status.
+                Deleting your account removes your account, your group memberships and the vouches you gave or received. If a group banned you, a fingerprint of your email address is kept for a limited time so the ban still applies if you register again. Copies remain in backups until they expire. This cannot be undone.
             </p>
             <button type="button" class="btn btn--danger btn--sm" id="delete-account-btn">
                 Delete My Account
@@ -798,7 +796,7 @@ async function handleDeleteAccount() {
     const contentHtml = `
         ${warningsHtml}
         <p style="margin-bottom: 1rem;">
-            This action is <strong>permanent and cannot be undone</strong>. All your data will be removed.
+            This action is <strong>permanent and cannot be undone</strong>. Your account and group memberships will be deleted. Some records are kept, as described on the About page.
         </p>
         <p style="margin-bottom: 1rem;">Enter your password to confirm:</p>
         <div class="form-group">
