@@ -6305,7 +6305,9 @@ func TestGroupHandler_ListResources_SuperuserNonMember(t *testing.T) {
 	superuser := suite.createTestUser("pv3_ls_nm_super", models.TierVouched, true)
 	region := suite.createTestRegion("Pv3LsNmRegion", models.RegionTypeCity, nil)
 	ctx := context.Background()
-	_ = suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false)
+	if err := suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false); err != nil {
+		t.Fatalf("add owner to region: %v", err)
+	}
 
 	unlisted := pv3NewGroup(t, suite, "Pv3 Ls Nm Unlisted", region.ID, owner.ID, false)
 	listed := pv3NewGroup(t, suite, "Pv3 Ls Nm Listed", region.ID, owner.ID, true)
@@ -6326,7 +6328,9 @@ func TestGroupHandler_ListResources_SuperuserVerifiedResident(t *testing.T) {
 	region := suite.createTestRegion("Pv3LsVrRegion", models.RegionTypeCity, nil)
 	childRegion := suite.createTestRegion("Pv3LsVrChildRegion", models.RegionTypeNeighborhood, &region.ID)
 	ctx := context.Background()
-	_ = suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false)
+	if err := suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false); err != nil {
+		t.Fatalf("add owner to region: %v", err)
+	}
 
 	group := pv3NewGroup(t, suite, "Pv3 Ls Vr Group", region.ID, owner.ID, false)
 	defer suite.cleanup([]string{owner.ID, superuser.ID, childSuper.ID, ordinary.ID}, []string{childRegion.ID, region.ID}, []string{group.ID})
@@ -6367,7 +6371,9 @@ func pv3MemberListTest(t *testing.T, prefix string, makeTrusted, makeAdmin bool,
 	superuser := suite.createTestUser(prefix+"_super", models.TierVouched, true)
 	region := suite.createTestRegion("Region_"+prefix, models.RegionTypeCity, nil)
 	ctx := context.Background()
-	_ = suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false)
+	if err := suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false); err != nil {
+		t.Fatalf("add owner to region: %v", err)
+	}
 
 	group := pv3NewGroup(t, suite, "Group "+prefix, region.ID, owner.ID, false)
 	defer suite.cleanup([]string{owner.ID, superuser.ID}, []string{region.ID}, []string{group.ID})
@@ -6401,7 +6407,9 @@ func TestGroupHandler_UpdateResource_SuperuserNonMemberForbidden(t *testing.T) {
 	owner := suite.createTestUser("pv3_up_nm_owner", models.TierVouched, false)
 	superuser := suite.createTestUser("pv3_up_nm_super", models.TierVouched, true)
 	region := suite.createTestRegion("Pv3UpNmRegion", models.RegionTypeCity, nil)
-	_ = suite.regionRepo.AddUserToRegion(context.Background(), owner.ID, region.ID, false)
+	if err := suite.regionRepo.AddUserToRegion(context.Background(), owner.ID, region.ID, false); err != nil {
+		t.Fatalf("add owner to region: %v", err)
+	}
 
 	g1 := pv3NewUpdateGroup(t, suite, "Pv3UpNmOne", region.ID, owner, superuser, false)
 	g2 := pv3NewUpdateGroup(t, suite, "Pv3UpNmTwo", region.ID, owner, superuser, true)
@@ -6416,7 +6424,9 @@ func TestGroupHandler_UpdateResource_SuperuserMemberNotAdminForbidden(t *testing
 	owner := suite.createTestUser("pv3_up_mem_owner", models.TierVouched, false)
 	superuser := suite.createTestUser("pv3_up_mem_super", models.TierVouched, true)
 	region := suite.createTestRegion("Pv3UpMemRegion", models.RegionTypeCity, nil)
-	_ = suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false)
+	if err := suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false); err != nil {
+		t.Fatalf("add owner to region: %v", err)
+	}
 
 	g1 := pv3NewUpdateGroup(t, suite, "Pv3UpMemOne", region.ID, owner, superuser, false)
 	g2 := pv3NewUpdateGroup(t, suite, "Pv3UpMemTwo", region.ID, owner, superuser, true)
@@ -6443,7 +6453,9 @@ func TestGroupHandler_UpdateResource_SuperuserGroupAdminAllowed(t *testing.T) {
 	owner := suite.createTestUser("pv3_up_adm_owner", models.TierVouched, false)
 	superuser := suite.createTestUser("pv3_up_adm_super", models.TierVouched, true)
 	region := suite.createTestRegion("Pv3UpAdmRegion", models.RegionTypeCity, nil)
-	_ = suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false)
+	if err := suite.regionRepo.AddUserToRegion(ctx, owner.ID, region.ID, false); err != nil {
+		t.Fatalf("add owner to region: %v", err)
+	}
 
 	g1 := pv3NewUpdateGroup(t, suite, "Pv3UpAdmOne", region.ID, owner, owner, false)
 	g2 := pv3NewUpdateGroup(t, suite, "Pv3UpAdmTwo", region.ID, owner, owner, false)
