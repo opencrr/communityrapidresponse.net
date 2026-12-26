@@ -7,6 +7,21 @@
 
 const UNCHANGED = 'Your encryption keys in this browser were not changed, and your password is unaffected. You can try again.';
 
+const UNCHANGED_NO_RETRY = 'Your encryption keys in this browser were not changed, and your password is unaffected.';
+
+/**
+ * Detail for a failure: the server's own message when it refused the password check, otherwise
+ * the reason for the failure followed by the standard retry text.
+ * @param {{message: string, serverMessage?: string}} result
+ * @returns {string}
+ */
+function failureDetail(result) {
+    if (result.serverMessage) {
+        return `${result.serverMessage} ${UNCHANGED_NO_RETRY}`;
+    }
+    return `${failureReason(result)} ${UNCHANGED}`;
+}
+
 /**
  * Explain a failure result from either helper.
  * @param {{message: string}} result
@@ -70,7 +85,7 @@ export function describeRecoveryOutcome(result) {
             return {
                 tone: 'error',
                 title: 'Encryption keys were not recovered',
-                detail: `${failureReason(result)} ${UNCHANGED}`,
+                detail: failureDetail(result),
             };
         case 'regeneration-required':
             return null;
@@ -107,7 +122,7 @@ export function describeRegenerationOutcome(result) {
         return {
             tone: 'error',
             title: 'New keys were not created',
-            detail: `${failureReason(result)} ${UNCHANGED}`,
+            detail: failureDetail(result),
         };
     }
     return {

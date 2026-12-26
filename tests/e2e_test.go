@@ -126,6 +126,9 @@ func SetupE2ETest(t *testing.T) *E2ETestSuite {
 
 	connectionRepo := database.NewConnectionRepository(db)
 	encryptionHandler := handlers.NewEncryptionHandler(db, encryptionKeyRepo, encryptedSecretRepo, regionRepo, schoolRepo, userRepo, communityGroupRepo, groupRepo, connectionRepo, auditRepo)
+	passwordChecker := handlers.NewPasswordChecker(db, userRepo)
+	authHandler.SetPasswordChecker(passwordChecker)
+	encryptionHandler.SetPasswordChecker(passwordChecker)
 	groupHandler := handlers.NewGroupHandler(db, communityGroupRepo, groupRepo, meshtasticChannelRepo, regionRepo, userRepo, auditRepo, encryptedSecretRepo)
 	groupHandler.SetGroupHistoryRepository(database.NewGroupHistoryRepository(db))
 	connectionHandler := handlers.NewConnectionHandler(connectionRepo, communityGroupRepo, auditRepo, encryptedSecretRepo, userRepo)

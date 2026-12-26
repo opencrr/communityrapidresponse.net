@@ -865,6 +865,7 @@ var softDeleteClearStmts = []string{
 	"DELETE FROM group_invitations WHERE user_id = ?",
 	"DELETE FROM group_trust_vouches WHERE voucher_user_id = ?",
 	"DELETE FROM group_trust_vouches WHERE vouched_user_id = ?",
+	"DELETE FROM password_check_attempts WHERE user_id = ?",
 }
 
 // softDeleteNullStmts lists the user-referencing columns set to NULL on soft

@@ -2633,6 +2633,7 @@ modification or other out-of-band means.
      - Forgot password: 5 per 15 minutes
      - Reset password: 10 per 15 minutes
      - Resend verification: 3 per 15 minutes
+   - Signed-in password checks (change password, account deletion, encryption key writes): 5 wrong passwords per user per 15-minute window across all of them, then 429.
 
 2. **Account Lockout**
    - **Login Lockout**: 10 consecutive failed login attempts triggers 15-minute account lock

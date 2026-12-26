@@ -208,6 +208,13 @@ approval.
 
 Key writes are credential-bound. `POST /encryption/keys` only creates (409 `keys_exist` if keys exist) and `POST`/`PUT` require `current_password` (403 `invalid_password`). `PUT` requires `previous_wrapped_private_key` and `POST .../rotate` requires `previous_public_key` and `previous_wrapped_private_key` (409 `key_backup_changed` if they are not the stored values). `POST /encryption/group-rekey` requires `recipient_public_keys` (409 `recipient_keys_changed`). `/encryption/keys*` and `/auth/change-password` accept an optional `X-Expected-User-ID` header (409 `account_changed` on mismatch). `/auth/change-password` takes an optional `key_backup` (`wrapped_private_key`, `key_salt`, `key_iv`, `previous_wrapped_private_key`) applied in the same transaction; 409 `key_backup_required` if keys exist and it is missing.
 
+Password confirmation (`POST /auth/change-password`, `DELETE /users/me`, and the three key writes `POST`/`PUT /encryption/keys` and `POST /encryption/keys/rotate`) shares one per-user limit: 5 wrong passwords per fixed 15-minute window across all five routes. Correct passwords and refused attempts are not counted. Two further responses apply to all five:
+
+- **429** `password_attempts_exceeded`, with a `Retry-After` header (1 to 900 seconds). The message tells the user to wait 15 minutes and warns that resetting the password can make the encryption key backup unreadable.
+- **503** `password_check_unavailable` when the attempt could not be recorded. Nothing is changed; the check never falls back to allowing the attempt.
+
+A wrong password keeps each route's existing response: 401 `invalid_password` for change password and account deletion, 403 `invalid_password` for the key writes. Sign-in has its own lockout and is not affected.
+
 ### Deletion Proposals (Consensus Delete)
 
 | Method | Path                                              | Auth   | Notes              |

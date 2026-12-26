@@ -70,6 +70,17 @@ type AuthHandler struct {
 	encryptionKeyRepo   *database.EncryptionKeyRepository
 	rateLimiter         services.RateLimiter
 	emailFingerprintKey []byte
+	passwordChecker     *PasswordChecker
+}
+
+// SetPasswordChecker sets the checker used for signed-in password confirmations.
+func (h *AuthHandler) SetPasswordChecker(c *PasswordChecker) {
+	h.passwordChecker = c
+}
+
+// HasPasswordChecker reports whether a password checker is set.
+func (h *AuthHandler) HasPasswordChecker() bool {
+	return h.passwordChecker != nil
 }
 
 // SetBlockedEmailKeySource derives the key used to fingerprint soft-deleted users'
@@ -800,6 +811,19 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 // changePasswordAtomic changes the password, re-wraps the key backup and invalidates tokens in one
 // transaction. Any failure rolls everything back.
 func (h *AuthHandler) changePasswordAtomic(w http.ResponseWriter, r *http.Request, claims *middleware.Claims, currentPassword, newPassword string, backup *changePasswordKeyBackup) {
+	var verified VerifiedPassword
+	if h.passwordChecker != nil {
+		var err error
+		verified, err = h.passwordChecker.Check(r.Context(), claims.UserID, currentPassword)
+		if err != nil {
+			if writePasswordCheckError(w, err, errChangePasswordInvalid.status, errChangePasswordInvalid.message) {
+				return
+			}
+			writeServerError(w, r, err, "Failed to check password", "auth", "change_password")
+			return
+		}
+	}
+
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), 12)
 	if err != nil {
 		writeServerError(w, r, err, "Failed to process password change", "auth", "change_password")
@@ -812,7 +836,14 @@ func (h *AuthHandler) changePasswordAtomic(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return err
 		}
-		if bcrypt.CompareHashAndPassword([]byte(locked.PasswordHash), []byte(currentPassword)) != nil {
+		if h.passwordChecker != nil {
+			if err := verified.ConfirmTx(claims, locked); err != nil {
+				if errors.Is(err, ErrPasswordIncorrect) {
+					return errChangePasswordInvalid
+				}
+				return err
+			}
+		} else if bcrypt.CompareHashAndPassword([]byte(locked.PasswordHash), []byte(currentPassword)) != nil {
 			return errChangePasswordInvalid
 		}
 
@@ -1161,7 +1192,15 @@ func (h *AuthHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Verify password
-	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
+	if h.passwordChecker != nil {
+		if _, err := h.passwordChecker.Check(r.Context(), claims.UserID, req.Password); err != nil {
+			if writePasswordCheckError(w, err, http.StatusUnauthorized, "Password is incorrect") {
+				return
+			}
+			writeServerError(w, r, err, "Failed to check password", "auth", "delete_account")
+			return
+		}
+	} else if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
 		writeError(w, http.StatusUnauthorized, "invalid_password", "Password is incorrect")
 		return
 	}
