@@ -1921,7 +1921,7 @@ func UserMeetsAccessTier(
 	case models.AccessTierOpen:
 		return isAuthenticated
 	case models.AccessTierResident:
-		return memberInfo != nil && isVerifiedResident
+		return isVerifiedResident
 	case models.AccessTierMember:
 		return memberInfo != nil
 	case models.AccessTierTrusted:
