@@ -47,7 +47,10 @@ func TestGroupHistory_AddTxRollback(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
 	g := uuid.New().String()
-	tx, _ := db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	e := historyEntry(g, time.Time{})
 	e.ID = uuid.New().String()
 	if err := NewGroupHistoryRepository(db).AddTx(ctx, tx, e); err != nil {
@@ -103,14 +106,14 @@ func TestGroupHistory_ListOrderCursorLimit(t *testing.T) {
 		EffectiveGroupHistoryLimit(101) != 100 || EffectiveGroupHistoryLimit(7) != 7 {
 		t.Error("limit clamps wrong")
 	}
-	for i := 0; i < 52; i++ {
+	for i := 0; i < 110; i++ {
 		addHistory(t, db, historyEntry(g, base.Add(time.Duration(10+i)*time.Second)))
 	}
 	if d, _ := repo.ListForGroup(ctx, g, "u", "", nil, 0); len(d) != 50 {
 		t.Errorf("default limit returned %d", len(d))
 	}
-	if d, _ := repo.ListForGroup(ctx, g, "u", "", nil, 1000); len(d) != 56 {
-		// 4 + 52 entries exist and the max clamp is 100, so all are returned.
+	// 114 entries exist, so only the upper clamp holds the page to 100.
+	if d, _ := repo.ListForGroup(ctx, g, "u", "", nil, 1000); len(d) != 100 {
 		t.Errorf("max limit returned %d", len(d))
 	}
 }
@@ -168,11 +171,16 @@ func TestGroupHistory_UnhideAndMarkDeleted(t *testing.T) {
 	e2.ProposalID, e2.HiddenFromUserID = &p2, strp("u")
 	id1, id2 := addHistory(t, db, e1), addHistory(t, db, e2)
 
-	tx, _ := db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := repo.UnhideProposalTx(ctx, tx, p1); err != nil {
 		t.Fatal(err)
 	}
-	_ = tx.Commit()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	var u1, u2 *string
 	_ = db.QueryRowContext(ctx, "SELECT hidden_from_user_id FROM group_history WHERE id = ?", id1).Scan(&u1)
 	_ = db.QueryRowContext(ctx, "SELECT hidden_from_user_id FROM group_history WHERE id = ?", id2).Scan(&u2)
@@ -180,18 +188,32 @@ func TestGroupHistory_UnhideAndMarkDeleted(t *testing.T) {
 		t.Errorf("unhide: e1=%v e2=%v", u1, u2)
 	}
 
-	tx, _ = db.BeginTx(ctx, nil)
-	_ = repo.MarkGroupDeletedTx(ctx, tx, g)
-	_ = tx.Commit()
+	tx, err = db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.MarkGroupDeletedTx(ctx, tx, g); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	var first time.Time
 	_ = db.QueryRowContext(ctx, "SELECT group_deleted_at FROM group_history WHERE id = ?", id1).Scan(&first)
 	if first.IsZero() {
 		t.Fatal("group_deleted_at not set")
 	}
 	_, _ = db.ExecContext(ctx, "UPDATE group_history SET group_deleted_at = '2020-01-01 00:00:00' WHERE id = ?", id1)
-	tx, _ = db.BeginTx(ctx, nil)
-	_ = repo.MarkGroupDeletedTx(ctx, tx, g)
-	_ = tx.Commit()
+	tx, err = db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.MarkGroupDeletedTx(ctx, tx, g); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	var again time.Time
 	_ = db.QueryRowContext(ctx, "SELECT group_deleted_at FROM group_history WHERE id = ?", id1).Scan(&again)
 	if again.Year() != 2020 {

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,11 +59,16 @@ func (f *historyFixture) add(actor *string, at time.Time, mut func(*models.Group
 	if mut != nil {
 		mut(&e)
 	}
-	tx, _ := f.suite.db.BeginTx(context.Background(), nil)
+	tx, err := f.suite.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		f.suite.t.Fatal(err)
+	}
 	if err := database.NewGroupHistoryRepository(f.suite.db).AddTx(context.Background(), tx, e); err != nil {
 		f.suite.t.Fatal(err)
 	}
-	_ = tx.Commit()
+	if err := tx.Commit(); err != nil {
+		f.suite.t.Fatal(err)
+	}
 	return e.ID
 }
 
@@ -184,18 +190,9 @@ func TestGroupHistory_ActorUsernameAndKeys(t *testing.T) {
 	if named != 1 {
 		t.Errorf("entries with a username = %d, want 1 (the live admin)", named)
 	}
-	if body := rec.Body.String(); json.Valid([]byte(body)) && contains(body, "deleted-") {
+	if body := rec.Body.String(); json.Valid([]byte(body)) && strings.Contains(body, "deleted-") {
 		t.Error("placeholder username leaked")
 	}
-}
-
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
 }
 
 func TestGroupHistory_HiddenFromCaller(t *testing.T) {
@@ -216,29 +213,57 @@ func TestGroupHistory_HiddenFromCaller(t *testing.T) {
 func TestGroupHistory_Pagination(t *testing.T) {
 	f := newHistoryFixture(t)
 	base := time.Now().UTC().Truncate(time.Second)
-	for i := 0; i < 3; i++ {
-		f.add(nil, base.Add(time.Duration(i)*time.Second+456*time.Microsecond), func(e *models.GroupHistoryEntry) { e.ActorKind = "system" })
-	}
-	// Same timestamp pair.
-	f.add(nil, base, func(e *models.GroupHistoryEntry) { e.ActorKind = "system" })
+	sys := func(e *models.GroupHistoryEntry) { e.ActorKind = "system" }
+	// Newest first: e5 > e4 > {e3a, e3b tied} > e1. Pages of 2 put the page
+	// boundary between e4 and the tie (page 2 = tie pair via id order), and
+	// e5/e4 differ only by microseconds within the same second.
+	e1 := f.add(nil, base, sys)
+	tie := base.Add(time.Second)
+	t1 := f.add(nil, tie, func(e *models.GroupHistoryEntry) { sys(e); e.ID = "00000000-0000-0000-0000-00000000000a" })
+	t2 := f.add(nil, tie, func(e *models.GroupHistoryEntry) { sys(e); e.ID = "00000000-0000-0000-0000-00000000000b" })
+	e4 := f.add(nil, base.Add(2*time.Second+100*time.Microsecond), sys)
+	e5 := f.add(nil, base.Add(2*time.Second+456*time.Microsecond), sys)
 
 	r1 := decodeHistory(t, f.get(f.admin, "limit=2"))
 	if len(r1.Entries) != 2 || r1.NextBefore == nil || r1.NextBeforeID == nil {
 		t.Fatalf("page 1: %+v", r1)
 	}
+	if r1.Entries[0]["id"] != e5 || r1.Entries[1]["id"] != e4 {
+		t.Fatalf("page 1 ids: %v", r1.Entries)
+	}
+	if !strings.Contains(*r1.NextBefore, ".000100") && !strings.Contains(*r1.NextBefore, ".0001") {
+		t.Errorf("next_before lost microseconds: %s", *r1.NextBefore)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, *r1.NextBefore); err != nil {
+		t.Errorf("next_before not RFC3339Nano: %v", err)
+	}
+
+	// Page 2 splits the tied pair from e1 and from page 1.
 	q := url.Values{"limit": {"2"}, "before": {*r1.NextBefore}, "before_id": {*r1.NextBeforeID}}
 	r2 := decodeHistory(t, f.get(f.admin, q.Encode()))
-	if len(r2.Entries) != 2 {
-		t.Fatalf("page 2: %+v", r2)
+	if len(r2.Entries) != 2 || r2.Entries[0]["id"] != t2 || r2.Entries[1]["id"] != t1 {
+		t.Fatalf("page 2: %+v", r2.Entries)
 	}
-	if r2.NextBefore == nil {
-		t.Error("full page 2 should carry a cursor")
+	if r2.NextBefore == nil || r2.NextBeforeID == nil {
+		t.Fatal("full page 2 should carry a cursor")
 	}
-	q.Set("limit", "10")
-	last := decodeHistory(t, f.get(f.admin, url.Values{"limit": {"10"}}.Encode()))
-	if last.NextBefore != nil || last.NextBeforeID != nil || len(last.Entries) != 4 {
-		t.Errorf("short page cursors should be null: %+v", last)
+
+	// Page 3 splits the tie: limit 1 pages return each tied entry exactly once.
+	q1 := url.Values{"limit": {"1"}, "before": {*r1.NextBefore}, "before_id": {*r1.NextBeforeID}}
+	a := decodeHistory(t, f.get(f.admin, q1.Encode()))
+	if len(a.Entries) != 1 || a.Entries[0]["id"] != t2 || a.NextBefore == nil {
+		t.Fatalf("tie page a: %+v", a)
 	}
+	b := decodeHistory(t, f.get(f.admin, url.Values{"limit": {"1"}, "before": {*a.NextBefore}, "before_id": {*a.NextBeforeID}}.Encode()))
+	if len(b.Entries) != 1 || b.Entries[0]["id"] != t1 {
+		t.Fatalf("tie page b: %+v", b)
+	}
+
+	r3 := decodeHistory(t, f.get(f.admin, url.Values{"limit": {"2"}, "before": {*r2.NextBefore}, "before_id": {*r2.NextBeforeID}}.Encode()))
+	if len(r3.Entries) != 1 || r3.Entries[0]["id"] != e1 || r3.NextBefore != nil || r3.NextBeforeID != nil {
+		t.Errorf("last page: %+v", r3)
+	}
+
 	empty := decodeHistory(t, f.get(f.admin, url.Values{"before": {"2000-01-01T00:00:00Z"}, "before_id": {"x"}}.Encode()))
 	if empty.Entries == nil || len(empty.Entries) != 0 {
 		t.Error("entries must be [] not null")
