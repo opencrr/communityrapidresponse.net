@@ -5112,7 +5112,7 @@ func TestGroupHandler_UpdateResource_SuperuserNonMemberForbidden(t *testing.T) {
 	_, _ = suite.db.ExecContext(ctx, "UPDATE `groups` SET status = 'active', visibility = 'listed' WHERE id = ?", listedGroup.ID)
 
 	// Create resources in both groups
-	var resourceIDs map[string][]string = make(map[string][]string)
+	resourceIDs := make(map[string][]string)
 	for _, groupID := range []string{unlistedGroup.ID, listedGroup.ID} {
 		adminRes, _ := suite.groupRepo.CreateResource(ctx, groupID, admin.ID, &models.CreateResourceRequest{
 			Title:       "adminonly_res",
@@ -5246,7 +5246,7 @@ func TestGroupHandler_UpdateResource_SuperuserMemberNotAdminForbidden(t *testing
 	_ = suite.groupRepo.AddMember(ctx, listedGroup.ID, superuser.ID, false, false)
 
 	// Create resources in both groups
-	var resourceIDs map[string][]string = make(map[string][]string)
+	resourceIDs := make(map[string][]string)
 	for _, groupID := range []string{unlistedGroup.ID, listedGroup.ID} {
 		adminRes, _ := suite.groupRepo.CreateResource(ctx, groupID, admin.ID, &models.CreateResourceRequest{
 			Title:       "adminonly_res",

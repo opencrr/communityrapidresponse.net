@@ -1847,7 +1847,7 @@ func (h *GroupHandler) ListResources(w http.ResponseWriter, r *http.Request) {
 	// Filter resources by access tier
 	var filteredResources []models.GroupResource
 	for _, resource := range allResources {
-		if (resource.AccessTier == models.AccessTierResident && isVerifiedResident) || database.UserMeetsAccessTier(resource.AccessTier, true, isVerifiedResident, memberInfo) {
+		if database.UserMeetsAccessTier(resource.AccessTier, true, isVerifiedResident, memberInfo) {
 			filteredResources = append(filteredResources, resource)
 		}
 	}
