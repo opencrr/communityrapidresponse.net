@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -569,5 +570,67 @@ func TestAuditRepository_DeleteOlderThan_Batching(t *testing.T) {
 	}
 	if remaining != 0 {
 		t.Errorf("remaining rows = %d, want 0", remaining)
+	}
+}
+
+func TestAuditLogTx(t *testing.T) {
+	db := testDB(t)
+	repo := NewAuditRepository(db)
+	user := createAuditTestUser(t, db, "logtx")
+	ua := strings.Repeat("u", 600)
+	ctx := ctxWithRequest(t, "203.0.113.9", ua)
+	rt := "test"
+	details := map[string]string{"k": "v"}
+
+	rid := uniqueResourceID()
+	t.Cleanup(func() { cleanupAuditByResource(t, db, rid) })
+	rid2 := uniqueResourceID()
+	t.Cleanup(func() { cleanupAuditByResource(t, db, rid2) })
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.LogTx(ctx, tx, &user.ID, "logtx.rollback", &rt, &rid, details); err != nil {
+		t.Fatal(err)
+	}
+	_ = tx.Rollback()
+	var n int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM audit_log WHERE resource_id = ?", rid).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("rolled-back row present: n=%d err=%v", n, err)
+	}
+
+	if err := repo.Log(ctx, &user.ID, "logtx.same", &rt, &rid2, details); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Transaction(ctx, func(tx *sql.Tx) error {
+		return repo.LogTx(ctx, tx, &user.ID, "logtx.same", &rt, &rid, details)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	type row struct{ user, action, rtype, details, ip, ua string }
+	read := func(id string) row {
+		var r row
+		if err := db.QueryRowContext(ctx,
+			"SELECT user_id, action, resource_type, CAST(details AS CHAR), ip_address, user_agent FROM audit_log WHERE resource_id = ?", id,
+		).Scan(&r.user, &r.action, &r.rtype, &r.details, &r.ip, &r.ua); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	a, b := read(rid), read(rid2)
+	if a != b {
+		t.Fatalf("LogTx row %+v != Log row %+v", a, b)
+	}
+	if len(a.ua) != 512 {
+		t.Fatalf("user agent length %d", len(a.ua))
+	}
+
+	missing := "00000000-0000-0000-0000-000000000000"
+	err = db.Transaction(ctx, func(tx *sql.Tx) error {
+		return repo.LogTx(ctx, tx, &missing, "logtx.fail", &rt, &rid, nil)
+	})
+	if err == nil {
+		t.Fatal("expected FK error")
 	}
 }
