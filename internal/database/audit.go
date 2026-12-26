@@ -27,8 +27,13 @@ func NewAuditRepository(db *DB) *AuditRepository {
 	return &AuditRepository{db: db}
 }
 
-// Log creates an audit log entry, extracting IP and user agent from context
-func (r *AuditRepository) Log(ctx context.Context, userID *string, action string, resourceType *string, resourceID *string, details interface{}) error {
+const auditInsertQuery = `
+		INSERT INTO audit_log (id, user_id, action, resource_type, resource_id, details, ip_address, user_agent, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`
+
+// buildAuditArgs builds the insert arguments shared by Log and LogTx.
+func buildAuditArgs(ctx context.Context, userID *string, action string, resourceType, resourceID *string, details interface{}) []any {
 	id := uuid.New().String()
 	createdAt := time.Now().UTC()
 
@@ -51,8 +56,8 @@ func (r *AuditRepository) Log(ctx context.Context, userID *string, action string
 
 	// Marshal details to JSON
 	var detailsJSON []byte
-	var err error
 	if details != nil {
+		var err error
 		detailsJSON, err = json.Marshal(details)
 		if err != nil {
 			slog.Warn("failed to marshal audit log details", "error", err)
@@ -60,29 +65,25 @@ func (r *AuditRepository) Log(ctx context.Context, userID *string, action string
 		}
 	}
 
-	query := `
-		INSERT INTO audit_log (id, user_id, action, resource_type, resource_id, details, ip_address, user_agent, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`
+	return []any{id, userID, action, resourceType, resourceID, detailsJSON, ipPtr, uaPtr, createdAt}
+}
 
-	_, err = r.db.ExecContext(ctx, query,
-		id,
-		userID,
-		action,
-		resourceType,
-		resourceID,
-		detailsJSON,
-		ipPtr,
-		uaPtr,
-		createdAt,
-	)
-
-	if err != nil {
+// Log creates an audit log entry, extracting IP and user agent from context
+func (r *AuditRepository) Log(ctx context.Context, userID *string, action string, resourceType *string, resourceID *string, details interface{}) error {
+	args := buildAuditArgs(ctx, userID, action, resourceType, resourceID, details)
+	if _, err := r.db.ExecContext(ctx, auditInsertQuery, args...); err != nil {
 		slog.Error("failed to create audit log entry", "error", err)
 		return err
 	}
-
 	return nil
+}
+
+// LogTx writes the same row as Log inside tx. The insert error is returned so
+// the caller can roll the transaction back.
+func (r *AuditRepository) LogTx(ctx context.Context, tx *sql.Tx, userID *string, action string, resourceType *string, resourceID *string, details interface{}) error {
+	args := buildAuditArgs(ctx, userID, action, resourceType, resourceID, details)
+	_, err := tx.ExecContext(ctx, auditInsertQuery, args...)
+	return err
 }
 
 // Query retrieves audit logs with filters and pagination

@@ -3,11 +3,13 @@ package database
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/opencrr/communityrapidresponse.net/internal/config"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
@@ -1257,5 +1259,92 @@ func TestUserRepository_IsPlatformBlocked(t *testing.T) {
 		_, _ = db.ExecContext(ctx, "DELETE FROM group_blocked_users WHERE user_id = ?", user.ID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM `groups` WHERE id = ?", groupID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user.ID)
+	})
+}
+
+func TestTransactionWithRetry(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	deadlock := &mysql.MySQLError{Number: 1213}
+
+	t.Run("retries once then succeeds", func(t *testing.T) {
+		calls := 0
+		err := db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+			calls++
+			if calls == 1 {
+				return deadlock
+			}
+			return nil
+		})
+		if err != nil || calls != 2 {
+			t.Fatalf("err=%v calls=%d", err, calls)
+		}
+	})
+
+	t.Run("gives up after three attempts", func(t *testing.T) {
+		calls := 0
+		err := db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+			calls++
+			return deadlock
+		})
+		if calls != 3 || !errors.Is(err, ErrDeadlock) {
+			t.Fatalf("err=%v calls=%d", err, calls)
+		}
+	})
+
+	t.Run("other errors return at once", func(t *testing.T) {
+		calls := 0
+		boom := errors.New("boom")
+		err := db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+			calls++
+			return boom
+		})
+		if calls != 1 || !errors.Is(err, boom) {
+			t.Fatalf("err=%v calls=%d", err, calls)
+		}
+	})
+
+	t.Run("cancelled context stops retry", func(t *testing.T) {
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		calls := 0
+		err := db.TransactionWithRetry(cctx, func(tx *sql.Tx) error {
+			calls++
+			cancel()
+			return deadlock
+		})
+		if calls != 1 || !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v calls=%d", err, calls)
+		}
+	})
+
+	t.Run("failed attempt's rows are rolled back", func(t *testing.T) {
+		g1, g2 := uuid.New().String(), uuid.New().String()
+		t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM `groups` WHERE id IN (?, ?)", g1, g2) })
+		calls := 0
+		err := db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+			calls++
+			id := g1
+			if calls > 1 {
+				id = g2
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO `groups` (id, name) VALUES (?, ?)", id, "retry_"+id[:8]); err != nil {
+				return err
+			}
+			if calls == 1 {
+				return deadlock
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM `groups` WHERE id = ?", g1).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatalf("row from failed attempt present")
+		}
 	})
 }
