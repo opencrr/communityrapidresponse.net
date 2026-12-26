@@ -141,15 +141,6 @@ func (f *pcRoutes) userFor(rt pcRoute, suffix string) (*models.User, *models.Use
 	return user, key
 }
 
-func errorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
-	t.Helper()
-	var resp ErrorResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode %q: %v", rec.Body.String(), err)
-	}
-	return resp.Error
-}
-
 func TestPasswordCheckRoutes_SharedLimit(t *testing.T) {
 	db := testDB(t)
 	if db == nil {
