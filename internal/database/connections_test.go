@@ -3034,7 +3034,7 @@ func TestConnectionRepository_LeaveConnectionTx(t *testing.T) {
 
 	t.Run("LeaveConnectionTx in rolled-back transaction leaves data unchanged", func(t *testing.T) {
 		connID := uuid.New().String()
-		_, err := db.ExecContext(ctx, "INSERT INTO connections (id, name, is_active, created_at) VALUES (?, ?, TRUE, NOW())", connID, "Test Conn")
+		_, err := db.ExecContext(ctx, "INSERT INTO connections (id, name, created_at) VALUES (?, ?, NOW())", connID, "Test Conn")
 		if err != nil {
 			t.Fatalf("Failed to create connection: %v", err)
 		}
@@ -3049,29 +3049,26 @@ func TestConnectionRepository_LeaveConnectionTx(t *testing.T) {
 		}
 
 		err = db.Transaction(ctx, func(tx *sql.Tx) error {
-			// Lock connection
-			if _, err := tx.ExecContext(ctx, "SELECT id FROM connections WHERE id = ? FOR UPDATE", connID); err != nil {
-				return err
+			err := repo.LeaveConnectionTx(ctx, tx, connID, group1)
+			if err != nil {
+				t.Fatalf("LeaveConnectionTx failed: %v", err)
 			}
-			return repo.LeaveConnectionTx(ctx, tx, connID, group1)
+			return sql.ErrTxDone
 		})
-		if err != nil {
-			t.Fatalf("LeaveConnectionTx transaction failed: %v", err)
+		if err != sql.ErrTxDone {
+			t.Fatalf("Expected ErrTxDone, got %v", err)
 		}
 
-		// Verify group still in connection (rollback should have occurred, but let me re-read the test)
-		// Actually, the transaction succeeded (didn't return ErrTxDone), so the leave should have happened
-		// Let me check if group1 is still there
 		var memberCount int
 		err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM connection_members WHERE connection_id = ? AND group_id = ?", connID, group1).Scan(&memberCount)
-		if err != nil || memberCount != 0 {
-			t.Error("Expected group to be removed after LeaveConnectionTx")
+		if err != nil || memberCount != 1 {
+			t.Error("Expected group to still be in connection after rollback")
 		}
 	})
 
 	t.Run("LeaveConnectionTx returns ErrNotConnectionMember for non-member", func(t *testing.T) {
 		connID := uuid.New().String()
-		_, err := db.ExecContext(ctx, "INSERT INTO connections (id, name, is_active, created_at) VALUES (?, ?, TRUE, NOW())", connID, "Test Conn 2")
+		_, err := db.ExecContext(ctx, "INSERT INTO connections (id, name, created_at) VALUES (?, ?, NOW())", connID, "Test Conn 2")
 		if err != nil {
 			t.Fatalf("Failed to create connection: %v", err)
 		}
@@ -3087,10 +3084,6 @@ func TestConnectionRepository_LeaveConnectionTx(t *testing.T) {
 		}()
 
 		err = db.Transaction(ctx, func(tx *sql.Tx) error {
-			// Lock connection
-			if _, err := tx.ExecContext(ctx, "SELECT id FROM connections WHERE id = ? FOR UPDATE", connID); err != nil {
-				return err
-			}
 			return repo.LeaveConnectionTx(ctx, tx, connID, group3)
 		})
 		if err != ErrNotConnectionMember {
@@ -3124,14 +3117,14 @@ func TestGroupRepository_BlockGroupTx_ConnectionLockOrder(t *testing.T) {
 
 		// Create connections
 		_, err := db.ExecContext(ctx,
-			"INSERT INTO connections (id, name, is_active, created_at) VALUES (?, ?, TRUE, NOW())",
+			"INSERT INTO connections (id, name, created_at) VALUES (?, ?, NOW())",
 			connAID, "Conn A")
 		if err != nil {
 			t.Fatalf("Failed to create connection A: %v", err)
 		}
 
 		_, err = db.ExecContext(ctx,
-			"INSERT INTO connections (id, name, is_active, created_at) VALUES (?, ?, TRUE, NOW())",
+			"INSERT INTO connections (id, name, created_at) VALUES (?, ?, NOW())",
 			connBID, "Conn B")
 		if err != nil {
 			t.Fatalf("Failed to create connection B: %v", err)
