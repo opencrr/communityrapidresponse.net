@@ -3180,8 +3180,9 @@ func TestGroupRepository_BlockGroupTx_ConnectionLockOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Channel to signal when BlockGroupTx is waiting
+		// Channel to signal when BlockGroupTx is waiting and to get its thread ID
 		blockingCh := make(chan error, 1)
+		threadIDCh := make(chan int64, 1)
 
 		// Second transaction calls BlockGroupTx
 		go func() {
@@ -3192,15 +3193,32 @@ func TestGroupRepository_BlockGroupTx_ConnectionLockOrder(t *testing.T) {
 			}
 			defer func() { _ = tx.Rollback() }()
 
+			// Get the thread ID of this transaction
+			var txThreadID int64
+			if err := tx.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&txThreadID); err != nil {
+				blockingCh <- err
+				return
+			}
+			threadIDCh <- txThreadID
+
 			blockingCh <- repo.BlockGroupTx(ctx, tx, group1, group2)
 		}()
+
+		// Wait for the BlockGroupTx transaction's thread ID
+		var txThreadID int64
+		select {
+		case txThreadID = <-threadIDCh:
+			// Got the thread ID
+		case <-time.After(1 * time.Second):
+			t.Fatal("BlockGroupTx transaction failed to report its thread ID")
+		}
 
 		// Poll until BlockGroupTx is waiting on connection A
 		deadline := time.Now().Add(5 * time.Second)
 		for {
 			var n int
 			if err := db.QueryRowContext(ctx,
-				"SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_mysql_thread_id = ? AND trx_state = 'LOCK WAIT'", cid).Scan(&n); err != nil {
+				"SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_mysql_thread_id = ? AND trx_state = 'LOCK WAIT'", txThreadID).Scan(&n); err != nil {
 				t.Fatal(err)
 			}
 			if n > 0 {
