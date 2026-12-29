@@ -2098,8 +2098,49 @@ func (r *GroupRepository) BlockGroupTx(ctx context.Context, tx *sql.Tx, blockerG
 		return ErrCannotBlockSelf
 	}
 
+	// Lock both groups
+	if _, err := tx.ExecContext(ctx, "SELECT id FROM groups WHERE id = ? FOR UPDATE", blockerGroupID); err != nil {
+		return fmt.Errorf("lock blocker group: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "SELECT id FROM groups WHERE id = ? FOR UPDATE", blockedGroupID); err != nil {
+		return fmt.Errorf("lock blocked group: %w", err)
+	}
+
+	// Lock all shared connections in ID order
+	rows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT cm_blocker.connection_id
+		FROM connection_members cm_blocker
+		JOIN connection_members cm_blocked
+			ON cm_blocker.connection_id = cm_blocked.connection_id
+		WHERE cm_blocker.group_id = ? AND cm_blocked.group_id = ?
+		ORDER BY cm_blocker.connection_id
+	`, blockerGroupID, blockedGroupID)
+	if err != nil {
+		return fmt.Errorf("find shared connections for locking: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var connectionIDs []string
+	for rows.Next() {
+		var cid string
+		if err := rows.Scan(&cid); err != nil {
+			return fmt.Errorf("scan connection id: %w", err)
+		}
+		connectionIDs = append(connectionIDs, cid)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("scan connections: %w", err)
+	}
+
+	// Lock each connection
+	for _, cid := range connectionIDs {
+		if _, err := tx.ExecContext(ctx, "SELECT id FROM connections WHERE id = ? FOR UPDATE", cid); err != nil {
+			return fmt.Errorf("lock connection: %w", err)
+		}
+	}
+
 	id := uuid.New().String()
-	_, err := tx.ExecContext(ctx,
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO group_blocks (id, blocker_group_id, blocked_group_id) VALUES (?, ?, ?)`,
 		id, blockerGroupID, blockedGroupID,
 	)

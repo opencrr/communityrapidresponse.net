@@ -5107,7 +5107,7 @@ func TestGroupRepository_DeleteResourceTx(t *testing.T) {
 
 		resourceID := uuid.New().String()
 		_, err = db.ExecContext(ctx,
-			"INSERT INTO group_resources (id, group_id, name, url) VALUES (?, ?, ?, ?)",
+			"INSERT INTO group_resources (id, group_id, title, url) VALUES (?, ?, ?, ?)",
 			resourceID, group.ID, "Test Resource", "https://example.com")
 		if err != nil {
 			t.Fatalf("Failed to create resource: %v", err)
@@ -5434,7 +5434,7 @@ func TestGroupRepository_TransactionVariants_MultipleInOne(t *testing.T) {
 
 		resourceID := uuid.New().String()
 		_, err = db.ExecContext(ctx,
-			"INSERT INTO group_resources (id, group_id, name, url) VALUES (?, ?, ?, ?)",
+			"INSERT INTO group_resources (id, group_id, title, url) VALUES (?, ?, ?, ?)",
 			resourceID, group.ID, "Test Resource", "https://example.com")
 		if err != nil {
 			t.Fatalf("Failed to create resource: %v", err)
@@ -5492,7 +5492,7 @@ func TestGroupRepository_TransactionVariants_MultipleInOne(t *testing.T) {
 
 		resourceID := uuid.New().String()
 		_, err = db.ExecContext(ctx,
-			"INSERT INTO group_resources (id, group_id, name, url) VALUES (?, ?, ?, ?)",
+			"INSERT INTO group_resources (id, group_id, title, url) VALUES (?, ?, ?, ?)",
 			resourceID, group.ID, "Test Resource", "https://example.com")
 		if err != nil {
 			t.Fatalf("Failed to create resource: %v", err)
