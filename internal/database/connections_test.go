@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"sync"
 	"testing"
@@ -3101,16 +3102,15 @@ func TestConnectionRepository_LeaveConnectionTx(t *testing.T) {
 func TestGroupRepository_BlockGroupTx_ConnectionLockOrder(t *testing.T) {
 	db := testDB(t)
 	repo := NewGroupRepository(db)
-	connRepo := NewConnectionRepository(db)
-	groupRepo := NewGroupRepository(db)
 	ctx := context.Background()
 
-	userID := createTestUser(t, db, "lockOrder")
-	group1 := createTestGroup(t, db, groupRepo, userID, "LockOrder1")
-	group2 := createTestGroup(t, db, groupRepo, userID, "LockOrder2")
+	userID := createConnectionTestUser(t, db, "lockOrder")
+	regionID := createConnectionTestRegion(t, db, "LockOrder Region")
+	group1 := createConnectionTestGroup(t, db, "LockOrder1", userID, regionID)
+	group2 := createConnectionTestGroup(t, db, "LockOrder2", userID, regionID)
 
 	t.Cleanup(func() {
-		cleanupTestConnection(t, db, []string{group1, group2}, []string{userID})
+		cleanupConnectionTest(t, db, []string{group1, group2}, []string{userID}, []string{regionID}, nil)
 	})
 
 	t.Run("BlockGroupTx locks connections in ID order", func(t *testing.T) {

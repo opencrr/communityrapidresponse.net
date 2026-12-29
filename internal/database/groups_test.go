@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"strconv"
 	"strings"
 	"testing"
@@ -5552,8 +5553,9 @@ func TestSignalGroupRepository_DeactivateTx(t *testing.T) {
 		}
 		createdGroupIDs = append(createdGroupIDs, group.ID)
 
+		groupID := group.ID
 		sg := &models.SignalGroup{
-			OwnerGroupID: group.ID,
+			OwnerGroupID: &groupID,
 			GroupName:    "Test Signal Group",
 			AccessTier:   models.AccessTierMember,
 			CreatedBy:    &userID,
@@ -5595,8 +5597,9 @@ func TestSignalGroupRepository_DeactivateTx(t *testing.T) {
 		}
 		createdGroupIDs = append(createdGroupIDs, group.ID)
 
+		groupID := group.ID
 		sg := &models.SignalGroup{
-			OwnerGroupID: group.ID,
+			OwnerGroupID: &groupID,
 			GroupName:    "Test Signal Group 2",
 			AccessTier:   models.AccessTierMember,
 			CreatedBy:    &userID,
