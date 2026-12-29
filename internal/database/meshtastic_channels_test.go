@@ -55,3 +55,80 @@ func TestMeshtasticChannel_GroupOwnedInsert(t *testing.T) {
 		t.Error("expected the 4-way XOR CHECK to reject a channel with both region_id and owner_group_id set, but the insert succeeded")
 	}
 }
+
+// =============================================================================
+// Transaction Variants Tests
+// =============================================================================
+
+func TestMeshtasticChannelRepository_DeactivateTx(t *testing.T) {
+	db := testDB(t)
+	repo := NewMeshtasticChannelRepository(db)
+	ctx := context.Background()
+
+	userID := createConnectionTestUser(t, db, "mesh_deactivate")
+	regionID := createConnectionTestRegion(t, db, "Mesh Deactivate Region")
+	groupID := createConnectionTestGroup(t, db, "Mesh Deactivate Group", userID, regionID)
+
+	t.Cleanup(func() {
+		cleanupConnectionTest(t, db, []string{groupID}, []string{userID}, []string{regionID}, nil)
+	})
+
+	t.Run("DeactivateTx in rolled-back transaction leaves channel active", func(t *testing.T) {
+		channel := &models.MeshtasticChannel{
+			OwnerGroupID: &groupID,
+			ChannelName:  "Test Mesh Channel",
+			AccessTier:   models.AccessTierMember,
+			CreatedBy:    &userID,
+		}
+		if err := repo.CreateForOwnerGroup(ctx, channel); err != nil {
+			t.Fatalf("CreateForOwnerGroup failed: %v", err)
+		}
+		channelID := channel.ID
+
+		err := db.Transaction(ctx, func(tx *sql.Tx) error {
+			err := repo.DeactivateTx(ctx, tx, channelID)
+			if err != nil {
+				t.Fatalf("DeactivateTx failed: %v", err)
+			}
+			return sql.ErrTxDone // Force rollback
+		})
+		if err != sql.ErrTxDone {
+			t.Fatalf("Expected ErrTxDone, got %v", err)
+		}
+
+		// Verify channel still active
+		got, err := repo.GetByID(ctx, channelID)
+		if err != nil {
+			t.Fatalf("GetByID failed: %v", err)
+		}
+		if !got.IsActive {
+			t.Error("Expected channel to still be active after rollback")
+		}
+	})
+
+	t.Run("DeactivateTx in committed transaction deactivates channel", func(t *testing.T) {
+		channel := &models.MeshtasticChannel{
+			OwnerGroupID: &groupID,
+			ChannelName:  "Test Mesh Channel 2",
+			AccessTier:   models.AccessTierMember,
+			CreatedBy:    &userID,
+		}
+		if err := repo.CreateForOwnerGroup(ctx, channel); err != nil {
+			t.Fatalf("CreateForOwnerGroup failed: %v", err)
+		}
+		channelID := channel.ID
+
+		if err := repo.Deactivate(ctx, channelID); err != nil {
+			t.Fatalf("Deactivate failed: %v", err)
+		}
+
+		// Verify channel is deactivated
+		got, err := repo.GetByID(ctx, channelID)
+		if err != nil {
+			t.Fatalf("GetByID failed: %v", err)
+		}
+		if got.IsActive {
+			t.Error("Expected channel to be deactivated")
+		}
+	})
+}

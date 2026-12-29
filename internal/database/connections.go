@@ -777,6 +777,28 @@ func removeGroupFromConnectionTx(ctx context.Context, tx *sql.Tx, db *DB, connec
 	return nil
 }
 
+// LeaveConnectionTx removes a group from a connection within the transaction held by the caller.
+// If only 1 or 0 remain, the connection is deleted.
+// The caller must lock the group, then the connection.
+// The caller must hold the locks docs/LOCKING.md requires, and run no non-locking read
+// in the transaction before calling it.
+func (r *ConnectionRepository) LeaveConnectionTx(ctx context.Context, tx *sql.Tx, connectionID, groupID string) error {
+	// Verify membership
+	var memberCount int
+	err := tx.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM connection_members WHERE connection_id = ? AND group_id = ?",
+		connectionID, groupID,
+	).Scan(&memberCount)
+	if err != nil {
+		return fmt.Errorf("check membership: %w", err)
+	}
+	if memberCount == 0 {
+		return ErrNotConnectionMember
+	}
+
+	return removeGroupFromConnectionTx(ctx, tx, r.db, connectionID, groupID)
+}
+
 // LeaveConnection removes a group from a connection. If only 1 or 0 remain, the connection is deleted.
 func (r *ConnectionRepository) LeaveConnection(ctx context.Context, connectionID, groupID string) error {
 	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
@@ -785,20 +807,7 @@ func (r *ConnectionRepository) LeaveConnection(ctx context.Context, connectionID
 			return fmt.Errorf("lock connection: %w", err)
 		}
 
-		// Verify membership
-		var memberCount int
-		err := tx.QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM connection_members WHERE connection_id = ? AND group_id = ?",
-			connectionID, groupID,
-		).Scan(&memberCount)
-		if err != nil {
-			return fmt.Errorf("check membership: %w", err)
-		}
-		if memberCount == 0 {
-			return ErrNotConnectionMember
-		}
-
-		return removeGroupFromConnectionTx(ctx, tx, r.db, connectionID, groupID)
+		return r.LeaveConnectionTx(ctx, tx, connectionID, groupID)
 	})
 }
 

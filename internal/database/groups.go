@@ -704,9 +704,12 @@ func (r *GroupRepository) promoteToTrusted(ctx context.Context, tx *sql.Tx, grou
 }
 
 // Delete removes a group. CASCADE handles child rows.
-func (r *GroupRepository) Delete(ctx context.Context, id string) error {
+// DeleteTx deletes a group within the transaction held by the caller.
+// The caller must hold the locks docs/LOCKING.md requires, and run no non-locking read
+// in the transaction before calling it.
+func (r *GroupRepository) DeleteTx(ctx context.Context, tx *sql.Tx, id string) error {
 	query := "DELETE FROM `groups` WHERE id = ?"
-	result, err := r.db.ExecContext(ctx, query, id)
+	result, err := tx.ExecContext(ctx, query, id)
 	if err != nil {
 		return err
 	}
@@ -720,6 +723,13 @@ func (r *GroupRepository) Delete(ctx context.Context, id string) error {
 	}
 
 	return nil
+}
+
+// Delete deletes a group.
+func (r *GroupRepository) Delete(ctx context.Context, id string) error {
+	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		return r.DeleteTx(ctx, tx, id)
+	})
 }
 
 // AddMember adds a user to a group.
@@ -2054,8 +2064,11 @@ func (r *GroupRepository) UpdateResource(ctx context.Context, id string, req *mo
 }
 
 // DeleteResource deletes a resource by ID.
-func (r *GroupRepository) DeleteResource(ctx context.Context, id string) error {
-	result, err := r.db.ExecContext(ctx, "DELETE FROM group_resources WHERE id = ?", id)
+// DeleteResourceTx deletes a group resource within the transaction held by the caller.
+// The caller must hold the locks docs/LOCKING.md requires, and run no non-locking read
+// in the transaction before calling it.
+func (r *GroupRepository) DeleteResourceTx(ctx context.Context, tx *sql.Tx, id string) error {
+	result, err := tx.ExecContext(ctx, "DELETE FROM group_resources WHERE id = ?", id)
 	if err != nil {
 		return fmt.Errorf("delete group resource: %w", err)
 	}
@@ -2069,6 +2082,50 @@ func (r *GroupRepository) DeleteResource(ctx context.Context, id string) error {
 	return nil
 }
 
+// DeleteResource deletes a group resource.
+func (r *GroupRepository) DeleteResource(ctx context.Context, id string) error {
+	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		return r.DeleteResourceTx(ctx, tx, id)
+	})
+}
+
+// BlockGroupTx creates a block from blockerGroupID to blockedGroupID within the transaction held by the caller.
+// The caller must lock both groups, then every connection they share in ID order, before any later lock.
+// The caller must hold the locks docs/LOCKING.md requires, and run no non-locking read
+// in the transaction before calling it.
+func (r *GroupRepository) BlockGroupTx(ctx context.Context, tx *sql.Tx, blockerGroupID, blockedGroupID string) error {
+	if blockerGroupID == blockedGroupID {
+		return ErrCannotBlockSelf
+	}
+
+	id := uuid.New().String()
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO group_blocks (id, blocker_group_id, blocked_group_id) VALUES (?, ?, ?)`,
+		id, blockerGroupID, blockedGroupID,
+	)
+	if err != nil {
+		if strings.Contains(err.Error(), "Duplicate entry") {
+			return ErrGroupAlreadyBlocked
+		}
+		return fmt.Errorf("block group: %w", err)
+	}
+
+	// Sever the connection edge directly: remove the blocked group from every
+	// connection the blocker also belongs to (a single block is enough — we do
+	// not wait for a unanimous block). Dissolve connections that fall below two
+	// members.
+	if err := evictBlockedFromSharedConnectionsTx(ctx, tx, blockerGroupID, blockedGroupID, r.db); err != nil {
+		return err
+	}
+
+	// Decline pending formation proposals that include both groups
+	if err := declineFormationProposalsWithBothGroupsTx(ctx, tx, blockerGroupID, blockedGroupID); err != nil {
+		return err
+	}
+
+	return nil
+}
+
 // BlockGroup creates a block from blockerGroupID to blockedGroupID.
 func (r *GroupRepository) BlockGroup(ctx context.Context, blockerGroupID, blockedGroupID string) error {
 	if blockerGroupID == blockedGroupID {
@@ -2076,32 +2133,7 @@ func (r *GroupRepository) BlockGroup(ctx context.Context, blockerGroupID, blocke
 	}
 
 	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
-		id := uuid.New().String()
-		_, err := tx.ExecContext(ctx,
-			`INSERT INTO group_blocks (id, blocker_group_id, blocked_group_id) VALUES (?, ?, ?)`,
-			id, blockerGroupID, blockedGroupID,
-		)
-		if err != nil {
-			if strings.Contains(err.Error(), "Duplicate entry") {
-				return ErrGroupAlreadyBlocked
-			}
-			return fmt.Errorf("block group: %w", err)
-		}
-
-		// Sever the connection edge directly: remove the blocked group from every
-		// connection the blocker also belongs to (a single block is enough — we do
-		// not wait for a unanimous block). Dissolve connections that fall below two
-		// members.
-		if err := evictBlockedFromSharedConnectionsTx(ctx, tx, blockerGroupID, blockedGroupID, r.db); err != nil {
-			return err
-		}
-
-		// Decline pending formation proposals that include both groups
-		if err := declineFormationProposalsWithBothGroupsTx(ctx, tx, blockerGroupID, blockedGroupID); err != nil {
-			return err
-		}
-
-		return nil
+		return r.BlockGroupTx(ctx, tx, blockerGroupID, blockedGroupID)
 	})
 }
 
@@ -2162,6 +2194,7 @@ func evictBlockedFromSharedConnectionsTx(ctx context.Context, tx *sql.Tx, blocke
 		JOIN connection_members cm_blocked
 			ON cm_blocker.connection_id = cm_blocked.connection_id
 		WHERE cm_blocker.group_id = ? AND cm_blocked.group_id = ?
+		ORDER BY cm_blocker.connection_id
 	`, blockerGroupID, blockedGroupID)
 	if err != nil {
 		return fmt.Errorf("find shared connections: %w", err)
@@ -2189,9 +2222,11 @@ func evictBlockedFromSharedConnectionsTx(ctx context.Context, tx *sql.Tx, blocke
 	return nil
 }
 
-// UnblockGroup removes a block from blockerGroupID to blockedGroupID.
-func (r *GroupRepository) UnblockGroup(ctx context.Context, blockerGroupID, blockedGroupID string) error {
-	result, err := r.db.ExecContext(ctx,
+// UnblockGroupTx removes a block from blockerGroupID to blockedGroupID within the transaction held by the caller.
+// The caller must hold the locks docs/LOCKING.md requires, and run no non-locking read
+// in the transaction before calling it.
+func (r *GroupRepository) UnblockGroupTx(ctx context.Context, tx *sql.Tx, blockerGroupID, blockedGroupID string) error {
+	result, err := tx.ExecContext(ctx,
 		"DELETE FROM group_blocks WHERE blocker_group_id = ? AND blocked_group_id = ?",
 		blockerGroupID, blockedGroupID,
 	)
@@ -2206,6 +2241,13 @@ func (r *GroupRepository) UnblockGroup(ctx context.Context, blockerGroupID, bloc
 		return ErrGroupNotFound
 	}
 	return nil
+}
+
+// UnblockGroup removes a block from blockerGroupID to blockedGroupID.
+func (r *GroupRepository) UnblockGroup(ctx context.Context, blockerGroupID, blockedGroupID string) error {
+	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		return r.UnblockGroupTx(ctx, tx, blockerGroupID, blockedGroupID)
+	})
 }
 
 // IsGroupBlocked checks if blockerGroupID has blocked blockedGroupID.
@@ -2275,33 +2317,45 @@ func (r *GroupRepository) BlockUser(ctx context.Context, groupID, userID string,
 // transaction, so a ban can never leave the user blocked-but-still-a-member if the
 // removal fails. The block insert is idempotent (duplicate ban → no-op).
 // Also revokes the user's encrypted secret keys and flags survivors for rotation.
+// BlockAndRemoveMemberTx bans a user and removes any current membership within the transaction held by the caller.
+// The caller must hold the locks docs/LOCKING.md requires, and run no non-locking read
+// in the transaction before calling it.
+func (r *GroupRepository) BlockAndRemoveMemberTx(ctx context.Context, tx *sql.Tx, groupID, userID string, blockedBy *string, reason *string) error {
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO group_blocked_users (id, group_id, user_id, blocked_by, reason) VALUES (?, ?, ?, ?, ?)`,
+		uuid.New().String(), groupID, userID, blockedBy, reason,
+	)
+	if err != nil && !strings.Contains(err.Error(), "Duplicate entry") {
+		return fmt.Errorf("block user: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM group_members WHERE group_id = ? AND user_id = ?",
+		groupID, userID,
+	); err != nil {
+		return fmt.Errorf("remove member: %w", err)
+	}
+
+	secretRepo := NewEncryptedSecretRepository(r.db)
+	if err := secretRepo.RevokeGroupSecretKeysForUser(ctx, tx, groupID, userID); err != nil {
+		return fmt.Errorf("revoke group keys: %w", err)
+	}
+	return nil
+}
+
+// BlockAndRemoveMember bans a user and removes any current membership in one
+// transaction, so a ban can never leave the user blocked-but-still-a-member if the
+// removal fails. The block insert is idempotent (duplicate ban → no-op).
 func (r *GroupRepository) BlockAndRemoveMember(ctx context.Context, groupID, userID string, blockedBy *string, reason *string) error {
 	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx,
-			`INSERT INTO group_blocked_users (id, group_id, user_id, blocked_by, reason) VALUES (?, ?, ?, ?, ?)`,
-			uuid.New().String(), groupID, userID, blockedBy, reason,
-		)
-		if err != nil && !strings.Contains(err.Error(), "Duplicate entry") {
-			return fmt.Errorf("block user: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			"DELETE FROM group_members WHERE group_id = ? AND user_id = ?",
-			groupID, userID,
-		); err != nil {
-			return fmt.Errorf("remove member: %w", err)
-		}
-
-		secretRepo := NewEncryptedSecretRepository(r.db)
-		if err := secretRepo.RevokeGroupSecretKeysForUser(ctx, tx, groupID, userID); err != nil {
-			return fmt.Errorf("revoke group keys: %w", err)
-		}
-		return nil
+		return r.BlockAndRemoveMemberTx(ctx, tx, groupID, userID, blockedBy, reason)
 	})
 }
 
-// UnblockUser lifts a user ban from a group.
-func (r *GroupRepository) UnblockUser(ctx context.Context, groupID, userID string) error {
-	_, err := r.db.ExecContext(ctx,
+// UnblockUserTx lifts a user ban from a group within the transaction held by the caller.
+// The caller must hold the locks docs/LOCKING.md requires, and run no non-locking read
+// in the transaction before calling it.
+func (r *GroupRepository) UnblockUserTx(ctx context.Context, tx *sql.Tx, groupID, userID string) error {
+	_, err := tx.ExecContext(ctx,
 		"DELETE FROM group_blocked_users WHERE group_id = ? AND user_id = ?",
 		groupID, userID,
 	)
@@ -2309,6 +2363,13 @@ func (r *GroupRepository) UnblockUser(ctx context.Context, groupID, userID strin
 		return fmt.Errorf("unblock user: %w", err)
 	}
 	return nil
+}
+
+// UnblockUser lifts a user ban from a group.
+func (r *GroupRepository) UnblockUser(ctx context.Context, groupID, userID string) error {
+	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		return r.UnblockUserTx(ctx, tx, groupID, userID)
+	})
 }
 
 // IsUserBlockedFromGroup reports whether a user is banned from a group.

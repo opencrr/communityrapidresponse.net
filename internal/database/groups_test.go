@@ -4996,3 +4996,627 @@ func TestGroupRepository_BrowseVerifiedAndUnverified(t *testing.T) {
 		}
 	})
 }
+
+// =============================================================================
+// Transaction Variants Tests
+// =============================================================================
+
+func TestGroupRepository_DeleteTx(t *testing.T) {
+	db := testDB(t)
+	repo := NewGroupRepository(db)
+	ctx := context.Background()
+
+	userID := createGroupTestUser(t, db, "deleteTx")
+	regionID := createGroupTestRegion(t, db, "DeleteTx Test Region")
+	var createdGroupIDs []string
+
+	t.Cleanup(func() {
+		cleanupGroupTest(t, db, createdGroupIDs, []string{userID}, []string{regionID})
+	})
+
+	t.Run("DeleteTx in rolled-back transaction leaves data unchanged", func(t *testing.T) {
+		req := &models.CreateGroupRequest{
+			Name:      "Delete Test Group",
+			RegionIDs: []string{regionID},
+		}
+		group, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group.ID)
+
+		err = db.Transaction(ctx, func(tx *sql.Tx) error {
+			err := repo.DeleteTx(ctx, tx, group.ID)
+			if err != nil {
+				t.Fatalf("DeleteTx failed: %v", err)
+			}
+			return sql.ErrTxDone // Force rollback
+		})
+		if err != sql.ErrTxDone {
+			t.Fatalf("Expected ErrTxDone, got %v", err)
+		}
+
+		// Verify group still exists
+		existingGroup, err := repo.GetByID(ctx, group.ID)
+		if err != nil {
+			t.Fatalf("GetByID failed: %v", err)
+		}
+		if existingGroup == nil {
+			t.Error("Expected group to exist after rollback")
+		}
+	})
+
+	t.Run("DeleteTx in committed transaction deletes the group", func(t *testing.T) {
+		req := &models.CreateGroupRequest{
+			Name:      "Delete Test Group 2",
+			RegionIDs: []string{regionID},
+		}
+		group, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group.ID)
+		groupID := group.ID
+
+		err = repo.Delete(ctx, groupID)
+		if err != nil {
+			t.Fatalf("Delete failed: %v", err)
+		}
+
+		// Verify group is deleted
+		existingGroup, err := repo.GetByID(ctx, groupID)
+		if err == nil && existingGroup != nil {
+			t.Error("Expected group to be deleted")
+		}
+	})
+
+	t.Run("DeleteTx returns ErrGroupNotFound for unknown ID", func(t *testing.T) {
+		err := db.Transaction(ctx, func(tx *sql.Tx) error {
+			return repo.DeleteTx(ctx, tx, "unknown-group-id")
+		})
+		if err != ErrGroupNotFound {
+			t.Errorf("Expected ErrGroupNotFound, got %v", err)
+		}
+	})
+}
+
+func TestGroupRepository_DeleteResourceTx(t *testing.T) {
+	db := testDB(t)
+	repo := NewGroupRepository(db)
+	ctx := context.Background()
+
+	userID := createGroupTestUser(t, db, "delRes")
+	regionID := createGroupTestRegion(t, db, "DelRes Region")
+	var createdGroupIDs []string
+
+	t.Cleanup(func() {
+		cleanupGroupTest(t, db, createdGroupIDs, []string{userID}, []string{regionID})
+	})
+
+	t.Run("DeleteResourceTx in rolled-back transaction leaves data unchanged", func(t *testing.T) {
+		req := &models.CreateGroupRequest{
+			Name:      "Resource Test Group",
+			RegionIDs: []string{regionID},
+		}
+		group, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group.ID)
+
+		resourceID := uuid.New().String()
+		_, err = db.ExecContext(ctx,
+			"INSERT INTO group_resources (id, group_id, name, url) VALUES (?, ?, ?, ?)",
+			resourceID, group.ID, "Test Resource", "https://example.com")
+		if err != nil {
+			t.Fatalf("Failed to create resource: %v", err)
+		}
+
+		err = db.Transaction(ctx, func(tx *sql.Tx) error {
+			err := repo.DeleteResourceTx(ctx, tx, resourceID)
+			if err != nil {
+				t.Fatalf("DeleteResourceTx failed: %v", err)
+			}
+			return sql.ErrTxDone // Force rollback
+		})
+		if err != sql.ErrTxDone {
+			t.Fatalf("Expected ErrTxDone, got %v", err)
+		}
+
+		// Verify resource still exists
+		var count int
+		err = db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM group_resources WHERE id = ?",
+			resourceID).Scan(&count)
+		if err != nil || count != 1 {
+			t.Error("Expected resource to exist after rollback")
+		}
+	})
+
+	t.Run("DeleteResourceTx returns ErrResourceNotFound for unknown ID", func(t *testing.T) {
+		err := db.Transaction(ctx, func(tx *sql.Tx) error {
+			return repo.DeleteResourceTx(ctx, tx, "unknown-resource-id")
+		})
+		if err != ErrResourceNotFound {
+			t.Errorf("Expected ErrResourceNotFound, got %v", err)
+		}
+	})
+}
+
+func TestGroupRepository_BlockAndRemoveMemberTx(t *testing.T) {
+	db := testDB(t)
+	repo := NewGroupRepository(db)
+	ctx := context.Background()
+
+	userID := createGroupTestUser(t, db, "blockRemove")
+	user2ID := createGroupTestUser(t, db, "blockRemove2")
+	regionID := createGroupTestRegion(t, db, "BlockRemove Region")
+	var createdGroupIDs []string
+	userIDs := []string{userID, user2ID}
+
+	t.Cleanup(func() {
+		cleanupGroupTest(t, db, createdGroupIDs, userIDs, []string{regionID})
+	})
+
+	t.Run("BlockAndRemoveMemberTx in rolled-back transaction leaves data unchanged", func(t *testing.T) {
+		req := &models.CreateGroupRequest{
+			Name:      "Block Remove Test Group",
+			RegionIDs: []string{regionID},
+		}
+		group, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group.ID)
+
+		err = repo.AddMember(ctx, group.ID, user2ID, false, false)
+		if err != nil {
+			t.Fatalf("AddMember failed: %v", err)
+		}
+
+		err = db.Transaction(ctx, func(tx *sql.Tx) error {
+			err := repo.BlockAndRemoveMemberTx(ctx, tx, group.ID, user2ID, nil, nil)
+			if err != nil {
+				t.Fatalf("BlockAndRemoveMemberTx failed: %v", err)
+			}
+			return sql.ErrTxDone // Force rollback
+		})
+		if err != sql.ErrTxDone {
+			t.Fatalf("Expected ErrTxDone, got %v", err)
+		}
+
+		// Verify member still exists and not blocked
+		isMember, err := repo.IsUserMember(ctx, group.ID, user2ID)
+		if err != nil || !isMember {
+			t.Error("Expected member to still exist after rollback")
+		}
+
+		isBlocked, err := repo.IsUserBlockedFromGroup(ctx, group.ID, user2ID)
+		if err != nil || isBlocked {
+			t.Error("Expected user not to be blocked after rollback")
+		}
+	})
+
+	t.Run("BlockAndRemoveMemberTx in committed transaction blocks and removes member", func(t *testing.T) {
+		req := &models.CreateGroupRequest{
+			Name:      "Block Remove Test Group 2",
+			RegionIDs: []string{regionID},
+		}
+		group, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group.ID)
+
+		err = repo.AddMember(ctx, group.ID, user2ID, false, false)
+		if err != nil {
+			t.Fatalf("AddMember failed: %v", err)
+		}
+
+		err = repo.BlockAndRemoveMember(ctx, group.ID, user2ID, nil, nil)
+		if err != nil {
+			t.Fatalf("BlockAndRemoveMember failed: %v", err)
+		}
+
+		// Verify member is removed and blocked
+		isMember, err := repo.IsUserMember(ctx, group.ID, user2ID)
+		if err != nil || isMember {
+			t.Error("Expected member to be removed")
+		}
+
+		isBlocked, err := repo.IsUserBlockedFromGroup(ctx, group.ID, user2ID)
+		if err != nil || !isBlocked {
+			t.Error("Expected user to be blocked")
+		}
+	})
+}
+
+func TestGroupRepository_UnblockUserTx(t *testing.T) {
+	db := testDB(t)
+	repo := NewGroupRepository(db)
+	ctx := context.Background()
+
+	userID := createGroupTestUser(t, db, "unblock")
+	user2ID := createGroupTestUser(t, db, "unblock2")
+	regionID := createGroupTestRegion(t, db, "Unblock Region")
+	var createdGroupIDs []string
+	userIDs := []string{userID, user2ID}
+
+	t.Cleanup(func() {
+		cleanupGroupTest(t, db, createdGroupIDs, userIDs, []string{regionID})
+	})
+
+	t.Run("UnblockUserTx in rolled-back transaction leaves ban intact", func(t *testing.T) {
+		req := &models.CreateGroupRequest{
+			Name:      "Unblock Test Group",
+			RegionIDs: []string{regionID},
+		}
+		group, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group.ID)
+
+		err = repo.BlockUser(ctx, group.ID, user2ID, nil, nil)
+		if err != nil {
+			t.Fatalf("BlockUser failed: %v", err)
+		}
+
+		err = db.Transaction(ctx, func(tx *sql.Tx) error {
+			err := repo.UnblockUserTx(ctx, tx, group.ID, user2ID)
+			if err != nil {
+				t.Fatalf("UnblockUserTx failed: %v", err)
+			}
+			return sql.ErrTxDone // Force rollback
+		})
+		if err != sql.ErrTxDone {
+			t.Fatalf("Expected ErrTxDone, got %v", err)
+		}
+
+		// Verify user still blocked
+		isBlocked, err := repo.IsUserBlockedFromGroup(ctx, group.ID, user2ID)
+		if err != nil || !isBlocked {
+			t.Error("Expected user to still be blocked after rollback")
+		}
+	})
+
+	t.Run("UnblockUserTx in committed transaction unblocks user", func(t *testing.T) {
+		req := &models.CreateGroupRequest{
+			Name:      "Unblock Test Group 2",
+			RegionIDs: []string{regionID},
+		}
+		group, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group.ID)
+
+		err = repo.BlockUser(ctx, group.ID, user2ID, nil, nil)
+		if err != nil {
+			t.Fatalf("BlockUser failed: %v", err)
+		}
+
+		err = repo.UnblockUser(ctx, group.ID, user2ID)
+		if err != nil {
+			t.Fatalf("UnblockUser failed: %v", err)
+		}
+
+		// Verify user is unblocked
+		isBlocked, err := repo.IsUserBlockedFromGroup(ctx, group.ID, user2ID)
+		if err != nil || isBlocked {
+			t.Error("Expected user to be unblocked")
+		}
+	})
+}
+
+func TestGroupRepository_BlockGroupTx(t *testing.T) {
+	db := testDB(t)
+	repo := NewGroupRepository(db)
+	ctx := context.Background()
+
+	userID := createGroupTestUser(t, db, "blockGroup")
+	regionID := createGroupTestRegion(t, db, "BlockGroup Region")
+	var createdGroupIDs []string
+
+	t.Cleanup(func() {
+		cleanupGroupTest(t, db, createdGroupIDs, []string{userID}, []string{regionID})
+	})
+
+	t.Run("BlockGroupTx returns ErrCannotBlockSelf", func(t *testing.T) {
+		req := &models.CreateGroupRequest{
+			Name:      "Block Self Group",
+			RegionIDs: []string{regionID},
+		}
+		group, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group.ID)
+
+		err = db.Transaction(ctx, func(tx *sql.Tx) error {
+			return repo.BlockGroupTx(ctx, tx, group.ID, group.ID)
+		})
+		if err != ErrCannotBlockSelf {
+			t.Errorf("Expected ErrCannotBlockSelf, got %v", err)
+		}
+	})
+
+	t.Run("BlockGroupTx returns ErrGroupAlreadyBlocked on duplicate", func(t *testing.T) {
+		req1 := &models.CreateGroupRequest{
+			Name:      "Blocker Group",
+			RegionIDs: []string{regionID},
+		}
+		group1, err := repo.Create(ctx, req1, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group1.ID)
+
+		req2 := &models.CreateGroupRequest{
+			Name:      "Blocked Group",
+			RegionIDs: []string{regionID},
+		}
+		group2, err := repo.Create(ctx, req2, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group2.ID)
+
+		err = repo.BlockGroup(ctx, group1.ID, group2.ID)
+		if err != nil {
+			t.Fatalf("First BlockGroup failed: %v", err)
+		}
+
+		err = repo.BlockGroup(ctx, group1.ID, group2.ID)
+		if err != ErrGroupAlreadyBlocked {
+			t.Errorf("Expected ErrGroupAlreadyBlocked, got %v", err)
+		}
+	})
+}
+
+func TestGroupRepository_UnblockGroupTx(t *testing.T) {
+	db := testDB(t)
+	repo := NewGroupRepository(db)
+	ctx := context.Background()
+
+	userID := createGroupTestUser(t, db, "unblockGroup")
+	regionID := createGroupTestRegion(t, db, "UnblockGroup Region")
+	var createdGroupIDs []string
+
+	t.Cleanup(func() {
+		cleanupGroupTest(t, db, createdGroupIDs, []string{userID}, []string{regionID})
+	})
+
+	t.Run("UnblockGroupTx returns ErrGroupNotFound for unknown block", func(t *testing.T) {
+		err := db.Transaction(ctx, func(tx *sql.Tx) error {
+			return repo.UnblockGroupTx(ctx, tx, "unknown-blocker", "unknown-blocked")
+		})
+		if err != ErrGroupNotFound {
+			t.Errorf("Expected ErrGroupNotFound, got %v", err)
+		}
+	})
+}
+
+func TestGroupRepository_TransactionVariants_MultipleInOne(t *testing.T) {
+	db := testDB(t)
+	repo := NewGroupRepository(db)
+	ctx := context.Background()
+
+	userID := createGroupTestUser(t, db, "multiTx")
+	regionID := createGroupTestRegion(t, db, "MultiTx Region")
+	var createdGroupIDs []string
+
+	t.Cleanup(func() {
+		cleanupGroupTest(t, db, createdGroupIDs, []string{userID}, []string{regionID})
+	})
+
+	t.Run("BlockAndRemoveMemberTx and DeleteResourceTx in same transaction commit together", func(t *testing.T) {
+		req := &models.CreateGroupRequest{
+			Name:      "Multi Tx Group",
+			RegionIDs: []string{regionID},
+		}
+		group, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group.ID)
+
+		user2ID := createGroupTestUser(t, db, "multiTx2")
+		defer func() {
+			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user2ID)
+		}()
+
+		err = repo.AddMember(ctx, group.ID, user2ID, false, false)
+		if err != nil {
+			t.Fatalf("AddMember failed: %v", err)
+		}
+
+		resourceID := uuid.New().String()
+		_, err = db.ExecContext(ctx,
+			"INSERT INTO group_resources (id, group_id, name, url) VALUES (?, ?, ?, ?)",
+			resourceID, group.ID, "Test Resource", "https://example.com")
+		if err != nil {
+			t.Fatalf("Failed to create resource: %v", err)
+		}
+
+		// Both operations in same transaction
+		err = db.Transaction(ctx, func(tx *sql.Tx) error {
+			if err := repo.BlockAndRemoveMemberTx(ctx, tx, group.ID, user2ID, nil, nil); err != nil {
+				return err
+			}
+			if err := repo.DeleteResourceTx(ctx, tx, resourceID); err != nil {
+				return err
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Transaction failed: %v", err)
+		}
+
+		// Verify both changes took effect
+		isMember, err := repo.IsUserMember(ctx, group.ID, user2ID)
+		if err != nil || isMember {
+			t.Error("Expected member to be removed")
+		}
+
+		var resourceCount int
+		err = db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM group_resources WHERE id = ?",
+			resourceID).Scan(&resourceCount)
+		if err != nil || resourceCount != 0 {
+			t.Error("Expected resource to be deleted")
+		}
+	})
+
+	t.Run("BlockAndRemoveMemberTx and DeleteResourceTx rollback together", func(t *testing.T) {
+		req := &models.CreateGroupRequest{
+			Name:      "Multi Tx Rollback Group",
+			RegionIDs: []string{regionID},
+		}
+		group, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group.ID)
+
+		user2ID := createGroupTestUser(t, db, "multiTx3")
+		defer func() {
+			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user2ID)
+		}()
+
+		err = repo.AddMember(ctx, group.ID, user2ID, false, false)
+		if err != nil {
+			t.Fatalf("AddMember failed: %v", err)
+		}
+
+		resourceID := uuid.New().String()
+		_, err = db.ExecContext(ctx,
+			"INSERT INTO group_resources (id, group_id, name, url) VALUES (?, ?, ?, ?)",
+			resourceID, group.ID, "Test Resource", "https://example.com")
+		if err != nil {
+			t.Fatalf("Failed to create resource: %v", err)
+		}
+
+		// Both operations in same transaction, then rollback
+		err = db.Transaction(ctx, func(tx *sql.Tx) error {
+			if err := repo.BlockAndRemoveMemberTx(ctx, tx, group.ID, user2ID, nil, nil); err != nil {
+				return err
+			}
+			if err := repo.DeleteResourceTx(ctx, tx, resourceID); err != nil {
+				return err
+			}
+			return sql.ErrTxDone // Force rollback
+		})
+		if err != sql.ErrTxDone {
+			t.Fatalf("Expected ErrTxDone, got %v", err)
+		}
+
+		// Verify both changes were rolled back
+		isMember, err := repo.IsUserMember(ctx, group.ID, user2ID)
+		if err != nil || !isMember {
+			t.Error("Expected member to still exist after rollback")
+		}
+
+		var resourceCount int
+		err = db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM group_resources WHERE id = ?",
+			resourceID).Scan(&resourceCount)
+		if err != nil || resourceCount != 1 {
+			t.Error("Expected resource to still exist after rollback")
+		}
+	})
+}
+
+func TestSignalGroupRepository_DeactivateTx(t *testing.T) {
+	db := testDB(t)
+	repo := NewGroupRepository(db)
+	sgRepo := NewSignalGroupRepository(db)
+	ctx := context.Background()
+
+	userID := createGroupTestUser(t, db, "sgDeactivate")
+	regionID := createGroupTestRegion(t, db, "SG Deactivate Region")
+	var createdGroupIDs []string
+
+	t.Cleanup(func() {
+		cleanupGroupTest(t, db, createdGroupIDs, []string{userID}, []string{regionID})
+	})
+
+	t.Run("DeactivateTx in rolled-back transaction leaves signal group active", func(t *testing.T) {
+		req := &models.CreateGroupRequest{
+			Name:      "SG Deactivate Group",
+			RegionIDs: []string{regionID},
+		}
+		group, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group.ID)
+
+		sg := &models.SignalGroup{
+			OwnerGroupID: group.ID,
+			GroupName:    "Test Signal Group",
+			AccessTier:   models.AccessTierMember,
+			CreatedBy:    &userID,
+		}
+		if err := sgRepo.CreateForOwnerGroup(ctx, sg); err != nil {
+			t.Fatalf("CreateForOwnerGroup failed: %v", err)
+		}
+		sgID := sg.ID
+
+		err = db.Transaction(ctx, func(tx *sql.Tx) error {
+			err := sgRepo.DeactivateTx(ctx, tx, sgID)
+			if err != nil {
+				t.Fatalf("DeactivateTx failed: %v", err)
+			}
+			return sql.ErrTxDone // Force rollback
+		})
+		if err != sql.ErrTxDone {
+			t.Fatalf("Expected ErrTxDone, got %v", err)
+		}
+
+		// Verify signal group still active
+		got, err := sgRepo.GetByID(ctx, sgID)
+		if err != nil {
+			t.Fatalf("GetByID failed: %v", err)
+		}
+		if !got.IsActive {
+			t.Error("Expected signal group to still be active after rollback")
+		}
+	})
+
+	t.Run("DeactivateTx in committed transaction deactivates signal group", func(t *testing.T) {
+		req := &models.CreateGroupRequest{
+			Name:      "SG Deactivate Group 2",
+			RegionIDs: []string{regionID},
+		}
+		group, err := repo.Create(ctx, req, userID)
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		createdGroupIDs = append(createdGroupIDs, group.ID)
+
+		sg := &models.SignalGroup{
+			OwnerGroupID: group.ID,
+			GroupName:    "Test Signal Group 2",
+			AccessTier:   models.AccessTierMember,
+			CreatedBy:    &userID,
+		}
+		if err := sgRepo.CreateForOwnerGroup(ctx, sg); err != nil {
+			t.Fatalf("CreateForOwnerGroup failed: %v", err)
+		}
+		sgID := sg.ID
+
+		if err := sgRepo.Deactivate(ctx, sgID); err != nil {
+			t.Fatalf("Deactivate failed: %v", err)
+		}
+
+		// Verify signal group is deactivated
+		got, err := sgRepo.GetByID(ctx, sgID)
+		if err != nil {
+			t.Fatalf("GetByID failed: %v", err)
+		}
+		if got.IsActive {
+			t.Error("Expected signal group to be deactivated")
+		}
+	})
+}
