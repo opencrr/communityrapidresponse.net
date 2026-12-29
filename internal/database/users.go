@@ -881,6 +881,8 @@ var softDeleteNullStmts = []string{
 	"UPDATE group_resources SET created_by = NULL WHERE created_by = ?",
 	"UPDATE group_blocked_users SET blocked_by = NULL WHERE blocked_by = ?",
 	"UPDATE connection_chat_proposals SET proposer_user_id = NULL WHERE proposer_user_id = ?",
+	"UPDATE group_operator_requests SET requested_by = NULL WHERE requested_by = ?",
+	"UPDATE group_operator_requests SET target_user_id = NULL WHERE target_user_id = ?",
 }
 
 // SoftDelete scrubs PII from a user while preserving only what block enforcement
