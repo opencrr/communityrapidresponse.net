@@ -44,7 +44,7 @@ type jbJoin func(ctx context.Context, repo *GroupRepository) error
 
 // jbRace runs join on a second handle while hold's transaction holds the group lock, waits for the
 // join to block, runs release, and returns the join's error.
-func jbRace(t *testing.T, join jbJoin, release func()) error {
+func jbRace(t *testing.T, poll *DB, join jbJoin, release func()) error {
 	t.Helper()
 	db2, threadID := ciSecondHandle(t)
 	done := make(chan error, 1)
@@ -53,7 +53,7 @@ func jbRace(t *testing.T, join jbJoin, release func()) error {
 		done <- join(context.Background(), NewGroupRepository(db2))
 		close(finished)
 	}()
-	ciWaitLockWait(t, db2, threadID, finished)
+	ciWaitLockWait(t, poll, threadID, finished)
 	release()
 	select {
 	case err := <-done:
@@ -102,7 +102,7 @@ func TestJoinBanRacesJoin(t *testing.T) {
 				"INSERT INTO group_blocked_users (id, group_id, user_id) VALUES (?, ?, ?)", uuid.New().String(), g, u); err != nil {
 				t.Fatal(err)
 			}
-			err := jbRace(t, join, func() {
+			err := jbRace(t, db, join, func() {
 				if err := tx.Commit(); err != nil {
 					t.Errorf("commit: %v", err)
 				}
@@ -129,7 +129,7 @@ func TestJoinRevokedLinkMidJoin(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx := jbHoldGroupLock(t, db, g)
-	err := jbRace(t, jbLinkJoin(token, u), func() {
+	err := jbRace(t, db, jbLinkJoin(token, u), func() {
 		if _, err := tx.ExecContext(context.Background(), "DELETE FROM group_invite_links WHERE id = ?", linkID); err != nil {
 			t.Errorf("delete link: %v", err)
 		}
@@ -170,7 +170,7 @@ func TestJoinGroupDeletedMidJoin(t *testing.T) {
 			if _, err := tx.ExecContext(context.Background(), "DELETE FROM `groups` WHERE id = ?", g); err != nil {
 				t.Fatal(err)
 			}
-			err := jbRace(t, join, func() {
+			err := jbRace(t, db, join, func() {
 				if err := tx.Commit(); err != nil {
 					t.Errorf("commit: %v", err)
 				}
@@ -313,6 +313,9 @@ func TestAcceptInvitationBehaviour(t *testing.T) {
 	fromLeft := ciInvitation(t, db, g, other, left, "pending")
 	if _, err := repo.AcceptInvitation(ctx, fromLeft, other); !errors.Is(err, ErrInviterLeft) {
 		t.Errorf("inviter left accept = %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE group_invitations SET status = 'cancelled' WHERE id = ?", fromLeft); err != nil {
+		t.Fatal(err)
 	}
 
 	expired := ciInvitation(t, db, g, other, creator, "pending")
