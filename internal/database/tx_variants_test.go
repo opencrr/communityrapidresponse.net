@@ -497,6 +497,11 @@ func TestConnectionRepository_LeaveConnectionTx(t *testing.T) {
 	if !errors.Is(err, ErrNotConnectionMember) {
 		t.Fatalf("expected ErrNotConnectionMember, got %v", err)
 	}
+	// A connection that does not exist.
+	err = runInTx(t, db, false, func(tx *sql.Tx) error { return repo.LeaveConnectionTx(ctx, tx, uuid.New().String(), a) })
+	if !errors.Is(err, ErrNotConnectionMember) {
+		t.Fatalf("expected ErrNotConnectionMember for an unknown connection, got %v", err)
+	}
 	if err := runInTx(t, db, true, func(tx *sql.Tx) error { return repo.LeaveConnectionTx(ctx, tx, connID, a) }); err != nil {
 		t.Fatalf("LeaveConnectionTx failed: %v", err)
 	}

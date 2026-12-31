@@ -791,13 +791,18 @@ func (r *ConnectionRepository) LeaveConnection(ctx context.Context, connectionID
 // The caller locks the group, then the connection.
 func (r *ConnectionRepository) LeaveConnectionTx(ctx context.Context, tx *sql.Tx, connectionID, groupID string) error {
 	// Lock the connection before any plain read fixes the REPEATABLE READ snapshot.
-	if _, err := tx.ExecContext(ctx, "SELECT id FROM connections WHERE id = ? FOR UPDATE", connectionID); err != nil {
+	var lockedID string
+	err := tx.QueryRowContext(ctx, "SELECT id FROM connections WHERE id = ? FOR UPDATE", connectionID).Scan(&lockedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotConnectionMember
+	}
+	if err != nil {
 		return fmt.Errorf("lock connection: %w", err)
 	}
 
 	// Verify membership
 	var memberCount int
-	err := tx.QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM connection_members WHERE connection_id = ? AND group_id = ?",
 		connectionID, groupID,
 	).Scan(&memberCount)
