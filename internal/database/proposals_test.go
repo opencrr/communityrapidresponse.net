@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -785,25 +786,71 @@ func TestProposal_UnwinnableRefusal(t *testing.T) {
 }
 
 func TestProposal_TargetUserCannotSeeVoteOrCancel(t *testing.T) {
+	// The database compares IDs without regard to case, so an action or caller that writes a
+	// UUID in another case must still name the same person.
+	for _, tc := range []struct {
+		name   string
+		recase func(string) string
+	}{
+		{"canonical", func(id string) string { return id }},
+		{"uppercase", strings.ToUpper},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newPropEnv(t, 3)
+			target := tc.recase(e.admin[2])
+			a := e.register(&testAction{name: "t_target", targetUser: &target})
+			p, err := e.create(e.admin[0], a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			var stored string
+			if err := e.db.QueryRowContext(ctx, "SELECT BINARY target_user_id FROM group_proposals WHERE id = ?", p.ID).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored != e.admin[2] {
+				t.Fatalf("stored target_user_id = %q, want %q", stored, e.admin[2])
+			}
+			if n := e.count(t, "SELECT COUNT(*) FROM email_notifications WHERE dedupe_key = ? AND user_id = ?",
+				"proposal_vote:"+p.ID+":1", e.admin[2]); n != 0 {
+				t.Fatalf("target got %d vote_needed notices", n)
+			}
+			for _, caller := range []string{e.admin[2], tc.recase(e.admin[2])} {
+				if err := e.repo.Cancel(ctx, e.group, p.ID, caller); !errors.Is(err, ErrProposalNotFound) {
+					t.Fatalf("cancel by %s: err = %v", caller, err)
+				}
+				if _, err := e.voteAck(caller, p.ID, true); !errors.Is(err, ErrProposalNotFound) {
+					t.Fatalf("vote by %s: err = %v", caller, err)
+				}
+				if views, err := e.repo.ListForViewer(ctx, e.group, caller, false, 10); err != nil || len(views) != 0 {
+					t.Fatalf("list for %s: views=%+v err=%v", caller, views, err)
+				}
+				if _, err := e.repo.GetForViewer(ctx, e.group, p.ID, caller); !errors.Is(err, ErrProposalNotFound) {
+					t.Fatalf("get for %s: err = %v", caller, err)
+				}
+			}
+			// The admins other than the target are V; the target's exclusion leaves the proposal open.
+			if _, err := e.voteAck(strings.ToUpper(e.admin[1]), p.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			if st, _ := e.status(t, p.ID); st != models.GroupProposalPassed {
+				t.Fatalf("status = %s after both voters approved", st)
+			}
+			if a.execs() != 1 {
+				t.Fatalf("execs = %d", a.execs())
+			}
+		})
+	}
+}
+
+func TestProposal_TargetHistoryHiddenUntilClosed(t *testing.T) {
 	e := newPropEnv(t, 3)
-	a := e.register(&testAction{name: "t_target", targetUser: &e.admin[2]})
+	a := e.register(&testAction{name: "t_target_hist", targetUser: &e.admin[2]})
 	p, err := e.create(e.admin[0], a)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := e.repo.Cancel(ctx, e.group, p.ID, e.admin[2]); !errors.Is(err, ErrProposalNotFound) {
-		t.Fatalf("cancel err = %v", err)
-	}
-	if _, err := e.voteAck(e.admin[2], p.ID, true); !errors.Is(err, ErrProposalNotFound) {
-		t.Fatalf("vote err = %v", err)
-	}
-	if views, err := e.repo.ListForViewer(ctx, e.group, e.admin[2], false, 10); err != nil || len(views) != 0 {
-		t.Fatalf("views=%+v err=%v", views, err)
-	}
-	if _, err := e.repo.GetForViewer(ctx, e.group, p.ID, e.admin[2]); !errors.Is(err, ErrProposalNotFound) {
-		t.Fatalf("get err = %v", err)
-	}
 	hist := NewGroupHistoryRepository(e.db)
 	forTarget := func() int {
 		entries, err := hist.ListForGroup(ctx, e.group, e.admin[2], "", nil, 50)
@@ -1582,6 +1629,78 @@ func TestProposal_ReopenDoesNotLockTheTargetOrIneligibleAdmins(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
+	}
+	key := "proposal_vote:" + p.ID + ":2"
+	for i, id := range e.admin {
+		want := 1
+		if id == target || id == blocked {
+			want = 0
+		}
+		if n := e.count(t, "SELECT COUNT(*) FROM email_notifications WHERE dedupe_key = ? AND user_id = ?", key, id); n != want {
+			t.Fatalf("admin %d: %d notices, want %d", i, n, want)
+		}
+	}
+}
+
+// A free row is not enough: a locking read can lock a row it then filters out. While a reopen
+// transaction is still open, another transaction must be able to lock the target's and an
+// ineligible admin's users rows at once.
+func TestProposal_ReopenLeavesRowsOutsideVFree(t *testing.T) {
+	e := newPropEnv(t, 4)
+	target := e.admin[2]
+	blocked := e.admin[3]
+	ctx := context.Background()
+	if _, err := e.db.ExecContext(ctx, "UPDATE users SET is_blocked = TRUE WHERE id = ?", blocked); err != nil {
+		t.Fatal(err)
+	}
+	a := e.register(&testAction{name: "test_reopen_free", targetUser: &target})
+	p, err := e.create(e.admin[0], a)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := LockGroupsTx(ctx, tx, e.group); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.repo.LockOpenProposalsTx(ctx, tx, e.group); err != nil {
+		t.Fatal(err)
+	}
+	if err := LockUsersTx(ctx, tx, e.admin[0], e.admin[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.ReopenTx(ctx, tx, p.ID, ReopenFreezeOrAdminChange); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+
+	conn, err := e.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, "SET SESSION innodb_lock_wait_timeout = 2"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Rollback() }()
+	for _, id := range []string{target, blocked} {
+		var got string
+		if err := other.QueryRowContext(ctx, "SELECT id FROM users WHERE id = ? FOR UPDATE", id).Scan(&got); err != nil {
+			t.Fatalf("locking %s while the reopen is open: %v", id, err)
+		}
+	}
+	if err := other.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 	key := "proposal_vote:" + p.ID + ":2"
 	for i, id := range e.admin {

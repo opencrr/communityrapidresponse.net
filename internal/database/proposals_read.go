@@ -46,6 +46,7 @@ const openStatusList = `('open', 'awaiting_acceptance', 'awaiting_groups', 'sche
 // awaiting_acceptance proposals count as past expires_at.
 func (r *ProposalRepository) ListForViewer(ctx context.Context, groupID, viewerID string, closed bool, limit int) ([]ProposalView, error) {
 	limit = EffectiveGroupHistoryLimit(limit)
+	viewerID = canonicalID(viewerID)
 	// One timestamp selects the rows and projects their status, so an open list never shows an expired row.
 	now := r.now()
 	pastExpiry := `(status IN ('open', 'awaiting_acceptance') AND expires_at IS NOT NULL AND expires_at < ?)`
@@ -88,6 +89,7 @@ func (r *ProposalRepository) ListForViewer(ctx context.Context, groupID, viewerI
 // GetForViewer returns one proposal, without locks. It returns ErrProposalNotFound for another
 // group's proposal or one that targets the viewer.
 func (r *ProposalRepository) GetForViewer(ctx context.Context, groupID, proposalID, viewerID string) (*ProposalView, error) {
+	viewerID = canonicalID(viewerID)
 	p, err := loadProposal(ctx, r.db, proposalID, false)
 	if err != nil {
 		return nil, err
@@ -128,6 +130,7 @@ func (r *ProposalRepository) buildView(ctx context.Context, p *models.GroupPropo
 	if err != nil {
 		return nil, err
 	}
+	eligible = canonicalIDs(eligible)
 	frozen, err := r.freeze.IsFrozen(ctx, p.GroupID)
 	if err != nil {
 		return nil, err

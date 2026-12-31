@@ -232,6 +232,7 @@ func scanProposal(row rowScanner) (*models.GroupProposal, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.TargetUserID, p.SubjectUserID, p.ProposedBy = canonicalIDPtr(p.TargetUserID), canonicalIDPtr(p.SubjectUserID), canonicalIDPtr(p.ProposedBy)
 	if loss != nil {
 		if err := json.Unmarshal([]byte(*loss), &p.PredictedLossChatIDs); err != nil {
 			return nil, fmt.Errorf("decoding predicted loss: %w", err)
@@ -283,6 +284,7 @@ func loadVotes(ctx context.Context, q rowQuerier, proposalID string, forUpdate b
 		if err := rows.Scan(&v.AdminUserID, &v.Approve, &v.Round, &ack, &v.GivenWhileFrozen, &v.UpdatedAt); err != nil {
 			return nil, err
 		}
+		v.AdminUserID = canonicalID(v.AdminUserID)
 		if ack != nil {
 			if err := json.Unmarshal([]byte(*ack), &v.Acknowledged); err != nil {
 				return nil, fmt.Errorf("decoding acknowledged loss: %w", err)
@@ -295,6 +297,28 @@ func loadVotes(ctx context.Context, q rowQuerier, proposalID string, forUpdate b
 
 // ---------------------------------------------------------------------------
 // Small helpers
+
+// canonicalID returns a user ID in the form users.id stores it: lowercase, as uuid.New writes
+// it. The database compares IDs without regard to case and Go compares them exactly, so every
+// user ID that enters the engine, from a caller, an action or a row, is canonicalised before
+// it is compared, locked or stored.
+func canonicalID(id string) string { return strings.ToLower(id) }
+
+func canonicalIDPtr(id *string) *string {
+	if id == nil {
+		return nil
+	}
+	c := canonicalID(*id)
+	return &c
+}
+
+func canonicalIDs(ids []string) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = canonicalID(id)
+	}
+	return out
+}
 
 func normalizeIDs(ids []string) []string {
 	seen := map[string]struct{}{}
@@ -413,11 +437,13 @@ func (r *ProposalRepository) withLocks(ctx context.Context, lp lockParams,
 	if !lp.creating && lp.proposalID == "" {
 		return ErrProposalNotFound
 	}
+	lp.callerID = canonicalID(lp.callerID)
 	for attempt := 1; attempt <= proposalLockAttempts; attempt++ {
 		adminIDs, err := r.groups.AdminMemberIDs(ctx, lp.groupID)
 		if err != nil {
 			return err
 		}
+		adminIDs = canonicalIDs(adminIDs)
 		userIDs := append([]string{}, adminIDs...)
 		userIDs = append(userIDs, lp.callerID)
 		if lp.lookup != nil {
@@ -425,7 +451,7 @@ func (r *ProposalRepository) withLocks(ctx context.Context, lp lockParams,
 			if err != nil {
 				return err
 			}
-			userIDs = append(userIDs, extra...)
+			userIDs = append(userIDs, canonicalIDs(extra)...)
 		}
 		if lp.proposalID != "" {
 			pre, err := loadProposal(ctx, r.db, lp.proposalID, false)
@@ -526,7 +552,7 @@ func (r *ProposalRepository) lockSequence(ctx context.Context, tx *sql.Tx, lp lo
 	if err != nil {
 		return nil, err
 	}
-	if !sameIDList(again, adminIDs) {
+	if !sameIDList(canonicalIDs(again), adminIDs) {
 		return nil, errLockSetChanged
 	}
 	if st.proposal != nil {
@@ -539,10 +565,11 @@ func (r *ProposalRepository) lockSequence(ctx context.Context, tx *sql.Tx, lp lo
 		}
 	}
 	// 8. Admin sets.
-	st.eligible, err = EligibleAdminsTx(ctx, tx, lp.groupID)
+	eligible, err := EligibleAdminsTx(ctx, tx, lp.groupID)
 	if err != nil {
 		return nil, err
 	}
+	st.eligible = canonicalIDs(eligible)
 	return st, nil
 }
 

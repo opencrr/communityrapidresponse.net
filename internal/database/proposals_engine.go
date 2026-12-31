@@ -169,6 +169,7 @@ func (r *ProposalRepository) Create(ctx context.Context, in CreateInput, confirm
 		return nil, ErrUnknownAction
 	}
 	opts := action.Options()
+	in.ProposerID = canonicalID(in.ProposerID)
 	var created *models.GroupProposal
 	lookup := func() ([]string, error) { return action.LookupUsers(ctx, in.GroupID, in.TargetID) }
 	err := r.withLocks(ctx, lockParams{groupID: in.GroupID, callerID: in.ProposerID, lookup: lookup, creating: true, confirm: confirm},
@@ -211,6 +212,7 @@ func (r *ProposalRepository) createTx(ctx context.Context, tx *sql.Tx, st *locke
 	if err != nil {
 		return nil, err
 	}
+	prep.TargetUserID, prep.SubjectUserID = canonicalIDPtr(prep.TargetUserID), canonicalIDPtr(prep.SubjectUserID)
 	for _, id := range []*string{prep.TargetUserID, prep.SubjectUserID} {
 		if id != nil {
 			if _, ok := st.locked[*id]; !ok {
@@ -352,6 +354,7 @@ func (r *ProposalRepository) createTx(ctx context.Context, tx *sql.Tx, st *locke
 // Vote records an admin's approval or rejection. confirm, when not nil, runs under the voter's users lock.
 func (r *ProposalRepository) Vote(ctx context.Context, in VoteInput, confirm func(*LockedUserAuth) error) (*models.GroupProposal, error) {
 	var result *models.GroupProposal
+	in.VoterID = canonicalID(in.VoterID)
 	err := r.withLocks(ctx, lockParams{groupID: in.GroupID, proposalID: in.ProposalID, callerID: in.VoterID, confirm: confirm},
 		func(tx *sql.Tx, st *lockedState) (error, error) {
 			result = nil
@@ -594,23 +597,28 @@ func (r *ProposalRepository) ReopenTx(ctx context.Context, tx *sql.Tx, proposalI
 }
 
 // votingAdminsTx returns V for the proposal: its group's eligible admins without its target
-// user, sorted. The caller holds the group lock and the users locks of V.
+// user, sorted. The caller holds the group lock and the users locks of V, taken before the
+// transaction's first non-locking read.
 //
-// It reads the group's is_admin, unbanned members other than the target with a shared lock,
-// then their users rows with a shared lock that skips rows locked by another transaction.
-// The caller's own locks never conflict, so every member of V is read; a row another
-// transaction holds cannot be in V, and is skipped instead of waited for. The target's users
-// row is never read.
+// It never locks a users row outside V. A locking read locks every row it examines, including
+// those its WHERE clause then filters out, so the eligibility filter runs first as a plain read.
+// Its snapshot is taken after the caller's users locks, so it sees V's rows as they are now.
+// Ineligible admins and the target are never read with a lock. The remaining candidates are
+// then reread with a shared lock that skips rows another transaction holds: the caller's own
+// locks never conflict, so every member of V is read, and a row another transaction holds
+// cannot be in V.
 func votingAdminsTx(ctx context.Context, tx *sql.Tx, p *models.GroupProposal) ([]string, error) {
 	query := `SELECT gm.user_id FROM group_members gm
+		JOIN users u ON u.id = gm.user_id
 		LEFT JOIN group_blocked_users gbu ON gbu.group_id = gm.group_id AND gbu.user_id = gm.user_id
-		WHERE gm.group_id = ? AND gm.is_admin = TRUE AND gbu.id IS NULL`
+		WHERE gm.group_id = ? AND gm.is_admin = TRUE AND gbu.id IS NULL
+		  AND u.is_blocked = FALSE AND u.deleted_at IS NULL AND u.is_superuser = FALSE`
 	args := []any{p.GroupID}
 	if p.TargetUserID != nil {
 		query += ` AND gm.user_id <> ?`
 		args = append(args, *p.TargetUserID)
 	}
-	candidates, err := queryIDs(ctx, tx, query+` ORDER BY gm.user_id LOCK IN SHARE MODE`, args...)
+	candidates, err := queryIDs(ctx, tx, query+` ORDER BY gm.user_id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("reading admin members: %w", err)
 	}
@@ -628,7 +636,7 @@ func votingAdminsTx(ctx context.Context, tx *sql.Tx, p *models.GroupProposal) ([
 	if err != nil {
 		return nil, fmt.Errorf("reading voting admins: %w", err)
 	}
-	return ids, nil
+	return canonicalIDs(ids), nil
 }
 
 // ReevaluateGroupTx evaluates each proposal with byApproval = false after the group's admins
@@ -640,6 +648,7 @@ func (r *ProposalRepository) ReevaluateGroupTx(ctx context.Context, tx *sql.Tx, 
 	if err != nil {
 		return err
 	}
+	eligible = canonicalIDs(eligible)
 	for _, id := range proposalIDs {
 		p, err := loadProposal(ctx, tx, id, true)
 		if err != nil {
@@ -666,6 +675,7 @@ func (r *ProposalRepository) ReevaluateGroupTx(ctx context.Context, tx *sql.Tx, 
 
 // Cancel lets the proposer withdraw an open proposal.
 func (r *ProposalRepository) Cancel(ctx context.Context, groupID, proposalID, callerID string) error {
+	callerID = canonicalID(callerID)
 	return r.withLocks(ctx, lockParams{groupID: groupID, proposalID: proposalID, callerID: callerID},
 		func(tx *sql.Tx, st *lockedState) (error, error) {
 			p := st.proposal
