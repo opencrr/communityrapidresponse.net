@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
@@ -754,13 +755,23 @@ func (r *GroupRepository) AddMember(ctx context.Context, groupID, userID string,
 }
 
 // RemoveMember removes a user from a group and revokes their encrypted secret keys.
+// It also cancels the user's pending invitations from this group and revokes their invite links.
 func (r *GroupRepository) RemoveMember(ctx context.Context, groupID, userID string) error {
-	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+	return r.db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+		if err := lockGroupAndUsers(ctx, tx, groupID, userID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
 			"DELETE FROM group_members WHERE group_id = ? AND user_id = ?",
 			groupID, userID,
 		); err != nil {
 			return fmt.Errorf("remove member: %w", err)
+		}
+		if _, err := r.CancelPendingInvitationsFromSenderTx(ctx, tx, groupID, userID); err != nil {
+			return err
+		}
+		if _, err := r.RevokeInviteLinksByCreatorTx(ctx, tx, groupID, userID); err != nil {
+			return err
 		}
 
 		secretRepo := NewEncryptedSecretRepository(r.db)
@@ -994,7 +1005,96 @@ func (r *GroupRepository) GetSignalGroups(ctx context.Context, groupID string) (
 // Invite Links
 // =============================================================================
 
-// CreateInviteLink creates a shareable invite link for a group.
+// lockGroupAndUsers locks the group, then the users, mapping a missing row to
+// ErrGroupNotFound or ErrUserNotFound.
+func lockGroupAndUsers(ctx context.Context, tx *sql.Tx, groupID string, userIDs ...string) error {
+	if err := LockGroupsTx(ctx, tx, groupID); err != nil {
+		if errors.Is(err, ErrLockTargetMissing) {
+			return ErrGroupNotFound
+		}
+		return err
+	}
+	if err := LockUsersTx(ctx, tx, userIDs...); err != nil {
+		if errors.Is(err, ErrLockTargetMissing) {
+			return ErrUserNotFound
+		}
+		return err
+	}
+	return nil
+}
+
+// checkSenderTx returns ErrInviterLeft unless the sender may still invite or
+// create links: no ban in the group, and a member (an admin when needAdmin) or a
+// superuser. The caller holds the group and user locks.
+func checkSenderTx(ctx context.Context, tx *sql.Tx, groupID, senderID string, needAdmin bool) error {
+	var banID string
+	err := tx.QueryRowContext(ctx,
+		"SELECT id FROM group_blocked_users WHERE group_id = ? AND user_id = ? LOCK IN SHARE MODE",
+		groupID, senderID).Scan(&banID)
+	if err == nil {
+		return ErrInviterLeft
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check sender ban: %w", err)
+	}
+
+	var isAdmin bool
+	err = tx.QueryRowContext(ctx,
+		"SELECT is_admin FROM group_members WHERE group_id = ? AND user_id = ? LOCK IN SHARE MODE",
+		groupID, senderID).Scan(&isAdmin)
+	if err == nil && (isAdmin || !needAdmin) {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check sender membership: %w", err)
+	}
+
+	var isSuperuser bool
+	if err := tx.QueryRowContext(ctx,
+		"SELECT is_superuser FROM users WHERE id = ? LOCK IN SHARE MODE", senderID).Scan(&isSuperuser); err != nil {
+		return fmt.Errorf("check sender superuser: %w", err)
+	}
+	if !isSuperuser {
+		return ErrInviterLeft
+	}
+	return nil
+}
+
+// CancelPendingInvitationsFromSenderTx cancels every pending invitation in the group sent by senderID.
+// The caller holds the group and user locks.
+func (r *GroupRepository) CancelPendingInvitationsFromSenderTx(ctx context.Context, tx *sql.Tx, groupID, senderID string) (int64, error) {
+	return cancelPendingInvitationsTx(ctx, tx, "invited_by", groupID, senderID)
+}
+
+// CancelPendingInvitationsToUserTx cancels every pending invitation in the group sent to userID.
+// The caller holds the group and user locks.
+func (r *GroupRepository) CancelPendingInvitationsToUserTx(ctx context.Context, tx *sql.Tx, groupID, userID string) (int64, error) {
+	return cancelPendingInvitationsTx(ctx, tx, "user_id", groupID, userID)
+}
+
+func cancelPendingInvitationsTx(ctx context.Context, tx *sql.Tx, column, groupID, userID string) (int64, error) {
+	res, err := tx.ExecContext(ctx,
+		"UPDATE group_invitations SET status = ?, responded_at = ? WHERE group_id = ? AND "+column+" = ? AND status = 'pending'",
+		string(models.InvitationStatusCancelled), time.Now().UTC(), groupID, userID)
+	if err != nil {
+		return 0, fmt.Errorf("cancel pending invitations: %w", err)
+	}
+	return res.RowsAffected()
+}
+
+// RevokeInviteLinksByCreatorTx deletes the group's invite links created by creatorID.
+// The caller holds the group and user locks.
+func (r *GroupRepository) RevokeInviteLinksByCreatorTx(ctx context.Context, tx *sql.Tx, groupID, creatorID string) (int64, error) {
+	res, err := tx.ExecContext(ctx,
+		"DELETE FROM group_invite_links WHERE group_id = ? AND created_by = ?", groupID, creatorID)
+	if err != nil {
+		return 0, fmt.Errorf("revoke invite links: %w", err)
+	}
+	return res.RowsAffected()
+}
+
+// CreateInviteLink creates a shareable invite link for a group. It returns
+// ErrInviterLeft unless createdBy is still an admin of the group (or a superuser) and not banned.
 func (r *GroupRepository) CreateInviteLink(ctx context.Context, groupID, createdBy string, req *models.CreateInviteLinkRequest) (*models.GroupInviteLink, error) {
 	token, err := generateInviteToken()
 	if err != nil {
@@ -1023,12 +1123,23 @@ func (r *GroupRepository) CreateInviteLink(ctx context.Context, groupID, created
 		INSERT INTO group_invite_links (id, group_id, token, created_by, expires_at, max_uses, use_count, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, 0, ?)
 	`
-	_, err = r.db.ExecContext(ctx, query,
-		link.ID, link.GroupID, link.Token, link.CreatedBy,
-		link.ExpiresAt, link.MaxUses, link.CreatedAt,
-	)
+	err = r.db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+		if err := lockGroupAndUsers(ctx, tx, groupID, createdBy); err != nil {
+			return err
+		}
+		if err := checkSenderTx(ctx, tx, groupID, createdBy, true); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, query,
+			link.ID, link.GroupID, link.Token, link.CreatedBy,
+			link.ExpiresAt, link.MaxUses, link.CreatedAt,
+		); err != nil {
+			return fmt.Errorf("insert invite link: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("insert invite link: %w", err)
+		return nil, err
 	}
 
 	return link, nil
@@ -1250,24 +1361,10 @@ func (r *GroupRepository) ListInviteLinks(ctx context.Context, groupID string) (
 // Invitations
 // =============================================================================
 
-// CreateInvitation creates a direct invitation from an admin to a specific user.
+// CreateInvitation creates a direct invitation from a member to a specific user.
+// It returns ErrInviterLeft unless invitedBy is still a member of the group (or a
+// superuser) and not banned from it.
 func (r *GroupRepository) CreateInvitation(ctx context.Context, groupID, userID, invitedBy string) (*models.GroupInvitation, error) {
-	// Check for existing pending invitation
-	checkQuery := `
-		SELECT EXISTS(
-			SELECT 1 FROM group_invitations
-			WHERE group_id = ? AND user_id = ? AND status = 'pending'
-			AND (expires_at IS NULL OR expires_at > NOW())
-		)
-	`
-	var exists bool
-	if err := r.db.QueryRowContext(ctx, checkQuery, groupID, userID).Scan(&exists); err != nil {
-		return nil, fmt.Errorf("check existing invitation: %w", err)
-	}
-	if exists {
-		return nil, ErrInvitationAlreadyPending
-	}
-
 	invitationID := uuid.New().String()
 	now := time.Now().UTC()
 	expiresAt := now.Add(7 * 24 * time.Hour)
@@ -1286,12 +1383,50 @@ func (r *GroupRepository) CreateInvitation(ctx context.Context, groupID, userID,
 		INSERT INTO group_invitations (id, group_id, user_id, invited_by, status, created_at, expires_at)
 		VALUES (?, ?, ?, ?, 'pending', ?, ?)
 	`
-	_, err := r.db.ExecContext(ctx, query,
-		invitation.ID, invitation.GroupID, invitation.UserID,
-		invitation.InvitedBy, invitation.CreatedAt, invitation.ExpiresAt,
-	)
+	err := r.db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+		if err := lockGroupAndUsers(ctx, tx, groupID, invitedBy, userID); err != nil {
+			return err
+		}
+		if err := checkSenderTx(ctx, tx, groupID, invitedBy, false); err != nil {
+			return err
+		}
+
+		var pendingID string
+		err := tx.QueryRowContext(ctx, `
+			SELECT id FROM group_invitations
+			WHERE group_id = ? AND user_id = ? AND status = 'pending'
+			AND (expires_at IS NULL OR expires_at > NOW())
+			LIMIT 1 LOCK IN SHARE MODE
+		`, groupID, userID).Scan(&pendingID)
+		if err == nil {
+			return ErrInvitationAlreadyPending
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("check existing invitation: %w", err)
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE group_invitations SET status = 'expired'
+			WHERE group_id = ? AND user_id = ? AND status = 'pending'
+			AND expires_at IS NOT NULL AND expires_at <= NOW()
+		`, groupID, userID); err != nil {
+			return fmt.Errorf("expire old invitation: %w", err)
+		}
+
+		if _, err := tx.ExecContext(ctx, query,
+			invitation.ID, invitation.GroupID, invitation.UserID,
+			invitation.InvitedBy, invitation.CreatedAt, invitation.ExpiresAt,
+		); err != nil {
+			var myErr *mysql.MySQLError
+			if errors.As(err, &myErr) && myErr.Number == 1062 {
+				return ErrInvitationAlreadyPending
+			}
+			return fmt.Errorf("insert invitation: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("insert invitation: %w", err)
+		return nil, err
 	}
 
 	return invitation, nil
@@ -1418,11 +1553,17 @@ func (r *GroupRepository) DeclineInvitation(ctx context.Context, invitationID, u
 	}
 
 	now := time.Now().UTC()
-	if _, err := r.db.ExecContext(ctx,
-		"UPDATE group_invitations SET status = ?, responded_at = ? WHERE id = ?",
+	res, err := r.db.ExecContext(ctx,
+		"UPDATE group_invitations SET status = ?, responded_at = ? WHERE id = ? AND status = 'pending'",
 		string(models.InvitationStatusDeclined), now, invitationID,
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("decline invitation: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, fmt.Errorf("decline invitation: %w", err)
+	} else if n == 0 {
+		return nil, ErrInvitationNotFound
 	}
 
 	invitation.Status = models.InvitationStatusDeclined
@@ -2314,7 +2455,14 @@ func (r *GroupRepository) BlockUser(ctx context.Context, groupID, userID string,
 // removal fails. The block insert is idempotent (duplicate ban → no-op).
 // Also revokes the user's encrypted secret keys and flags survivors for rotation.
 func (r *GroupRepository) BlockAndRemoveMember(ctx context.Context, groupID, userID string, blockedBy *string, reason *string) error {
-	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+	return r.db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+		userIDs := []string{userID}
+		if blockedBy != nil {
+			userIDs = append(userIDs, *blockedBy)
+		}
+		if err := lockGroupAndUsers(ctx, tx, groupID, userIDs...); err != nil {
+			return err
+		}
 		return r.BlockAndRemoveMemberTx(ctx, tx, groupID, userID, blockedBy, reason)
 	})
 }
@@ -2336,6 +2484,15 @@ func (r *GroupRepository) BlockAndRemoveMemberTx(ctx context.Context, tx *sql.Tx
 	); err != nil {
 		return fmt.Errorf("remove member: %w", err)
 	}
+	if _, err := r.CancelPendingInvitationsFromSenderTx(ctx, tx, groupID, userID); err != nil {
+		return err
+	}
+	if _, err := r.CancelPendingInvitationsToUserTx(ctx, tx, groupID, userID); err != nil {
+		return err
+	}
+	if _, err := r.RevokeInviteLinksByCreatorTx(ctx, tx, groupID, userID); err != nil {
+		return err
+	}
 
 	secretRepo := NewEncryptedSecretRepository(r.db)
 	if err := secretRepo.RevokeGroupSecretKeysForUser(ctx, tx, groupID, userID); err != nil {
@@ -2346,7 +2503,13 @@ func (r *GroupRepository) BlockAndRemoveMemberTx(ctx context.Context, tx *sql.Tx
 
 // UnblockUser lifts a user ban from a group.
 func (r *GroupRepository) UnblockUser(ctx context.Context, groupID, userID string) error {
-	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+	return r.db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+		if err := LockGroupsTx(ctx, tx, groupID); err != nil {
+			if errors.Is(err, ErrLockTargetMissing) {
+				return ErrGroupNotFound
+			}
+			return err
+		}
 		return r.UnblockUserTx(ctx, tx, groupID, userID)
 	})
 }

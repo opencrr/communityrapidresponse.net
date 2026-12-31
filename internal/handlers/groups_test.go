@@ -4178,14 +4178,27 @@ func TestGroupHandler_RespondToInvitation_RejectedAcceptStaysPending(t *testing.
 	if err != nil {
 		t.Fatalf("CreateInvitation failed: %v", err)
 	}
-	if err := suite.groupRepo.RemoveMember(ctx, group.ID, inviter.ID); err != nil {
-		t.Fatalf("RemoveMember failed: %v", err)
+	// Delete the membership with SQL so the invitation stays pending and the 409 path is covered.
+	if _, err := suite.db.ExecContext(ctx, "DELETE FROM group_members WHERE group_id = ? AND user_id = ?", group.ID, inviter.ID); err != nil {
+		t.Fatalf("delete inviter membership failed: %v", err)
 	}
 	if code := respondAccept(inv2.ID, staleUser); code != http.StatusConflict {
 		t.Errorf("stale inviter accept: expected 409, got %d", code)
 	}
 	if s := invitationStatus(inv2.ID); s != "pending" {
 		t.Errorf("stale inviter: invitation should remain pending, got %q", s)
+	}
+
+	// Case 3: RemoveMember cancels the inviter's pending invitation, so accepting it is a 404.
+	_ = suite.groupRepo.AddMember(ctx, group.ID, inviter.ID, false, false)
+	if err := suite.groupRepo.RemoveMember(ctx, group.ID, inviter.ID); err != nil {
+		t.Fatalf("RemoveMember failed: %v", err)
+	}
+	if code := respondAccept(inv2.ID, staleUser); code != http.StatusNotFound {
+		t.Errorf("cancelled invitation accept: expected 404, got %d", code)
+	}
+	if s := invitationStatus(inv2.ID); s != "cancelled" {
+		t.Errorf("RemoveMember: invitation should be cancelled, got %q", s)
 	}
 }
 
@@ -6503,4 +6516,63 @@ func TestGroupHandler_UpdateResource_SuperuserGroupAdminAllowed(t *testing.T) {
 	rec = pv3Update(suite, superuser, g1.group.ID, second.ID, map[string]string{"title": "Changed title"})
 	pv3CheckError(t, "mismatched group", rec, http.StatusNotFound, "not_found", "Resource not found")
 	pv3CheckUnchanged(t, "mismatched group", suite, second)
+}
+
+// TestGroupHandler_CreateInvitationAndLink_BannedSenderForbidden bans a member and
+// an admin without removing their membership (BlockUser), then checks that creating
+// an invitation or an invite link as either one is refused with 403 forbidden.
+func TestGroupHandler_CreateInvitationAndLink_BannedSenderForbidden(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	ctx := context.Background()
+
+	admin := suite.createTestUser("grp_ban_send_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	member := suite.createTestUser("grp_ban_send_member", models.TierVouched, false)
+	member.VouchVerified = true
+	target := suite.createTestUser("grp_ban_send_target", models.TierVouched, false)
+	target.VouchVerified = true
+	region := suite.createTestRegion("GrpBanSendRegion", models.RegionTypeCity, nil)
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name: "Banned Sender Group", Visibility: "unlisted", RegionIDs: []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Create group failed: %v", err)
+	}
+	defer suite.cleanup([]string{admin.ID, member.ID, target.ID}, []string{region.ID}, []string{group.ID})
+	_ = suite.groupRepo.AddMember(ctx, group.ID, member.ID, false, false)
+
+	for _, u := range []*models.User{member, admin} {
+		if err := suite.groupRepo.BlockUser(ctx, group.ID, u.ID, nil, nil); err != nil {
+			t.Fatalf("BlockUser failed: %v", err)
+		}
+	}
+
+	do := func(call func(http.ResponseWriter, *http.Request), path string, body []byte, u *models.User) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", path, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		q := req.URL.Query()
+		q.Set("id", group.ID)
+		req.URL.RawQuery = q.Encode()
+		req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(u)))
+		rec := httptest.NewRecorder()
+		call(rec, req)
+		return rec
+	}
+
+	targetID := target.ID
+	invBody, _ := json.Marshal(models.CreateGroupInvitationRequest{UserID: &targetID})
+	for _, u := range []*models.User{member, admin} {
+		rec := do(suite.handler.CreateInvitation, "/groups/"+group.ID+"/invitations", invBody, u)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "forbidden") {
+			t.Errorf("%s invitation: expected 403 forbidden, got %d: %s", u.Username, rec.Code, rec.Body.String())
+		}
+	}
+	for _, u := range []*models.User{member, admin} {
+		rec := do(suite.handler.CreateInviteLink, "/groups/"+group.ID+"/invite-links", nil, u)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "forbidden") {
+			t.Errorf("%s link: expected 403 forbidden, got %d: %s", u.Username, rec.Code, rec.Body.String())
+		}
+	}
 }

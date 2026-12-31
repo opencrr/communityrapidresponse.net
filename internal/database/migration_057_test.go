@@ -8,10 +8,10 @@ import (
 )
 
 // migrationStatements reads a migration file and returns its statements with
-// the group_blocked_users table renamed to scratch (this also renames the
-// constraint and index names that embed it), so the migration can be exercised
-// without altering the shared table other tests use.
-func migrationStatements(t *testing.T, path, scratch string) []string {
+// the table renamed to scratch (this also renames the constraint and index
+// names that embed it), so the migration can be exercised without altering the
+// shared table other tests use.
+func migrationStatements(t *testing.T, path, table, scratch string) []string {
 	t.Helper()
 	raw, err := os.ReadFile(path) // #nosec G304 -- fixed test path
 	if err != nil {
@@ -27,7 +27,7 @@ func migrationStatements(t *testing.T, path, scratch string) []string {
 	var out []string
 	for _, s := range strings.Split(strings.Join(lines, "\n"), ";") {
 		if s = strings.TrimSpace(s); s != "" {
-			out = append(out, strings.ReplaceAll(s, "group_blocked_users", scratch))
+			out = append(out, strings.ReplaceAll(s, table, scratch))
 		}
 	}
 	return out
@@ -61,7 +61,7 @@ func TestMigration057_UpDown(t *testing.T) {
 
 	run := func(file string) {
 		t.Helper()
-		for _, s := range migrationStatements(t, file, scratch) {
+		for _, s := range migrationStatements(t, file, "group_blocked_users", scratch) {
 			exec(s)
 		}
 	}
