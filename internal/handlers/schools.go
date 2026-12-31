@@ -21,7 +21,6 @@ type GroupRepositoryInterface interface {
 	GetBySchoolID(ctx context.Context, schoolID string) (*models.Group, error)
 	Create(ctx context.Context, req *models.CreateGroupRequest, creatorID string) (*models.Group, error)
 	IsUserMember(ctx context.Context, groupID, userID string) (bool, error)
-	JoinGroupTransactional(ctx context.Context, groupID, userID string) error
 	AddMember(ctx context.Context, groupID, userID string, isAdmin, isFoundingMember bool) error
 	ListByUser(ctx context.Context, userID string) ([]models.GroupWithDetails, error)
 }

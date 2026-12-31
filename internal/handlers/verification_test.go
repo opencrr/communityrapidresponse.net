@@ -3410,7 +3410,7 @@ func TestVerificationHandler_VerifyCode_GraduatesProvisionalGroup(t *testing.T) 
 	if _, err := suite.db.ExecContext(ctx, "UPDATE `groups` SET founding_threshold = 2 WHERE id = ?", group.ID); err != nil {
 		t.Fatalf("Failed to set threshold: %v", err)
 	}
-	if err := groupRepo.JoinGroupTransactional(ctx, group.ID, joiner.ID); err != nil {
+	if err := groupRepo.AddMember(ctx, group.ID, joiner.ID, false, true); err != nil {
 		t.Fatalf("Failed to join group: %v", err)
 	}
 
@@ -3469,7 +3469,7 @@ func TestVerificationHandler_VerifyCode_InsertsResidentPlaceholders(t *testing.T
 		if err != nil {
 			t.Fatalf("Failed to create group %s: %v", name, err)
 		}
-		if err := groupRepo.JoinGroupTransactional(ctx, g.ID, joiner.ID); err != nil {
+		if err := groupRepo.AddMember(ctx, g.ID, joiner.ID, false, true); err != nil {
 			t.Fatalf("Failed to join group %s: %v", name, err)
 		}
 		return g

@@ -258,10 +258,6 @@ func (r *raceConditionGroupRepo) IsUserMember(ctx context.Context, groupID, user
 	return r.delegate.IsUserMember(ctx, groupID, userID)
 }
 
-func (r *raceConditionGroupRepo) JoinGroupTransactional(ctx context.Context, groupID, userID string) error {
-	return r.delegate.JoinGroupTransactional(ctx, groupID, userID)
-}
-
 func (r *raceConditionGroupRepo) ListByUser(ctx context.Context, userID string) ([]models.GroupWithDetails, error) {
 	return r.delegate.ListByUser(ctx, userID)
 }

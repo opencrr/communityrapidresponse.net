@@ -2082,7 +2082,7 @@ func TestEncryptionHandler_GetPublicKeys_ByGroup(t *testing.T) {
 	expectSignalGroupGetByID(suite.keyMock, "sg-group-1", &ownerGroupID, "member")
 
 	// Membership check: IsUserMember
-	suite.keyMock.ExpectQuery("group_members WHERE group_id").
+	suite.keyMock.ExpectQuery("group_members gm WHERE gm.group_id").
 		WithArgs(ownerGroupID, "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 
@@ -2133,7 +2133,7 @@ func TestEncryptionHandler_GetPublicKeys_GroupNotMember(t *testing.T) {
 	expectSignalGroupGetByID(suite.keyMock, "sg-group-nope", &ownerGroupID, "member")
 
 	// Membership check: IsUserMember returns false
-	suite.keyMock.ExpectQuery("group_members WHERE group_id").
+	suite.keyMock.ExpectQuery("group_members gm WHERE gm.group_id").
 		WithArgs(ownerGroupID, "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 
@@ -2278,7 +2278,7 @@ func TestEncryptionHandler_GetPublicKeys_ByOwnerGroup(t *testing.T) {
 	expectUserGetByID(suite.keyMock, "user-123", false)
 
 	// Membership check: IsUserMember for owner group
-	suite.keyMock.ExpectQuery("group_members WHERE group_id").
+	suite.keyMock.ExpectQuery("group_members gm WHERE gm.group_id").
 		WithArgs(ownerGroupID, "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 
@@ -2323,7 +2323,7 @@ func TestEncryptionHandler_GetPublicKeys_ByOwnerGroupNotMember(t *testing.T) {
 	expectUserGetByID(suite.keyMock, "user-123", false)
 
 	// Membership check returns false
-	suite.keyMock.ExpectQuery("group_members WHERE group_id").
+	suite.keyMock.ExpectQuery("group_members gm WHERE gm.group_id").
 		WithArgs(ownerGroupID, "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 
@@ -2355,7 +2355,7 @@ func TestEncryptionHandler_GetPublicKeys_ByOwnerGroupInvalidTier(t *testing.T) {
 	expectUserGetByID(suite.keyMock, "user-123", false)
 
 	// Membership check passes
-	suite.keyMock.ExpectQuery("group_members WHERE group_id").
+	suite.keyMock.ExpectQuery("group_members gm WHERE gm.group_id").
 		WithArgs(ownerGroupID, "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 
@@ -2388,7 +2388,7 @@ func TestEncryptionHandler_GetPublicKeys_ByOwnerGroupMissingTier(t *testing.T) {
 	expectUserGetByID(suite.keyMock, "user-123", false)
 
 	// Membership check passes
-	suite.keyMock.ExpectQuery("group_members WHERE group_id").
+	suite.keyMock.ExpectQuery("group_members gm WHERE gm.group_id").
 		WithArgs(ownerGroupID, "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 

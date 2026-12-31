@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -1073,11 +1074,10 @@ func TestGroupRepository_JoinViaInviteLink(t *testing.T) {
 	})
 }
 
-// TestGroupRepository_JoinViaInviteLink_InsertFailureRollsBack verifies the join
-// is fully transactional: when the membership insert fails (here a FK violation
-// from a non-existent user, standing in for a duplicate-member race), the whole
-// transaction rolls back and use_count is NOT incremented.
-func TestGroupRepository_JoinViaInviteLink_InsertFailureRollsBack(t *testing.T) {
+// TestGroupRepository_JoinViaInviteLink_UnknownUserLeavesUseCount verifies a failed
+// join does not burn a link use: an unknown user fails at the user lock with
+// ErrInviteLinkNotFound, and use_count stays 0.
+func TestGroupRepository_JoinViaInviteLink_UnknownUserLeavesUseCount(t *testing.T) {
 	db := testDB(t)
 	repo := NewGroupRepository(db)
 	ctx := context.Background()
@@ -1099,12 +1099,13 @@ func TestGroupRepository_JoinViaInviteLink_InsertFailureRollsBack(t *testing.T) 
 		t.Fatalf("Setup: CreateInviteLink failed: %v", err)
 	}
 
-	// A user_id that does not exist passes the block/already-member EXISTS checks
-	// but fails the group_members FK on insert — forcing the insert to error after
-	// the link would otherwise be consumed.
-	_, err = repo.JoinViaInviteLink(ctx, link.Token, "nonexistent-user-id")
-	if err == nil {
-		t.Fatal("expected JoinViaInviteLink to fail on the membership insert")
+	// A user_id that does not exist fails at the user lock, before the link is touched.
+	// An empty user_id is unknown too, not a membership insert that fails its foreign key.
+	for _, unknown := range []string{"nonexistent-user-id", ""} {
+		_, err = repo.JoinViaInviteLink(ctx, link.Token, unknown)
+		if !errors.Is(err, ErrInviteLinkNotFound) {
+			t.Fatalf("user %q: expected ErrInviteLinkNotFound, got %v", unknown, err)
+		}
 	}
 
 	after, err := repo.GetInviteLinkByToken(ctx, link.Token)
@@ -1112,7 +1113,7 @@ func TestGroupRepository_JoinViaInviteLink_InsertFailureRollsBack(t *testing.T) 
 		t.Fatalf("GetInviteLinkByToken failed: %v", err)
 	}
 	if after.UseCount != 0 {
-		t.Errorf("failed membership insert must roll back the use_count increment; got %d", after.UseCount)
+		t.Errorf("failed join must not increment use_count; got %d", after.UseCount)
 	}
 }
 
@@ -1540,8 +1541,8 @@ func TestGroupRepository_CheckAndGraduate_CountsVerifiedMembers(t *testing.T) {
 	setGroupTestThreshold(t, db, group.ID, 3)
 
 	for _, id := range []string{joiner1ID, joiner2ID} {
-		if err := repo.JoinGroupTransactional(ctx, group.ID, id); err != nil {
-			t.Fatalf("JoinGroupTransactional failed: %v", err)
+		if err := repo.AddMember(ctx, group.ID, id, false, true); err != nil {
+			t.Fatalf("AddMember failed: %v", err)
 		}
 	}
 
@@ -1573,8 +1574,12 @@ func TestGroupRepository_CheckAndGraduate_CountsVerifiedMembers(t *testing.T) {
 	}
 
 	t.Run("member joining after graduation is not founding or admin", func(t *testing.T) {
-		if err := repo.JoinGroupTransactional(ctx, group.ID, lateID); err != nil {
-			t.Fatalf("JoinGroupTransactional failed: %v", err)
+		link, err := repo.CreateInviteLink(ctx, group.ID, creatorID, &models.CreateInviteLinkRequest{})
+		if err != nil {
+			t.Fatalf("CreateInviteLink failed: %v", err)
+		}
+		if _, err := repo.JoinViaInviteLink(ctx, link.Token, lateID); err != nil {
+			t.Fatalf("JoinViaInviteLink failed: %v", err)
 		}
 		m, err := repo.GetMember(ctx, group.ID, lateID)
 		if err != nil || m == nil {
@@ -1611,8 +1616,8 @@ func TestGroupRepository_CheckAndGraduate_UnverifiedFounderNotPromoted(t *testin
 	setGroupTestThreshold(t, db, group.ID, 2)
 
 	for _, id := range []string{unverifiedID, verifiedID} {
-		if err := repo.JoinGroupTransactional(ctx, group.ID, id); err != nil {
-			t.Fatalf("JoinGroupTransactional failed: %v", err)
+		if err := repo.AddMember(ctx, group.ID, id, false, true); err != nil {
+			t.Fatalf("AddMember failed: %v", err)
 		}
 	}
 
@@ -3800,86 +3805,6 @@ func TestGroupRepository_BlockAndRemoveMemberRevokesKeys(t *testing.T) {
 }
 
 // =============================================================================
-// JoinGroupTransactional Tests
-// =============================================================================
-
-func TestGroupRepository_JoinGroupTransactional(t *testing.T) {
-	db := testDB(t)
-	repo := NewGroupRepository(db)
-	ctx := context.Background()
-
-	creatorID := createGroupTestUser(t, db, "transact_join_creator")
-	regionID := createGroupTestRegion(t, db, "Transact Join Region")
-
-	group, err := repo.Create(ctx, &models.CreateGroupRequest{
-		Name:      "Transact Join Group",
-		RegionIDs: []string{regionID},
-	}, creatorID)
-	if err != nil {
-		t.Fatalf("Setup: Create failed: %v", err)
-	}
-
-	user1 := createGroupTestUser(t, db, "transact_join_user1")
-	user2 := createGroupTestUser(t, db, "transact_join_user2")
-	user3 := createGroupTestUser(t, db, "transact_join_user3")
-
-	t.Cleanup(func() {
-		cleanupGroupTest(t, db, []string{group.ID}, []string{creatorID, user1, user2, user3}, []string{regionID})
-	})
-
-	t.Run("successful join adds membership", func(t *testing.T) {
-		err := repo.JoinGroupTransactional(ctx, group.ID, user1)
-		if err != nil {
-			t.Fatalf("JoinGroupTransactional failed: %v", err)
-		}
-
-		isMember, err := repo.IsUserMember(ctx, group.ID, user1)
-		if err != nil {
-			t.Fatalf("IsUserMember failed: %v", err)
-		}
-		if !isMember {
-			t.Error("Expected user to be a member after join")
-		}
-	})
-
-	t.Run("returns ErrGroupAlreadyMember if user already a member", func(t *testing.T) {
-		// First join
-		err := repo.JoinGroupTransactional(ctx, group.ID, user2)
-		if err != nil {
-			t.Fatalf("Setup: First join failed: %v", err)
-		}
-
-		// Second join should fail
-		err = repo.JoinGroupTransactional(ctx, group.ID, user2)
-		if err != ErrGroupAlreadyMember {
-			t.Errorf("Expected ErrGroupAlreadyMember, got %v", err)
-		}
-	})
-
-	t.Run("returns ErrUserBlockedFromGroup if user is blocked", func(t *testing.T) {
-		// Block user3
-		if err := repo.BlockUser(ctx, group.ID, user3, nil, nil); err != nil {
-			t.Fatalf("Setup: BlockUser failed: %v", err)
-		}
-
-		// Try to join blocked group
-		err := repo.JoinGroupTransactional(ctx, group.ID, user3)
-		if err != ErrUserBlockedFromGroup {
-			t.Errorf("Expected ErrUserBlockedFromGroup, got %v", err)
-		}
-
-		// Verify user is not a member
-		isMember, err := repo.IsUserMember(ctx, group.ID, user3)
-		if err != nil {
-			t.Fatalf("IsUserMember failed: %v", err)
-		}
-		if isMember {
-			t.Error("Expected blocked user to not be a member")
-		}
-	})
-}
-
-// =============================================================================
 // School Group Uniqueness Tests
 // =============================================================================
 
@@ -4505,7 +4430,63 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		}
 	})
 
-	t.Run("join via JoinGroupTransactional creates placeholder and rekey flow fills it", func(t *testing.T) {
+	t.Run("accepting a direct invitation creates placeholder and founding membership", func(t *testing.T) {
+		user6 := createGroupTestUser(t, db, "mp_u6")
+		if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
+			UserID: user6, PublicKey: "pubkey6", WrappedPrivateKey: "priv6",
+			KeySalt: "salt6_12345678901234", KeyIV: "iv6_123456789012",
+		}); err != nil {
+			t.Fatalf("create encryption key failed: %v", err)
+		}
+		invitationID := uuid.New().String()
+		defer func() {
+			_, _ = db.ExecContext(ctx, "DELETE FROM group_invitations WHERE id = ?", invitationID)
+			_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE user_id = ?", user6)
+			_, _ = db.ExecContext(ctx, "DELETE FROM group_members WHERE user_id = ?", user6)
+			_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id = ?", user6)
+			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user6)
+		}()
+		if _, err := db.ExecContext(ctx,
+			"INSERT INTO group_invitations (id, group_id, user_id, invited_by, status, expires_at) VALUES (?, ?, ?, ?, 'pending', DATE_ADD(NOW(), INTERVAL 7 DAY))",
+			invitationID, groupID, user6, user1); err != nil {
+			t.Fatalf("insert invitation failed: %v", err)
+		}
+
+		if _, err := grpRepo.AcceptInvitation(ctx, invitationID, user6); err != nil {
+			t.Fatalf("AcceptInvitation failed: %v", err)
+		}
+
+		// The group is still provisional, so the invitee is a founding, non-admin member.
+		member, err := grpRepo.GetMember(ctx, groupID, user6)
+		if err != nil || member == nil {
+			t.Fatalf("GetMember = %+v, %v; want a membership", member, err)
+		}
+		if !member.IsFoundingMember || member.IsAdmin {
+			t.Errorf("invitee founding=%v admin=%v, want founding non-admin", member.IsFoundingMember, member.IsAdmin)
+		}
+
+		var wrappedDEK string
+		var rekeyNeeded bool
+		if err := db.QueryRowContext(ctx,
+			"SELECT wrapped_dek, rekey_needed FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+			secretMember.ID, user6).Scan(&wrappedDEK, &rekeyNeeded); err != nil {
+			t.Fatalf("Failed to find placeholder for member secret: %v", err)
+		}
+		if wrappedDEK != "" || !rekeyNeeded {
+			t.Errorf("placeholder wrapped_dek=%q rekey_needed=%v, want empty and TRUE", wrappedDEK, rekeyNeeded)
+		}
+		var count int
+		if err := db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id IN (?, ?) AND user_id = ?",
+			secretTrusted.ID, secretAdmin.ID, user6).Scan(&count); err != nil {
+			t.Fatalf("Failed to count higher-tier rows: %v", err)
+		}
+		if count != 0 {
+			t.Errorf("expected no rows for trusted- or admin-tier secrets, found %d", count)
+		}
+	})
+
+	t.Run("join via AddMember creates placeholder and rekey flow fills it", func(t *testing.T) {
 		user5 := createGroupTestUser(t, db, "mp_u5")
 		if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
 			UserID: user5, PublicKey: "pubkey5", WrappedPrivateKey: "priv5",
@@ -4519,8 +4500,8 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user5)
 		}()
 
-		if err := grpRepo.JoinGroupTransactional(ctx, groupID, user5); err != nil {
-			t.Fatalf("JoinGroupTransactional failed: %v", err)
+		if err := grpRepo.AddMember(ctx, groupID, user5, false, true); err != nil {
+			t.Fatalf("AddMember failed: %v", err)
 		}
 
 		var wrappedDEK string

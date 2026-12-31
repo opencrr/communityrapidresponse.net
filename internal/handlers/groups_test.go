@@ -6576,3 +6576,137 @@ func TestGroupHandler_CreateInvitationAndLink_BannedSenderForbidden(t *testing.T
 		}
 	}
 }
+
+// --- Join paths: bans and cancelled invitations ---
+
+func TestGroupHandler_JoinViaLink_BannedUserForbidden(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	admin := suite.createTestUser("grpjoin_ban_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	joiner := suite.createTestUser("grpjoin_ban_joiner", models.TierVouched, false)
+	region := suite.createTestRegion("GrpJoinBanRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name: "Ban Join Group", Visibility: "unlisted", RegionIDs: []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	link, err := suite.groupRepo.CreateInviteLink(ctx, group.ID, admin.ID, &models.CreateInviteLinkRequest{})
+	if err != nil {
+		t.Fatalf("Failed to create invite link: %v", err)
+	}
+	invitation, err := suite.groupRepo.CreateInvitation(ctx, group.ID, joiner.ID, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create invitation: %v", err)
+	}
+	if err := suite.groupRepo.BlockUser(ctx, group.ID, joiner.ID, &admin.ID, nil); err != nil {
+		t.Fatalf("Failed to ban: %v", err)
+	}
+	defer suite.cleanup([]string{admin.ID, joiner.ID}, []string{region.ID}, []string{group.ID})
+
+	claims := suite.claimsForUser(joiner)
+	reqBody, _ := json.Marshal(map[string]string{"token": link.Token})
+	req := httptest.NewRequest("POST", "/groups/join", bytes.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+	rec := httptest.NewRecorder()
+	suite.handler.JoinViaLink(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "blocked") {
+		t.Errorf("link join: expected 403 blocked, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	body, _ := json.Marshal(models.RespondToGroupInvitationRequest{Accept: boolPtr(true)})
+	req = httptest.NewRequest("POST", "/groups/invitations/"+invitation.ID+"/respond", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	q := req.URL.Query()
+	q.Set("id", invitation.ID)
+	req.URL.RawQuery = q.Encode()
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), claims))
+	rec = httptest.NewRecorder()
+	suite.handler.RespondToInvitation(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "blocked") {
+		t.Errorf("accept: expected 403 blocked, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGroupHandler_RespondToInvitation_CancelledNotFound(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	admin := suite.createTestUser("grpresp_cancel_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	invitee := suite.createTestUser("grpresp_cancel_invitee", models.TierVouched, false)
+	region := suite.createTestRegion("GrpRespCancelRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name: "Cancelled Invite Group", Visibility: "unlisted", RegionIDs: []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	invitation, err := suite.groupRepo.CreateInvitation(ctx, group.ID, invitee.ID, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create invitation: %v", err)
+	}
+	if _, err := suite.db.ExecContext(ctx, "UPDATE group_invitations SET status = 'cancelled' WHERE id = ?", invitation.ID); err != nil {
+		t.Fatalf("Failed to cancel invitation: %v", err)
+	}
+	defer suite.cleanup([]string{admin.ID, invitee.ID}, []string{region.ID}, []string{group.ID})
+
+	body, _ := json.Marshal(models.RespondToGroupInvitationRequest{Accept: boolPtr(true)})
+	req := httptest.NewRequest("POST", "/groups/invitations/"+invitation.ID+"/respond", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	q := req.URL.Query()
+	q.Set("id", invitation.ID)
+	req.URL.RawQuery = q.Encode()
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(invitee)))
+	rec := httptest.NewRecorder()
+	suite.handler.RespondToInvitation(rec, req)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "not_found") {
+		t.Errorf("expected 404 not_found, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGroupHandler_RespondToInvitation_CancelledByBanNotFound(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+
+	admin := suite.createTestUser("grpresp_banc_admin", models.TierVouched, false)
+	admin.VouchVerified = true
+	invitee := suite.createTestUser("grpresp_banc_invitee", models.TierVouched, false)
+	region := suite.createTestRegion("GrpRespBanCancelRegion", models.RegionTypeCity, nil)
+
+	ctx := context.Background()
+	_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, false)
+	group, err := suite.groupRepo.Create(ctx, &models.CreateGroupRequest{
+		Name: "Ban Cancelled Invite Group", Visibility: "unlisted", RegionIDs: []string{region.ID},
+	}, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create group: %v", err)
+	}
+	invitation, err := suite.groupRepo.CreateInvitation(ctx, group.ID, invitee.ID, admin.ID)
+	if err != nil {
+		t.Fatalf("Failed to create invitation: %v", err)
+	}
+	if err := suite.groupRepo.BlockAndRemoveMember(ctx, group.ID, invitee.ID, &admin.ID, nil); err != nil {
+		t.Fatalf("Failed to ban: %v", err)
+	}
+	defer suite.cleanup([]string{admin.ID, invitee.ID}, []string{region.ID}, []string{group.ID})
+
+	body, _ := json.Marshal(models.RespondToGroupInvitationRequest{Accept: boolPtr(true)})
+	req := httptest.NewRequest("POST", "/groups/invitations/"+invitation.ID+"/respond", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	q := req.URL.Query()
+	q.Set("id", invitation.ID)
+	req.URL.RawQuery = q.Encode()
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(invitee)))
+	rec := httptest.NewRecorder()
+	suite.handler.RespondToInvitation(rec, req)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "not_found") {
+		t.Errorf("expected 404 not_found, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

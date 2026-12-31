@@ -809,7 +809,8 @@ func (r *GroupRepository) RemoveMember(ctx context.Context, groupID, userID stri
 
 // IsUserMember checks if a user is a member of a group.
 func (r *GroupRepository) IsUserMember(ctx context.Context, groupID, userID string) (bool, error) {
-	query := "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?)"
+	// #nosec G202 -- notBannedPredicate is a constant SQL fragment; all values are bound with ?
+	query := "SELECT EXISTS(SELECT 1 FROM group_members gm WHERE gm.group_id = ? AND gm.user_id = ? AND " + notBannedPredicate + ")"
 	var exists bool
 	err := r.db.QueryRowContext(ctx, query, groupID, userID).Scan(&exists)
 	return exists, err
@@ -817,7 +818,8 @@ func (r *GroupRepository) IsUserMember(ctx context.Context, groupID, userID stri
 
 // IsUserAdmin checks if a user is an admin of a group.
 func (r *GroupRepository) IsUserAdmin(ctx context.Context, groupID, userID string) (bool, error) {
-	query := "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ? AND is_admin = TRUE)"
+	// #nosec G202 -- notBannedPredicate is a constant SQL fragment; all values are bound with ?
+	query := "SELECT EXISTS(SELECT 1 FROM group_members gm WHERE gm.group_id = ? AND gm.user_id = ? AND gm.is_admin = TRUE AND " + notBannedPredicate + ")"
 	var exists bool
 	err := r.db.QueryRowContext(ctx, query, groupID, userID).Scan(&exists)
 	return exists, err
@@ -1196,19 +1198,91 @@ func (r *GroupRepository) GetInviteLinkByToken(ctx context.Context, token string
 	return link, nil
 }
 
-// JoinViaInviteLink performs the entire invite-link join in one transaction:
-// lock the link, validate expiry/exhaustion, confirm the group exists, reject
-// blocked or already-member users, insert the membership, and only then increment
-// use_count. If any step fails (including a duplicate-member race on the
-// membership insert) the transaction rolls back, so a failed join never burns a
-// link use or leaves a partial membership. Returns the link (with group_id).
+// checkNotBannedTx reports ErrUserBlockedFromGroup when the user has a ban row for the group.
+// The read takes a shared lock, so it waits for a ban transaction that holds the group lock.
+func checkNotBannedTx(ctx context.Context, tx *sql.Tx, groupID, userID string) error {
+	var banID string
+	err := tx.QueryRowContext(ctx,
+		"SELECT id FROM group_blocked_users WHERE group_id = ? AND user_id = ? LIMIT 1 LOCK IN SHARE MODE",
+		groupID, userID,
+	).Scan(&banID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check blocked: %w", err)
+	}
+	return ErrUserBlockedFromGroup
+}
+
+// insertMemberTx inserts the joining membership and its placeholder keys.
+func (r *GroupRepository) insertMemberTx(ctx context.Context, tx *sql.Tx, groupID, userID string, joinedAt time.Time) error {
+	founding, err := foundingFlagTx(ctx, tx, groupID)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
+		 VALUES (?, ?, ?, FALSE, ?, ?)`,
+		uuid.New().String(), groupID, userID, founding, joinedAt,
+	); err != nil {
+		if strings.Contains(err.Error(), "Duplicate entry") {
+			return ErrGroupAlreadyMember
+		}
+		return fmt.Errorf("insert membership: %w", err)
+	}
+	secretRepo := NewEncryptedSecretRepository(r.db)
+	if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
+		return fmt.Errorf("insert membership placeholders: %w", err)
+	}
+	return nil
+}
+
+// JoinViaInviteLink performs the entire invite-link join in one transaction. It locks the
+// group, then the user, checks the ban under the group lock, then locks the link, validates
+// expiry/exhaustion, rejects an existing member, inserts the membership, and only then
+// increments use_count. If any step fails the transaction rolls back, so a failed join never
+// burns a link use or leaves a partial membership. Lock order follows docs/LOCKING.md.
+// Returns the link (with group_id).
 func (r *GroupRepository) JoinViaInviteLink(ctx context.Context, token, userID string) (*models.GroupInviteLink, error) {
+	var linkID, groupID string
+	err := r.db.QueryRowContext(ctx,
+		"SELECT id, group_id FROM group_invite_links WHERE token = ?", token,
+	).Scan(&linkID, &groupID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrInviteLinkNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("select invite link: %w", err)
+	}
+
 	var link models.GroupInviteLink
-	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
+	err = r.db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+		link = models.GroupInviteLink{}
+		if err := LockGroupsTx(ctx, tx, groupID); err != nil {
+			if errors.Is(err, ErrLockTargetMissing) {
+				return ErrGroupNotFound
+			}
+			return err
+		}
+		// LockUsersTx skips empty IDs, so an empty user ID is an unknown user here.
+		if userID == "" {
+			return ErrInviteLinkNotFound
+		}
+		if err := LockUsersTx(ctx, tx, userID); err != nil {
+			if errors.Is(err, ErrLockTargetMissing) {
+				return ErrInviteLinkNotFound
+			}
+			return err
+		}
+		if err := checkNotBannedTx(ctx, tx, groupID, userID); err != nil {
+			return err
+		}
+
 		err := tx.QueryRowContext(ctx, `
 			SELECT id, group_id, token, created_by, expires_at, max_uses, use_count, created_at
-			FROM group_invite_links WHERE token = ? FOR UPDATE
-		`, token).Scan(
+			FROM group_invite_links WHERE id = ? FOR UPDATE
+		`, linkID).Scan(
 			&link.ID, &link.GroupID, &link.Token, &link.CreatedBy,
 			&link.ExpiresAt, &link.MaxUses, &link.UseCount, &link.CreatedAt,
 		)
@@ -1218,7 +1292,9 @@ func (r *GroupRepository) JoinViaInviteLink(ctx context.Context, token, userID s
 		if err != nil {
 			return fmt.Errorf("select invite link for update: %w", err)
 		}
-
+		if link.GroupID != groupID {
+			return ErrInviteLinkNotFound
+		}
 		if link.ExpiresAt != nil && link.ExpiresAt.Before(time.Now().UTC()) {
 			return ErrInviteLinkExpired
 		}
@@ -1226,61 +1302,22 @@ func (r *GroupRepository) JoinViaInviteLink(ctx context.Context, token, userID s
 			return ErrInviteLinkExhausted
 		}
 
-		// Group must still exist.
-		var groupExists bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM `groups` WHERE id = ?)", link.GroupID).Scan(&groupExists); err != nil {
-			return fmt.Errorf("check group exists: %w", err)
-		}
-		if !groupExists {
-			return ErrGroupNotFound
-		}
-
-		// Banned users may not join.
-		var blocked bool
-		if err := tx.QueryRowContext(ctx,
-			"SELECT EXISTS(SELECT 1 FROM group_blocked_users WHERE group_id = ? AND user_id = ?)",
-			link.GroupID, userID,
-		).Scan(&blocked); err != nil {
-			return fmt.Errorf("check blocked: %w", err)
-		}
-		if blocked {
-			return ErrUserBlockedFromGroup
-		}
-
-		// Already a member?
-		var isMember bool
-		if err := tx.QueryRowContext(ctx,
-			"SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?)",
-			link.GroupID, userID,
-		).Scan(&isMember); err != nil {
-			return fmt.Errorf("check membership: %w", err)
-		}
-		if isMember {
+		var memberID string
+		err = tx.QueryRowContext(ctx,
+			"SELECT id FROM group_members WHERE group_id = ? AND user_id = ? LOCK IN SHARE MODE",
+			groupID, userID,
+		).Scan(&memberID)
+		if err == nil {
 			return ErrGroupAlreadyMember
 		}
-
-		founding, err := foundingFlagTx(ctx, tx, link.GroupID)
-		if err != nil {
-			return err
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("check membership: %w", err)
 		}
 
 		// Insert membership BEFORE incrementing use_count, so a duplicate-member
 		// race (unique key) or FK error rolls back the increment.
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
-			 VALUES (?, ?, ?, FALSE, ?, ?)`,
-			uuid.New().String(), link.GroupID, userID, founding, time.Now().UTC(),
-		); err != nil {
-			if strings.Contains(err.Error(), "Duplicate entry") {
-				return ErrGroupAlreadyMember
-			}
-			return fmt.Errorf("insert membership: %w", err)
-		}
-
-		// Insert placeholder encrypted_secret_keys for all applicable access tiers
-		secretRepo := NewEncryptedSecretRepository(r.db)
-		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, link.GroupID); err != nil {
-			return fmt.Errorf("insert membership placeholders: %w", err)
+		if err := r.insertMemberTx(ctx, tx, groupID, userID, time.Now().UTC()); err != nil {
+			return err
 		}
 
 		if _, err := tx.ExecContext(ctx,
@@ -1295,64 +1332,6 @@ func (r *GroupRepository) JoinViaInviteLink(ctx context.Context, token, userID s
 		return nil, err
 	}
 	return &link, nil
-}
-
-// JoinGroupTransactional checks if the user is banned from the group, checks if
-// they are already a member, and inserts the membership in a single transaction.
-// Returns ErrUserBlockedFromGroup if banned, ErrGroupAlreadyMember if already a
-// member or if a duplicate-key race occurs, or another error. Used for direct
-// joins (e.g. from school membership) where we skip the invite link ceremony.
-func (r *GroupRepository) JoinGroupTransactional(ctx context.Context, groupID, userID string) error {
-	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
-		// Banned users may not join.
-		var blocked bool
-		if err := tx.QueryRowContext(ctx,
-			"SELECT EXISTS(SELECT 1 FROM group_blocked_users WHERE group_id = ? AND user_id = ?)",
-			groupID, userID,
-		).Scan(&blocked); err != nil {
-			return fmt.Errorf("check blocked: %w", err)
-		}
-		if blocked {
-			return ErrUserBlockedFromGroup
-		}
-
-		// Already a member?
-		var isMember bool
-		if err := tx.QueryRowContext(ctx,
-			"SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?)",
-			groupID, userID,
-		).Scan(&isMember); err != nil {
-			return fmt.Errorf("check membership: %w", err)
-		}
-		if isMember {
-			return ErrGroupAlreadyMember
-		}
-
-		founding, err := foundingFlagTx(ctx, tx, groupID)
-		if err != nil {
-			return err
-		}
-
-		// Insert membership.
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
-			 VALUES (?, ?, ?, FALSE, ?, ?)`,
-			uuid.New().String(), groupID, userID, founding, time.Now().UTC(),
-		); err != nil {
-			if strings.Contains(err.Error(), "Duplicate entry") {
-				return ErrGroupAlreadyMember
-			}
-			return fmt.Errorf("insert membership: %w", err)
-		}
-
-		// Insert placeholder encrypted_secret_keys for all applicable access tiers
-		secretRepo := NewEncryptedSecretRepository(r.db)
-		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
-			return fmt.Errorf("insert membership placeholders: %w", err)
-		}
-
-		return nil
-	})
 }
 
 // ListInviteLinks returns all invite links for a group, ordered by creation time descending.
@@ -1599,14 +1578,57 @@ func (r *GroupRepository) DeclineInvitation(ctx context.Context, invitationID, u
 	return &invitation, nil
 }
 
-// AcceptInvitation performs the entire invitation accept in one transaction: lock
-// the invitation, validate ownership/pending/expiry, reject a blocked invitee or a
-// stale inviter, mark the invitation accepted, and insert the membership. If the
-// membership insert fails (e.g. duplicate-member race) the transaction rolls back,
-// so a failed accept never consumes the invitation. Returns the accepted invitation.
+// AcceptInvitation performs the entire invitation accept in one transaction. It locks the
+// group, then the invitee and inviter, reads the ban under the group lock, locks the
+// invitation, validates ownership/pending (a cancelled invitation is not found, even for a
+// banned person), then the ban and expiry, rejects a stale inviter, marks the
+// invitation accepted, and inserts the membership. If the membership insert fails (e.g.
+// duplicate-member race) the transaction rolls back, so a failed accept never consumes the
+// invitation. Lock order follows docs/LOCKING.md. Returns the accepted invitation.
 func (r *GroupRepository) AcceptInvitation(ctx context.Context, invitationID, userID string) (*models.GroupInvitation, error) {
+	var groupID string
+	var invitedBy *string
+	var inviteeID string
+	err := r.db.QueryRowContext(ctx,
+		"SELECT group_id, user_id, invited_by FROM group_invitations WHERE id = ?", invitationID,
+	).Scan(&groupID, &inviteeID, &invitedBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrInvitationNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("select invitation: %w", err)
+	}
+	if inviteeID != userID {
+		return nil, ErrInvitationNotFound
+	}
+
 	var invitation models.GroupInvitation
-	err := r.db.Transaction(ctx, func(tx *sql.Tx) error {
+	err = r.db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+		invitation = models.GroupInvitation{}
+		if err := LockGroupsTx(ctx, tx, groupID); err != nil {
+			if errors.Is(err, ErrLockTargetMissing) {
+				return ErrInvitationNotFound
+			}
+			return err
+		}
+		userIDs := []string{userID}
+		if invitedBy != nil {
+			userIDs = append(userIDs, *invitedBy)
+		}
+		if err := LockUsersTx(ctx, tx, userIDs...); err != nil {
+			if errors.Is(err, ErrLockTargetMissing) {
+				return ErrInvitationNotFound
+			}
+			return err
+		}
+		// The ban is read under the group lock but reported after the invitation checks: a ban
+		// cancels the person's pending invitations, and a cancelled invitation is not found; an
+		// expired invitation is expired even if an older ban left it pending.
+		banErr := checkNotBannedTx(ctx, tx, groupID, userID)
+		if banErr != nil && !errors.Is(banErr, ErrUserBlockedFromGroup) {
+			return banErr
+		}
+
 		err := tx.QueryRowContext(ctx, `
 			SELECT id, group_id, user_id, invited_by, status, created_at, expires_at, responded_at
 			FROM group_invitations WHERE id = ? FOR UPDATE
@@ -1621,37 +1643,39 @@ func (r *GroupRepository) AcceptInvitation(ctx context.Context, invitationID, us
 			return fmt.Errorf("select invitation for update: %w", err)
 		}
 
-		// Ownership + pending status (treat both as not-found, matching RespondToInvitation).
-		if invitation.UserID != userID || invitation.Status != models.InvitationStatusPending {
+		// Ownership, pending status and the looked-up IDs (treat all as not-found, matching RespondToInvitation).
+		if invitation.UserID != userID || invitation.GroupID != groupID || invitation.Status != models.InvitationStatusPending {
+			return ErrInvitationNotFound
+		}
+		if (invitation.InvitedBy == nil) != (invitedBy == nil) ||
+			(invitedBy != nil && *invitation.InvitedBy != *invitedBy) {
 			return ErrInvitationNotFound
 		}
 		if invitation.ExpiresAt != nil && invitation.ExpiresAt.Before(time.Now().UTC()) {
 			return ErrInvitationExpired
 		}
-
-		// Banned invitee may not join.
-		var blocked bool
-		if err := tx.QueryRowContext(ctx,
-			"SELECT EXISTS(SELECT 1 FROM group_blocked_users WHERE group_id = ? AND user_id = ?)",
-			invitation.GroupID, userID,
-		).Scan(&blocked); err != nil {
-			return fmt.Errorf("check blocked: %w", err)
-		}
-		if blocked {
-			return ErrUserBlockedFromGroup
+		if banErr != nil {
+			return banErr
 		}
 
 		// Inviter must still be a member (or a superuser) at accept time.
 		if invitation.InvitedBy != nil {
-			var inviterOK bool
-			if err := tx.QueryRowContext(ctx, `
-				SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?)
-					OR EXISTS(SELECT 1 FROM users WHERE id = ? AND is_superuser = TRUE)
-			`, invitation.GroupID, *invitation.InvitedBy, *invitation.InvitedBy).Scan(&inviterOK); err != nil {
-				return fmt.Errorf("check inviter membership: %w", err)
+			var inviterRow string
+			err := tx.QueryRowContext(ctx,
+				"SELECT id FROM group_members WHERE group_id = ? AND user_id = ? LOCK IN SHARE MODE",
+				groupID, *invitation.InvitedBy,
+			).Scan(&inviterRow)
+			if errors.Is(err, sql.ErrNoRows) {
+				var isSuper bool
+				err = tx.QueryRowContext(ctx,
+					"SELECT is_superuser FROM users WHERE id = ? LOCK IN SHARE MODE", *invitation.InvitedBy,
+				).Scan(&isSuper)
+				if errors.Is(err, sql.ErrNoRows) || (err == nil && !isSuper) {
+					return ErrInviterLeft
+				}
 			}
-			if !inviterOK {
-				return ErrInviterLeft
+			if err != nil {
+				return fmt.Errorf("check inviter membership: %w", err)
 			}
 		}
 
@@ -1663,26 +1687,8 @@ func (r *GroupRepository) AcceptInvitation(ctx context.Context, invitationID, us
 			return fmt.Errorf("mark invitation accepted: %w", err)
 		}
 
-		founding, err := foundingFlagTx(ctx, tx, invitation.GroupID)
-		if err != nil {
+		if err := r.insertMemberTx(ctx, tx, groupID, userID, now); err != nil {
 			return err
-		}
-
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO group_members (id, group_id, user_id, is_admin, is_founding_member, joined_at)
-			 VALUES (?, ?, ?, FALSE, ?, ?)`,
-			uuid.New().String(), invitation.GroupID, userID, founding, now,
-		); err != nil {
-			if strings.Contains(err.Error(), "Duplicate entry") {
-				return ErrGroupAlreadyMember
-			}
-			return fmt.Errorf("insert membership: %w", err)
-		}
-
-		// Insert placeholder encrypted_secret_keys for all applicable access tiers
-		secretRepo := NewEncryptedSecretRepository(r.db)
-		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, invitation.GroupID); err != nil {
-			return fmt.Errorf("insert membership placeholders: %w", err)
 		}
 
 		invitation.Status = models.InvitationStatusAccepted
@@ -1825,10 +1831,11 @@ func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) 
 // GetMember retrieves a single group member record.
 // Returns nil, nil if the user is not a member (not an error).
 func (r *GroupRepository) GetMember(ctx context.Context, groupID, userID string) (*models.GroupMember, error) {
+	// #nosec G202 -- notBannedPredicate is a constant SQL fragment; all values are bound with ?
 	query := `
-		SELECT id, group_id, user_id, is_admin, is_founding_member, trust_level, joined_at
-		FROM group_members
-		WHERE group_id = ? AND user_id = ?
+		SELECT gm.id, gm.group_id, gm.user_id, gm.is_admin, gm.is_founding_member, gm.trust_level, gm.joined_at
+		FROM group_members gm
+		WHERE gm.group_id = ? AND gm.user_id = ? AND ` + notBannedPredicate + `
 	`
 
 	member := &models.GroupMember{}
@@ -1971,10 +1978,15 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 	return err
 }
 
+// notBannedPredicate holds for a group_members row (alias gm) whose user has no ban in the
+// row's group. A ban and a membership should not coexist; access checks enforce it anyway.
+const notBannedPredicate = `NOT EXISTS (SELECT 1 FROM group_blocked_users gbu WHERE gbu.group_id = gm.group_id AND gbu.user_id = gm.user_id)`
+
 // residentTierPredicate selects group members who are postcard-verified and hold a verified
 // area membership in one of the group's regions or below it. The region hierarchy has at most
 // six levels (city_block up to state), so the ancestors are joined explicitly rather than recursively.
-const residentTierPredicate = `(EXISTS (SELECT 1 FROM users WHERE users.id = gm.user_id AND users.postcard_verified = TRUE)
+const residentTierPredicate = `(` + notBannedPredicate + `
+	AND EXISTS (SELECT 1 FROM users WHERE users.id = gm.user_id AND users.postcard_verified = TRUE)
 	AND EXISTS (
 		SELECT 1 FROM user_regions ur
 		INNER JOIN geographic_regions r0 ON r0.id = ur.region_id
@@ -2006,11 +2018,11 @@ func GroupTierMembershipPredicate(tier models.AccessTier) (string, error) {
 	case models.AccessTierResident:
 		return residentTierPredicate, nil
 	case models.AccessTierMember:
-		return "gm.user_id IS NOT NULL", nil
+		return "(gm.user_id IS NOT NULL AND " + notBannedPredicate + ")", nil
 	case models.AccessTierTrusted:
-		return "(gm.trust_level = 'trusted' OR gm.is_admin = TRUE)", nil
+		return "((gm.trust_level = 'trusted' OR gm.is_admin = TRUE) AND " + notBannedPredicate + ")", nil
 	case models.AccessTierAdminOnly:
-		return "gm.is_admin = TRUE", nil
+		return "(gm.is_admin = TRUE AND " + notBannedPredicate + ")", nil
 	case models.AccessTierOpen:
 		return "", fmt.Errorf("open tier does not require membership predicate (not encrypted)")
 	default:
