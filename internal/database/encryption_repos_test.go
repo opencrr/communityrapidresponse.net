@@ -69,21 +69,50 @@ func encCreateRegion(t *testing.T, db *DB, createdBy string, name string) *model
 	return region
 }
 
-// encCreateSignalGroup creates a signal group scoped to a region. Caller must cleanup.
-func encCreateSignalGroup(t *testing.T, db *DB, regionID, createdBy string) *models.SignalGroup {
+// encCreateSignalGroup creates a member-tier signal group owned by a new group, whose only member
+// is createdBy, an admin. The region is unused: chats owned by a region have no recipients.
+// Other users that must hold keys are added with encAddMembers. Caller must cleanup the signal group.
+func encCreateSignalGroup(t *testing.T, db *DB, _ string, createdBy string) *models.SignalGroup {
 	t.Helper()
 	repo := NewSignalGroupRepository(db)
 	ctx := context.Background()
 
+	ownerID := encCreateOwnerGroup(t, db, createdBy)
+
 	group := &models.SignalGroup{
-		RegionID:  strPtr(regionID),
-		GroupName: "Test Signal Group " + uuid.New().String()[:8],
-		CreatedBy: strPtr(createdBy),
+		OwnerGroupID: strPtr(ownerID),
+		GroupName:    "Test Signal Group " + uuid.New().String()[:8],
+		CreatedBy:    strPtr(createdBy),
+		AccessTier:   models.AccessTierMember,
 	}
 	if err := repo.Create(ctx, group); err != nil {
 		t.Fatalf("Failed to create test signal group: %v", err)
 	}
 	return group
+}
+
+// encCreateOwnerGroup creates a group whose only member is admin, an admin, and returns its ID.
+func encCreateOwnerGroup(t *testing.T, db *DB, admin string) string {
+	t.Helper()
+	ctx := context.Background()
+	ownerID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, "INSERT INTO `groups` (id, name) VALUES (?, ?)", ownerID, "enc_"+ownerID[:8]); err != nil {
+		t.Fatalf("Failed to create owner group: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM group_members WHERE group_id = ?", ownerID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM `groups` WHERE id = ?", ownerID)
+	})
+	encAddGroupMember(t, db, ownerID, admin, true)
+	return ownerID
+}
+
+// encAddMembers adds non-admin members to the group that owns the signal group.
+func encAddMembers(t *testing.T, db *DB, sg *models.SignalGroup, userIDs ...string) {
+	t.Helper()
+	for _, id := range userIDs {
+		encAddGroupMember(t, db, *sg.OwnerGroupID, id, false)
+	}
 }
 
 // encCreateSecret creates an encrypted secret for a signal group with wrapped keys.
@@ -722,6 +751,7 @@ func TestEncryptedSecretRepository_FlagRekeyAndGetPendingRekeys(t *testing.T) {
 	user2 := encCreateUser(t, db, "es_rekey2")
 	region := encCreateRegion(t, db, user1.ID, "Rekey Region")
 	group := encCreateSignalGroup(t, db, region.ID, user1.ID)
+	encAddMembers(t, db, group, user2.ID)
 
 	defer func() {
 		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", user1.ID, user2.ID)
@@ -792,6 +822,7 @@ func TestEncryptedSecretRepository_GetPendingRekeys_GroupAndConnectionOwned(t *t
 	user2 := encCreateUser(t, db, "es_rekey_multi2")
 	region := encCreateRegion(t, db, user1.ID, "Rekey Multi Region")
 	group := encCreateSignalGroup(t, db, region.ID, user1.ID)
+	encAddMembers(t, db, group, user2.ID)
 
 	// Create a connection for the connection-owned signal group
 	connID := uuid.New().String()
@@ -799,6 +830,9 @@ func TestEncryptedSecretRepository_GetPendingRekeys_GroupAndConnectionOwned(t *t
 	_, err := db.ExecContext(ctx, "INSERT INTO connections (id, name, created_at) VALUES (?, NULL, ?)", connID, now)
 	if err != nil {
 		t.Fatalf("Failed to create connection: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id) VALUES (?, ?, ?)", uuid.New().String(), connID, *group.OwnerGroupID); err != nil {
+		t.Fatalf("Failed to add the group to the connection: %v", err)
 	}
 
 	// Create a signal group owned by the connection
@@ -905,10 +939,11 @@ func TestEncryptedSecretRepository_CountPendingForUser(t *testing.T) {
 	user2 := encCreateUser(t, db, "es_count2")
 	region := encCreateRegion(t, db, user1.ID, "Count Pending Region")
 	group := encCreateSignalGroup(t, db, region.ID, user1.ID)
+	encAddMembers(t, db, group, user2.ID)
 	channel := &models.MeshtasticChannel{
-		RegionID:    strPtr(region.ID),
-		ChannelName: "Count Pending Mesh",
-		CreatedBy:   strPtr(user1.ID),
+		OwnerGroupID: group.OwnerGroupID,
+		ChannelName:  "Count Pending Mesh",
+		CreatedBy:    strPtr(user1.ID),
 	}
 	if err := channelRepo.Create(ctx, channel); err != nil {
 		t.Fatalf("Failed to create meshtastic channel: %v", err)
@@ -975,15 +1010,22 @@ func TestEncryptedSecretRepository_CountPendingForUser(t *testing.T) {
 		t.Errorf("user1 after rotation: expected 2 pending, got %d", got)
 	}
 
+	// user2 re-wraps for user1. user2's Meshtastic row is a placeholder, so it first becomes usable.
+	if _, err := db.ExecContext(ctx,
+		"UPDATE encrypted_secret_keys SET wrapped_dek = 'mesh_dek_user2', rekey_needed = FALSE WHERE secret_id = ? AND user_id = ?",
+		meshSecret.ID, user2.ID); err != nil {
+		t.Fatalf("make user2's Meshtastic key usable: %v", err)
+	}
+
 	// Each completed rekey makes one link usable again; the count only reaches zero
 	// once every row is re-wrapped.
-	if err := secretRepo.SubmitRekey(ctx, signalSecret.ID, user1.ID, user1.ID, "dek_user1_new"); err != nil {
+	if err := secretRepo.SubmitRekey(ctx, signalSecret.ID, user2.ID, user1.ID, "dek_user1_new"); err != nil {
 		t.Fatalf("SubmitRekey (signal) failed: %v", err)
 	}
 	if got := count(user1.ID); got != 1 {
 		t.Errorf("user1 after signal rekey: expected 1 pending (meshtastic), got %d", got)
 	}
-	if err := secretRepo.SubmitRekey(ctx, meshSecret.ID, user1.ID, user1.ID, "mesh_dek_user1_new"); err != nil {
+	if err := secretRepo.SubmitRekey(ctx, meshSecret.ID, user2.ID, user1.ID, "mesh_dek_user1_new"); err != nil {
 		t.Fatalf("SubmitRekey (meshtastic) failed: %v", err)
 	}
 	if got := count(user1.ID); got != 0 {
@@ -1002,11 +1044,14 @@ func TestEncryptedSecretRepository_GetPendingRekeys_MeshtasticSecrets(t *testing
 	user2 := encCreateUser(t, db, "es_rekey_mesh2")
 	region := encCreateRegion(t, db, user1.ID, "Rekey Meshtastic Region")
 
+	chanOwner := encCreateOwnerGroup(t, db, user1.ID)
+	encAddGroupMember(t, db, chanOwner, user2.ID, false)
+
 	// Create a meshtastic channel
 	channel := &models.MeshtasticChannel{
-		RegionID:    strPtr(region.ID),
-		ChannelName: "Test Mesh Channel",
-		CreatedBy:   strPtr(user1.ID),
+		OwnerGroupID: strPtr(chanOwner),
+		ChannelName:  "Test Mesh Channel",
+		CreatedBy:    strPtr(user1.ID),
 	}
 	if err := channelRepo.Create(ctx, channel); err != nil {
 		t.Fatalf("Failed to create meshtastic channel: %v", err)
@@ -1086,6 +1131,7 @@ func TestEncryptedSecretRepository_SubmitRekey(t *testing.T) {
 	user2 := encCreateUser(t, db, "es_submit2")
 	region := encCreateRegion(t, db, user1.ID, "Submit Rekey Region")
 	group := encCreateSignalGroup(t, db, region.ID, user1.ID)
+	encAddMembers(t, db, group, user2.ID)
 
 	defer func() {
 		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", user1.ID, user2.ID)
@@ -2248,6 +2294,8 @@ func TestEncryptedSecretRepository_GetPendingGroupRotationsAndSubmit(t *testing.
 	user3ID := createConnectionTestUser(t, db, "pgr_u3")
 	regionID := createConnectionTestRegion(t, db, "PGR Region")
 	groupID := createConnectionTestGroup(t, db, "PGR Group", user1ID, regionID)
+	encAddGroupMember(t, db, groupID, user2ID, false)
+	encAddGroupMember(t, db, groupID, user3ID, false)
 
 	// Upload encryption keys for all users so GetPendingGroupRotations can join them
 	for _, u := range []struct{ id, pub string }{
@@ -3005,6 +3053,7 @@ func TestFlagRekeyForCaller_AppearsInPendingRekeys(t *testing.T) {
 	user2 := encCreateUser(t, db, "pending_u2")
 	region := encCreateRegion(t, db, user1.ID, "test region for pending rekeys")
 	group := encCreateSignalGroup(t, db, region.ID, user1.ID)
+	encAddMembers(t, db, group, user2.ID)
 
 	// Create encryption keys for both users (required for GetPendingRekeys INNER JOIN)
 	_ = ekRepo.Create(ctx, &models.UserEncryptionKey{
@@ -3430,6 +3479,7 @@ func TestGetPendingRekeys_SuperuserExclusion(t *testing.T) {
 
 	region := encCreateRegion(t, db, ordinary1.ID, "Rekey Superuser Region")
 	group := encCreateSignalGroup(t, db, region.ID, ordinary1.ID)
+	encAddMembers(t, db, group, ordinary2.ID, superuser.ID)
 
 	defer func() {
 		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?, ?)", ordinary1.ID, ordinary2.ID, superuser.ID)
@@ -3524,14 +3574,16 @@ func TestSubmitRekey_SuperuserExclusion(t *testing.T) {
 
 	region := encCreateRegion(t, db, ordinary.ID, "Submit Rekey Superuser Region")
 	group := encCreateSignalGroup(t, db, region.ID, ordinary.ID)
+	helper := encCreateUser(t, db, "submit_rekey_helper")
+	encAddMembers(t, db, group, superuser.ID, helper.ID)
 
 	defer func() {
-		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", ordinary.ID, superuser.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?, ?)", ordinary.ID, superuser.ID, helper.ID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE secret_id IN (SELECT id FROM encrypted_secrets WHERE signal_group_id = ?)", group.ID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE signal_group_id = ?", group.ID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", group.ID)
 		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
-		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", ordinary.ID, superuser.ID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?, ?)", ordinary.ID, superuser.ID, helper.ID)
 	}()
 
 	// Create encryption keys for both users
@@ -3547,6 +3599,12 @@ func TestSubmitRekey_SuperuserExclusion(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Failed to create key for superuser: %v", err)
 	}
+	if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
+		UserID: helper.ID, PublicKey: encGenerateTestRSA2048PublicKey(t), WrappedPrivateKey: "priv_helper",
+		KeySalt: "salt_helper1234", KeyIV: "iv_helper1234",
+	}); err != nil {
+		t.Fatalf("Failed to create key for helper: %v", err)
+	}
 
 	secret := &models.EncryptedSecret{
 		SecretType:       models.SecretTypeSignalInvite,
@@ -3558,6 +3616,7 @@ func TestSubmitRekey_SuperuserExclusion(t *testing.T) {
 	wrappedKeys := []models.WrappedKeyEntry{
 		{UserID: ordinary.ID, WrappedDEK: "dek_ord"},
 		{UserID: superuser.ID, WrappedDEK: "dek_su_old"},
+		{UserID: helper.ID, WrappedDEK: "dek_helper"},
 	}
 	if err := secretRepo.Create(ctx, secret, wrappedKeys); err != nil {
 		t.Fatalf("Failed to create secret: %v", err)
@@ -3572,7 +3631,7 @@ func TestSubmitRekey_SuperuserExclusion(t *testing.T) {
 		if err := secretRepo.FlagRekeyForUser(ctx, ordinary.ID); err != nil {
 			t.Fatalf("Failed to flag ordinary user for rekey: %v", err)
 		}
-		err := secretRepo.SubmitRekey(ctx, secret.ID, ordinary.ID, ordinary.ID, "dek_ord_new")
+		err := secretRepo.SubmitRekey(ctx, secret.ID, helper.ID, ordinary.ID, "dek_ord_new")
 		if err != nil {
 			t.Errorf("SubmitRekey for ordinary user failed: %v", err)
 		}
@@ -3589,7 +3648,7 @@ func TestSubmitRekey_SuperuserExclusion(t *testing.T) {
 
 	t.Run("superuser rekey fails and preserves old key", func(t *testing.T) {
 		// Attempt to submit rekey for superuser (simulating forged/stale submission)
-		err := secretRepo.SubmitRekey(ctx, secret.ID, ordinary.ID, superuser.ID, "dek_su_forged")
+		err := secretRepo.SubmitRekey(ctx, secret.ID, helper.ID, superuser.ID, "dek_su_forged")
 		if err == nil {
 			t.Error("SubmitRekey for superuser should have failed, but succeeded")
 		}
@@ -3618,6 +3677,7 @@ func TestSubmitRekey_PromotionRace(t *testing.T) {
 
 	region := encCreateRegion(t, db, caller.ID, "Promotion Race Region")
 	group := encCreateSignalGroup(t, db, region.ID, caller.ID)
+	encAddMembers(t, db, group, target.ID)
 
 	defer func() {
 		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", caller.ID, target.ID)
@@ -3836,6 +3896,7 @@ func TestEncryptedSecretRepository_GroupRotation_ExcludesSuperusers(t *testing.T
 	superuserID := createConnectionTestUser(t, db, "grot_super")
 	regionID := createConnectionTestRegion(t, db, "GroupRotation Region")
 	groupID := createConnectionTestGroup(t, db, "GroupRotation Group", ordinaryUser, regionID)
+	encAddGroupMember(t, db, groupID, superuserID, false)
 
 	// Create encryption keys for both users
 	for _, u := range []struct{ id, pub string }{
@@ -4317,6 +4378,9 @@ func TestEncryptedSecretRepository_GroupRotation_ConnectionScoped(t *testing.T) 
 	legacySuperuser := createConnectionTestUser(t, db, "connscope_super")
 	promotedRecipient := createConnectionTestUser(t, db, "connscope_promo")
 	regionID := createConnectionTestRegion(t, db, "ConnScope Region")
+	groupID := createConnectionTestGroup(t, db, "ConnScope Group", ordinaryUser, regionID)
+	encAddGroupMember(t, db, groupID, legacySuperuser, false)
+	encAddGroupMember(t, db, groupID, promotedRecipient, false)
 	connID := uuid.New().String()
 
 	// Create encryption keys
@@ -4333,7 +4397,7 @@ func TestEncryptedSecretRepository_GroupRotation_ConnectionScoped(t *testing.T) 
 
 	t.Cleanup(func() {
 		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?, ?)", ordinaryUser, legacySuperuser, promotedRecipient)
-		cleanupConnectionTest(t, db, nil, []string{ordinaryUser, legacySuperuser, promotedRecipient}, []string{regionID}, []string{connID})
+		cleanupConnectionTest(t, db, []string{groupID}, []string{ordinaryUser, legacySuperuser, promotedRecipient}, []string{regionID}, []string{connID})
 	})
 
 	// Create a connection in the database
@@ -4342,6 +4406,9 @@ func TestEncryptedSecretRepository_GroupRotation_ConnectionScoped(t *testing.T) 
 		VALUES (?, ?, NOW())
 	`, connID, "Test Connection"); err != nil {
 		t.Fatalf("Failed to create connection: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id) VALUES (?, ?, ?)", uuid.New().String(), connID, groupID); err != nil {
+		t.Fatalf("Failed to add the group to the connection: %v", err)
 	}
 
 	// Create a signal group scoped to the connection

@@ -6071,7 +6071,62 @@ func TestGroupHandler_CreateSignalGroup_ResidentIneligibleRecipientRejected(t *t
 	}
 }
 
-func TestGroupHandler_NonMemberVerifiedResident_SeesResidentResourceNotChat(t *testing.T) {
+func TestGroupHandler_CreateSignalGroup_IneligibleRecipientRejectedForEveryRestrictedTier(t *testing.T) {
+	for _, tier := range []string{"trusted", "admin_only"} {
+		t.Run(tier, func(t *testing.T) {
+			suite := setupGroupTestSuite(t)
+
+			admin := suite.createTestUser("grpsg_inelig_adm_"+tier, models.TierVouched, false)
+			admin.VouchVerified = true
+			plain := suite.createTestUser("grpsg_inelig_plain_"+tier, models.TierVouched, false)
+			region := suite.createTestRegion("GrpSGIneligRegion_"+tier, models.RegionTypeCity, nil)
+
+			ctx := context.Background()
+			_ = suite.regionRepo.AddUserToRegion(ctx, admin.ID, region.ID, true)
+
+			groupID := suite.createActiveGroupForSignalTests(admin, region)
+			defer suite.cleanup([]string{admin.ID, plain.ID}, []string{region.ID}, []string{groupID})
+			if err := suite.groupRepo.AddMember(ctx, groupID, plain.ID, false, false); err != nil {
+				t.Fatalf("AddMember failed: %v", err)
+			}
+
+			payload := "encrypted_payload_data"
+			iv := "encryption_iv_data"
+			body := models.CreateGroupSignalGroupRequest{
+				GroupName:        "Restricted Chat",
+				AccessTier:       tier,
+				EncryptedPayload: &payload,
+				EncryptionIV:     &iv,
+				WrappedKeys: []models.WrappedKeyEntry{
+					{UserID: admin.ID, WrappedDEK: generateTestWrappedDEK()},
+					{UserID: plain.ID, WrappedDEK: generateTestWrappedDEK()},
+				},
+			}
+			bodyBytes, _ := json.Marshal(body)
+
+			req := httptest.NewRequest("POST", "/api/v1/groups/"+groupID+"/signal-groups", bytes.NewReader(bodyBytes))
+			req.Header.Set("Content-Type", "application/json")
+			q := req.URL.Query()
+			q.Set("id", groupID)
+			req.URL.RawQuery = q.Encode()
+			req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(admin)))
+
+			rec := httptest.NewRecorder()
+			suite.handler.CreateSignalGroup(rec, req)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("Expected 400, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var errResp map[string]interface{}
+			_ = json.NewDecoder(rec.Body).Decode(&errResp)
+			if errResp["error"] != "invalid_recipient" {
+				t.Errorf("Expected invalid_recipient, got %v", errResp["error"])
+			}
+		})
+	}
+}
+
+func TestGroupHandler_NonMemberVerifiedResident_SeesNoRestrictedItems(t *testing.T) {
 	suite := setupGroupTestSuite(t)
 
 	admin := suite.createTestUser("grpres_nmres_admin", models.TierVouched, false)
@@ -6133,8 +6188,8 @@ func TestGroupHandler_NonMemberVerifiedResident_SeesResidentResourceNotChat(t *t
 	}
 	var resResp map[string][]models.GroupResource
 	_ = json.NewDecoder(rec.Body).Decode(&resResp)
-	if len(resResp["resources"]) != 1 || resResp["resources"][0].AccessTier != models.AccessTierResident {
-		t.Errorf("Expected exactly the Resident resource, got %+v", resResp["resources"])
+	if len(resResp["resources"]) != 0 {
+		t.Errorf("Expected no resources for a non-member resident, got %+v", resResp["resources"])
 	}
 
 	rec = httptest.NewRecorder()
@@ -6365,13 +6420,13 @@ func TestGroupHandler_ListResources_SuperuserVerifiedResident(t *testing.T) {
 	if err := suite.regionRepo.UpgradeUserRegionToVerified(ctx, superuser.ID, region.ID, false); err != nil {
 		t.Fatalf("UpgradeUserRegionToVerified failed: %v", err)
 	}
-	pv3ExpectList(t, "verified", suite, superuser, group.ID, "open", "resident")
+	pv3ExpectList(t, "verified", suite, superuser, group.ID, "open")
 
 	// 3. Child region membership.
 	if err := suite.regionRepo.AddUserToRegion(ctx, childSuper.ID, childRegion.ID, false); err != nil {
 		t.Fatalf("AddUserToRegion child failed: %v", err)
 	}
-	pv3ExpectList(t, "child region", suite, childSuper, group.ID, "open", "resident")
+	pv3ExpectList(t, "child region", suite, childSuper, group.ID, "open")
 
 	// 4. An ordinary non-member of an unlisted group gets 404.
 	if err := suite.regionRepo.AddUserToRegion(ctx, ordinary.ID, region.ID, false); err != nil {
@@ -6410,15 +6465,15 @@ func pv3MemberListTest(t *testing.T, prefix string, makeTrusted, makeAdmin bool,
 }
 
 func TestGroupHandler_ListResources_SuperuserMember(t *testing.T) {
-	pv3MemberListTest(t, "pv3_ls_mem", false, false, "open", "member")
+	pv3MemberListTest(t, "pv3_ls_mem", false, false, "open")
 }
 
 func TestGroupHandler_ListResources_SuperuserTrustedMember(t *testing.T) {
-	pv3MemberListTest(t, "pv3_ls_trust", true, false, "open", "member", "trusted")
+	pv3MemberListTest(t, "pv3_ls_trust", true, false, "open")
 }
 
 func TestGroupHandler_ListResources_SuperuserGroupAdmin(t *testing.T) {
-	pv3MemberListTest(t, "pv3_ls_adm", false, true, "open", "member", "trusted", "admin_only")
+	pv3MemberListTest(t, "pv3_ls_adm", false, true, "open")
 }
 
 func TestGroupHandler_UpdateResource_SuperuserNonMemberForbidden(t *testing.T) {

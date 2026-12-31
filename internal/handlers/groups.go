@@ -308,21 +308,15 @@ func (h *GroupHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	memberInfo, err := h.groupRepo.GetMember(r.Context(), groupID, claims.UserID)
+	access, err := h.groupRepo.AccessFacts(r.Context(), groupID, claims.UserID)
 	if err != nil {
-		writeServerError(w, r, err, "Failed to get membership info", "group", "get_group")
-		return
-	}
-
-	isVerifiedResident, err := h.groupRepo.IsVerifiedResidentMember(r.Context(), groupID, claims.UserID)
-	if err != nil {
-		writeServerError(w, r, err, "Failed to check resident status", "group", "get_group")
+		writeServerError(w, r, err, "Failed to check access", "group", "get_group")
 		return
 	}
 
 	var filteredSignalGroups []models.SignalGroupPublic
 	for _, sg := range groupDetails.SignalGroups {
-		if isSuperuser || database.UserMeetsAccessTier(models.AccessTier(sg.AccessTier), true, isVerifiedResident, memberInfo) {
+		if isSuperuser || access.Meets(models.AccessTier(sg.AccessTier)) {
 			// Clear plaintext_invite_link for non-open tiers
 			if sg.AccessTier != "open" {
 				sg.PlaintextInviteLink = nil
@@ -1444,27 +1438,65 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 		PlaintextInviteLink: req.InviteLink,
 	}
 
-	if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
-		if accessTier != models.AccessTierOpen {
-			// Lock the recipients' users and key rows (in user-id order) before any other lock or
-			// write, then check eligibility and that every wrap used the currently stored key.
-			recipientIDs := make([]string, 0, len(req.WrappedKeys))
-			for _, wk := range req.WrappedKeys {
-				recipientIDs = append(recipientIDs, wk.UserID)
+	if err := h.db.TransactionWithRetry(r.Context(), func(tx *sql.Tx) error {
+		// The group lock comes first, then the users and key rows (docs/LOCKING.md).
+		if lockErr := database.LockGroupsTx(r.Context(), tx, groupID); lockErr != nil {
+			if errors.Is(lockErr, database.ErrLockTargetMissing) {
+				return errCreateGroupGone
 			}
-			storedKeys, lockErr := database.LockPublicKeysTx(r.Context(), tx, recipientIDs)
+			return lockErr
+		}
+
+		var storedKeys map[string]string
+		if accessTier != models.AccessTierOpen {
+			// Lock the recipients' and the caller's users and key rows (in user-id order): the
+			// chat's created_by and updated_by reference the caller's row.
+			lockIDs := make([]string, 0, len(req.WrappedKeys)+1)
+			lockIDs = append(lockIDs, claims.UserID)
+			for _, wk := range req.WrappedKeys {
+				lockIDs = append(lockIDs, wk.UserID)
+			}
+			var lockErr error
+			storedKeys, lockErr = database.LockPublicKeysTx(r.Context(), tx, lockIDs)
 			if lockErr != nil {
+				if errors.Is(lockErr, database.ErrLockTargetMissing) {
+					return errNotGroupAdmin
+				}
 				return lockErr
 			}
-			if accessTier == models.AccessTierResident {
-				for _, wk := range req.WrappedKeys {
-					eligible, eligErr := h.groupRepo.IsResidentChatRecipientEligibleTx(r.Context(), tx, groupID, wk.UserID)
-					if eligErr != nil {
-						return eligErr
-					}
-					if !eligible {
-						return errIneligibleResidentRecipient
-					}
+		} else if lockErr := database.LockUsersTx(r.Context(), tx, claims.UserID); lockErr != nil {
+			if errors.Is(lockErr, database.ErrLockTargetMissing) {
+				return errNotGroupAdmin
+			}
+			return lockErr
+		}
+
+		// Recheck the caller under the locks: an eligible admin, or a superuser.
+		var callerIsSuperuser bool
+		if scanErr := tx.QueryRowContext(r.Context(), "SELECT is_superuser FROM users WHERE id = ? LOCK IN SHARE MODE", claims.UserID).Scan(&callerIsSuperuser); scanErr != nil {
+			if errors.Is(scanErr, sql.ErrNoRows) {
+				return errNotGroupAdmin
+			}
+			return scanErr
+		}
+		if !callerIsSuperuser {
+			eligibleAdmin, adminErr := database.IsEligibleAdminTx(r.Context(), tx, groupID, claims.UserID)
+			if adminErr != nil {
+				return adminErr
+			}
+			if !eligibleAdmin {
+				return errNotGroupAdmin
+			}
+		}
+
+		if accessTier != models.AccessTierOpen {
+			for _, wk := range req.WrappedKeys {
+				facts, factsErr := h.groupRepo.AccessFactsTx(r.Context(), tx, groupID, wk.UserID)
+				if factsErr != nil {
+					return factsErr
+				}
+				if !facts.Meets(accessTier) {
+					return errIneligibleRecipient
 				}
 			}
 			for _, wk := range req.WrappedKeys {
@@ -1472,6 +1504,15 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 					return errRecipientKeysChanged
 				}
 			}
+		}
+
+		// Every creation takes the group lock first, so the count cannot rise before commit.
+		count, countErr := h.signalGroupRepo.CountByOwnerGroupForUpdate(r.Context(), tx, groupID)
+		if countErr != nil {
+			return countErr
+		}
+		if count >= maxSignalGroupsPerOwnerGroup {
+			return errSignalGroupLimit
 		}
 
 		if err := h.signalGroupRepo.CreateForOwnerGroupTx(r.Context(), tx, signalGroup); err != nil {
@@ -1493,15 +1534,23 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 		}
 		return nil
 	}); err != nil {
-		if errors.Is(err, errRecipientKeysChanged) {
+		if writeDeadlockRetry(w, err) {
+			return
+		}
+		switch {
+		case errors.Is(err, errCreateGroupGone):
+			writeError(w, http.StatusNotFound, "not_found", "Group not found")
+		case errors.Is(err, errNotGroupAdmin):
+			writeError(w, http.StatusForbidden, "forbidden", "You must be an admin of this group")
+		case errors.Is(err, errSignalGroupLimit):
+			writeError(w, http.StatusBadRequest, "limit_reached", "Maximum number of signal groups reached for this group")
+		case errors.Is(err, errRecipientKeysChanged):
 			writeError(w, http.StatusConflict, "recipient_keys_changed", "A member's encryption keys changed. Please submit again.")
-			return
+		case errors.Is(err, errIneligibleRecipient):
+			writeError(w, http.StatusBadRequest, "invalid_recipient", "wrapped_keys includes a user who is not eligible for this chat")
+		default:
+			writeServerError(w, r, err, "Failed to create signal group", "group", "create_signal_group")
 		}
-		if errors.Is(err, errIneligibleResidentRecipient) {
-			writeError(w, http.StatusBadRequest, "invalid_recipient", "wrapped_keys includes a user who is not eligible for this Resident chat")
-			return
-		}
-		writeServerError(w, r, err, "Failed to create signal group", "group", "create_signal_group")
 		return
 	}
 
@@ -1524,7 +1573,12 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-var errIneligibleResidentRecipient = errors.New("wrapped_keys includes a user who is not eligible for this Resident chat")
+var (
+	errIneligibleRecipient = errors.New("wrapped_keys includes a user who is not eligible for this chat")
+	errNotGroupAdmin       = errors.New("caller is not an admin of the group")
+	errSignalGroupLimit    = errors.New("signal group limit reached")
+	errCreateGroupGone     = errors.New("group was deleted")
+)
 
 var errRecipientKeysChanged = errors.New("recipient public keys changed")
 
@@ -1560,24 +1614,17 @@ func (h *GroupHandler) ListSignalGroups(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Get user's membership info for access tier filtering
-	memberInfo, err := h.groupRepo.GetMember(r.Context(), groupID, claims.UserID)
+	// Get the user's access for tier filtering
+	access, err := h.groupRepo.AccessFacts(r.Context(), groupID, claims.UserID)
 	if err != nil {
-		writeServerError(w, r, err, "Failed to get membership info", "group", "list_signal_groups")
-		return
-	}
-
-	// Determine if user is a verified resident in any of the group's regions
-	isVerifiedResident, err := h.groupRepo.IsVerifiedResidentMember(r.Context(), groupID, claims.UserID)
-	if err != nil {
-		writeServerError(w, r, err, "Failed to check resident status", "group", "list_signal_groups")
+		writeServerError(w, r, err, "Failed to check access", "group", "list_signal_groups")
 		return
 	}
 
 	// Filter signal groups by access tier
 	var filteredGroups []models.SignalGroupPublic
 	for _, sg := range signalGroups {
-		if isSuperuser || database.UserMeetsAccessTier(sg.AccessTier, true, isVerifiedResident, memberInfo) {
+		if isSuperuser || access.Meets(sg.AccessTier) {
 			publicGroup := models.SignalGroupPublic{
 				ID:                 sg.ID,
 				OwnerGroupID:      sg.OwnerGroupID,
@@ -1654,22 +1701,13 @@ func (h *GroupHandler) GetSignalGroupSecret(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Get member info for access tier check
-	memberInfo, err := h.groupRepo.GetMember(r.Context(), *signalGroup.OwnerGroupID, claims.UserID)
-	if err != nil {
-		writeServerError(w, r, err, "Failed to get membership info", "group", "get_signal_group_secret")
-		return
-	}
-
-	// Determine if user is a verified resident
-	isVerifiedResident, err := h.groupRepo.IsVerifiedResidentMember(r.Context(), *signalGroup.OwnerGroupID, claims.UserID)
-	if err != nil {
-		writeServerError(w, r, err, "Failed to check resident status", "group", "get_signal_group_secret")
-		return
-	}
-
 	// Check access tier
-	if !isSuperuser && !database.UserMeetsAccessTier(signalGroup.AccessTier, true, isVerifiedResident, memberInfo) {
+	access, err := h.groupRepo.AccessFacts(r.Context(), *signalGroup.OwnerGroupID, claims.UserID)
+	if err != nil {
+		writeServerError(w, r, err, "Failed to check access", "group", "get_signal_group_secret")
+		return
+	}
+	if !isSuperuser && !access.Meets(signalGroup.AccessTier) {
 		writeError(w, http.StatusForbidden, "forbidden", "You do not have access to this chat")
 		return
 	}
@@ -1829,36 +1867,17 @@ func (h *GroupHandler) ListResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get user's membership info for access tier filtering
-	memberInfo, err := h.groupRepo.GetMember(r.Context(), groupID, claims.UserID)
+	// Get the user's access for tier filtering
+	access, err := h.groupRepo.AccessFacts(r.Context(), groupID, claims.UserID)
 	if err != nil {
-		writeServerError(w, r, err, "Failed to get membership info", "group", "list_resources")
+		writeServerError(w, r, err, "Failed to check access", "group", "list_resources")
 		return
-	}
-
-	// Determine if user is a verified resident in any of the group's regions
-	isVerifiedResident := false
-	regions, err := h.groupRepo.GetRegions(r.Context(), groupID)
-	if err != nil {
-		writeServerError(w, r, err, "Failed to get group regions", "group", "list_resources")
-		return
-	}
-	for _, region := range regions {
-		inRegion, regionErr := h.regionRepo.IsUserVerifiedInRegion(r.Context(), claims.UserID, region.ID)
-		if regionErr != nil {
-			writeServerError(w, r, regionErr, "Failed to check region membership", "group", "list_resources")
-			return
-		}
-		if inRegion {
-			isVerifiedResident = true
-			break
-		}
 	}
 
 	// Filter resources by access tier
 	var filteredResources []models.GroupResource
 	for _, resource := range allResources {
-		if (resource.AccessTier == models.AccessTierResident && isVerifiedResident) || database.UserMeetsAccessTier(resource.AccessTier, true, isVerifiedResident, memberInfo) {
+		if access.Meets(resource.AccessTier) {
 			filteredResources = append(filteredResources, resource)
 		}
 	}
@@ -2537,24 +2556,17 @@ func (h *GroupHandler) ListMeshtasticChannels(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// Get user's membership info for access tier filtering
-	memberInfo, err := h.groupRepo.GetMember(r.Context(), groupID, claims.UserID)
+	// Get the user's access for tier filtering
+	access, err := h.groupRepo.AccessFacts(r.Context(), groupID, claims.UserID)
 	if err != nil {
-		writeServerError(w, r, err, "Failed to get membership info", "group", "list_meshtastic_channels")
-		return
-	}
-
-	// Determine if user is a verified resident in any of the group's regions
-	isVerifiedResident, err := h.groupRepo.IsVerifiedResidentMember(r.Context(), groupID, claims.UserID)
-	if err != nil {
-		writeServerError(w, r, err, "Failed to check resident status", "group", "list_meshtastic_channels")
+		writeServerError(w, r, err, "Failed to check access", "group", "list_meshtastic_channels")
 		return
 	}
 
 	// Filter meshtastic channels by access tier
 	var filteredChannels []models.MeshtasticChannelPublic
 	for _, mc := range meshtasticChannels {
-		if isSuperuser || database.UserMeetsAccessTier(mc.AccessTier, true, isVerifiedResident, memberInfo) {
+		if isSuperuser || access.Meets(mc.AccessTier) {
 			filteredChannels = append(filteredChannels, models.MeshtasticChannelPublic{
 				ID:                 mc.ID,
 				OwnerGroupID:       mc.OwnerGroupID,

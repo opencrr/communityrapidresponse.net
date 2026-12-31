@@ -752,18 +752,23 @@ func (h *EncryptionHandler) SubmitRekeys(w http.ResponseWriter, r *http.Request)
 		allowed[p.SecretID+"\x00"+p.TargetUserID] = true
 	}
 
-	// Lock the targets' users and key rows (in user-id order, before any other lock), then accept
-	// only wraps made for the key currently stored. A wrap for a replaced key is skipped and the
-	// row stays flagged.
-	targetIDs := make([]string, 0, len(req.Rekeys))
+	// Lock the secrets' groups and connections (docs/LOCKING.md), then the caller's and the targets'
+	// users and key rows (in user-id order), then accept only wraps made for the key currently
+	// stored. A wrap for a replaced key is skipped and the row stays flagged. Only the secrets of
+	// submitted entries in the caller's allowed pairs need their scopes locked.
+	lockUserIDs := []string{claims.UserID}
+	secretIDs := make([]string, 0, len(req.Rekeys))
 	for _, entry := range req.Rekeys {
-		targetIDs = append(targetIDs, entry.TargetUserID)
+		lockUserIDs = append(lockUserIDs, entry.TargetUserID)
+		if allowed[entry.SecretID+"\x00"+entry.TargetUserID] {
+			secretIDs = append(secretIDs, entry.SecretID)
+		}
 	}
 
 	var accepted []models.RekeyEntry
-	if err := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
+	if err := h.encryptedSecretRepo.InSecretScopesTx(r.Context(), h.db, secretIDs, func(tx *sql.Tx) error {
 		accepted = accepted[:0]
-		stored, err := database.LockPublicKeysTx(r.Context(), tx, targetIDs)
+		stored, err := database.LockPublicKeysTx(r.Context(), tx, lockUserIDs)
 		if err != nil {
 			return err
 		}
@@ -791,6 +796,9 @@ func (h *EncryptionHandler) SubmitRekeys(w http.ResponseWriter, r *http.Request)
 		}
 		return nil
 	}); err != nil {
+		if writeDeadlockRetry(w, err) {
+			return
+		}
 		writeServerError(w, r, err, "Failed to submit re-keys", "encryption", "submit_rekeys")
 		return
 	}
@@ -888,6 +896,9 @@ func (h *EncryptionHandler) SubmitGroupRotation(w http.ResponseWriter, r *http.R
 	}
 
 	if err := h.encryptedSecretRepo.SubmitGroupRotationChecked(r.Context(), req.SecretID, claims.UserID, req.EncryptedPayload, req.EncryptionIV, req.WrappedKeys, req.RecipientPublicKeys); err != nil {
+		if writeDeadlockRetry(w, err) {
+			return
+		}
 		if errors.Is(err, database.ErrRecipientKeysChanged) {
 			writeError(w, http.StatusConflict, "recipient_keys_changed", "A recipient's encryption keys changed. Reload and try again.")
 			return

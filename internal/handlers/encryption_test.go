@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/google/uuid"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
@@ -266,21 +267,46 @@ func encCreateRegion(t *testing.T, db *database.DB, createdBy string, name strin
 	return region
 }
 
-// encCreateSignalGroup creates a signal group scoped to a region
-func encCreateSignalGroup(t *testing.T, db *database.DB, regionID, createdBy string) *models.SignalGroup {
+// encCreateSignalGroup creates a member-tier signal group owned by a new group, whose only member is
+// createdBy, an admin. The region is unused: chats owned by a region have no recipients. Other users
+// that must hold keys are added with encAddGroupMembers.
+func encCreateSignalGroup(t *testing.T, db *database.DB, _ string, createdBy string) *models.SignalGroup {
 	t.Helper()
 	repo := database.NewSignalGroupRepository(db)
 	ctx := context.Background()
 
+	ownerID := uuid.New().String()
+	if _, err := db.ExecContext(ctx, "INSERT INTO `groups` (id, name) VALUES (?, ?)", ownerID, "enc_"+ownerID[:8]); err != nil {
+		t.Fatalf("Failed to create owner group: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM group_members WHERE group_id = ?", ownerID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM `groups` WHERE id = ?", ownerID)
+	})
+	encAddGroupMembers(t, db, ownerID, true, createdBy)
+
 	group := &models.SignalGroup{
-		RegionID:  strPtr(regionID),
-		GroupName: "Test Signal Group",
-		CreatedBy: strPtr(createdBy),
+		OwnerGroupID: strPtr(ownerID),
+		GroupName:    "Test Signal Group",
+		CreatedBy:    strPtr(createdBy),
+		AccessTier:   models.AccessTierMember,
 	}
 	if err := repo.Create(ctx, group); err != nil {
 		t.Fatalf("Failed to create test signal group: %v", err)
 	}
 	return group
+}
+
+// encAddGroupMembers adds members to a group.
+func encAddGroupMembers(t *testing.T, db *database.DB, groupID string, admin bool, userIDs ...string) {
+	t.Helper()
+	for _, id := range userIDs {
+		if _, err := db.ExecContext(context.Background(),
+			"INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (?, ?, ?, ?)",
+			uuid.New().String(), groupID, id, admin); err != nil {
+			t.Fatalf("Failed to add member %s to group %s: %v", id, groupID, err)
+		}
+	}
 }
 
 // =============================================================================
@@ -1236,14 +1262,16 @@ func TestEncryptionHandler_SubmitRekeys_Success(t *testing.T) {
 			AddRow("secret-1", "target-user-1", "pub-1", "caller-dek-1", "group-1", "Group 1", nil).
 			AddRow("secret-2", "target-user-2", "pub-2", "caller-dek-2", "group-2", "Group 2", nil))
 
+	expectSecretScopeLookup(suite.secretMock, []string{"secret-1", "secret-2"}, []string{"group-1", "group-2"})
 	suite.keyMock.ExpectBegin()
-	expectRecipientLocks(suite.keyMock, []string{"target-user-1", "target-user-2"}, map[string]string{"target-user-1": "pub-1", "target-user-2": "pub-2"})
+	expectGroupLocks(suite.keyMock, "group-1", "group-2")
+	expectRecipientLocks(suite.keyMock, []string{"target-user-1", "target-user-2", "user-123"}, map[string]string{"target-user-1": "pub-1", "target-user-2": "pub-2"})
 	suite.keyMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-user-1", "target-user-1", "user-123").
+		WithArgs(rekeyUpdateArgs(dek1, "secret-1", "target-user-1", "user-123")...).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	suite.keyMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek2, sqlmock.AnyArg(), "secret-2", "target-user-2", "target-user-2", "user-123").
+		WithArgs(rekeyUpdateArgs(dek2, "secret-2", "target-user-2", "user-123")...).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	suite.keyMock.ExpectCommit()
 
@@ -1309,7 +1337,7 @@ func TestEncryptionHandler_SubmitRekeys_RejectsForgedTarget(t *testing.T) {
 			AddRow("secret-1", "victim", "pub-victim", "caller-dek-1", "group-1", "Group 1", nil))
 
 	suite.keyMock.ExpectBegin()
-	expectRecipientLocks(suite.keyMock, []string{"other-user"}, map[string]string{"other-user": "pub-other"})
+	expectRecipientLocks(suite.keyMock, []string{"other-user", "user-123"}, map[string]string{"other-user": "pub-other"})
 	suite.keyMock.ExpectCommit()
 
 	// Attacker submits a rekey for a DIFFERENT, unadvertised target for the same
@@ -1376,19 +1404,21 @@ func TestEncryptionHandler_SubmitRekeys_PartialFailures(t *testing.T) {
 			AddRow("secret-1", "target-1", "pub-1", "caller-dek-1", "group-1", "Group 1", nil).
 			AddRow("secret-3", "target-3", "pub-3", "caller-dek-3", "group-3", "Group 3", nil))
 
+	expectSecretScopeLookup(suite.secretMock, []string{"secret-1", "secret-3"}, []string{"group-1", "group-3"})
 	suite.keyMock.ExpectBegin()
-	expectRecipientLocks(suite.keyMock, []string{"target-1", "target-2", "target-3"}, map[string]string{"target-1": "pub-1", "target-2": "pub-2", "target-3": "pub-3"})
+	expectGroupLocks(suite.keyMock, "group-1", "group-3")
+	expectRecipientLocks(suite.keyMock, []string{"target-1", "target-2", "target-3", "user-123"}, map[string]string{"target-1": "pub-1", "target-2": "pub-2", "target-3": "pub-3"})
 
 	// First entry: in pending set, succeeds
 	suite.keyMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek1, sqlmock.AnyArg(), "secret-1", "target-1", "target-1", "user-123").
+		WithArgs(rekeyUpdateArgs(dek1, "secret-1", "target-1", "user-123")...).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Second entry: skipped (empty SecretID) — no UPDATE
 
 	// Third entry: in pending set, but the row was already re-keyed (no rows updated)
 	suite.keyMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(dek3, sqlmock.AnyArg(), "secret-3", "target-3", "target-3", "user-123").
+		WithArgs(rekeyUpdateArgs(dek3, "secret-3", "target-3", "user-123")...).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	suite.keyMock.ExpectCommit()
 
@@ -1836,7 +1866,7 @@ func TestEncryptionHandler_GetPublicKeys_ByConnection(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 
 	columns := []string{"user_id", "public_key"}
-	suite.keyMock.ExpectQuery("SELECT DISTINCT ek.user_id, ek.public_key FROM user_encryption_keys").
+	suite.keyMock.ExpectQuery("SELECT ek.user_id, ek.public_key FROM user_encryption_keys ek WHERE \\(EXISTS \\(SELECT 1 FROM connection_members cm").
 		WithArgs("conn-abc").
 		WillReturnRows(
 			sqlmock.NewRows(columns).
@@ -1932,7 +1962,7 @@ func TestEncryptionHandler_GetPublicKeys_SuperuserBypassesMembershipConnection(t
 	expectUserGetByID(suite.keyMock, "superuser-1", true)
 
 	columns := []string{"user_id", "public_key"}
-	suite.keyMock.ExpectQuery("SELECT DISTINCT ek.user_id, ek.public_key FROM user_encryption_keys").
+	suite.keyMock.ExpectQuery("SELECT ek.user_id, ek.public_key FROM user_encryption_keys ek WHERE \\(EXISTS \\(SELECT 1 FROM connection_members cm").
 		WithArgs("conn-any").
 		WillReturnRows(
 			sqlmock.NewRows(columns).
@@ -2020,7 +2050,7 @@ func TestEncryptionHandler_GetPublicKeys_ByConnectionUnknownLevelDefaultsAllMemb
 	// An unrecognized access_level must fall back to all_members: no admin filter,
 	// so the query must NOT contain the admin predicate. Match the base query prefix.
 	columns := []string{"user_id", "public_key"}
-	suite.keyMock.ExpectQuery("SELECT DISTINCT ek.user_id, ek.public_key FROM user_encryption_keys").
+	suite.keyMock.ExpectQuery("SELECT ek.user_id, ek.public_key FROM user_encryption_keys ek WHERE \\(EXISTS \\(SELECT 1 FROM connection_members cm").
 		WithArgs("conn-abc").
 		WillReturnRows(
 			sqlmock.NewRows(columns).
@@ -2691,7 +2721,7 @@ func TestEncryptionHandler_SubmitRekeys_RejectsPairNotInPendingSet(t *testing.T)
 		WillReturnRows(sqlmock.NewRows([]string{"secret_id", "target_user_id", "target_public_key", "caller_wrapped_dek", "group_id", "group_name", "connection_id"})) // empty result
 
 	suite.keyMock.ExpectBegin()
-	expectRecipientLocks(suite.keyMock, []string{"target-1"}, map[string]string{"target-1": "pub-1"})
+	expectRecipientLocks(suite.keyMock, []string{"target-1", "user-123"}, map[string]string{"target-1": "pub-1"})
 	suite.keyMock.ExpectCommit()
 
 	requestBody, _ := json.Marshal(models.SubmitRekeysRequest{
@@ -2771,7 +2801,7 @@ func TestEncryptionHandler_SubmitRekeys_SkipsEntriesWithMissingFields(t *testing
 		WillReturnRows(sqlmock.NewRows([]string{"secret_id", "target_user_id", "target_public_key", "caller_wrapped_dek", "group_id", "group_name", "connection_id"}))
 
 	suite.keyMock.ExpectBegin()
-	expectRecipientLocks(suite.keyMock, []string{"u1"}, map[string]string{"u1": "pub-u1"})
+	expectRecipientLocks(suite.keyMock, []string{"u1", "user-123"}, map[string]string{"u1": "pub-u1"})
 	suite.keyMock.ExpectCommit()
 
 	// All entries have missing required fields — none should hit an UPDATE
@@ -2964,12 +2994,13 @@ func TestEncryptionHandler_SubmitGroupRotation_Success(t *testing.T) {
 
 	// SubmitGroupRotation runs everything in one transaction: COUNT (caller pending),
 	// SELECT current recipients (authoritative set), then UPDATE + DELETE + INSERT keys.
+	expectRotationLookup(suite.secretMock, "secret-1", "group-1", 1, []string{"other-user", "user-123"})
 	suite.secretMock.ExpectBegin()
-	expectRecipientLocks(suite.secretMock, []string{"other-user", "user-123"}, map[string]string{"other-user": "pub-other-user", "user-123": "pub-user-123"})
-	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
+	expectRotationLocks(suite.secretMock, "secret-1", "group-1", 1, []string{"other-user", "user-123"}, map[string]string{"other-user": "pub-other-user", "user-123": "pub-user-123"}, []string{"other-user", "user-123"})
+	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*LOCK IN SHARE MODE").
 		WithArgs("secret-1", "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
+	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*LOCK IN SHARE MODE").
 		WithArgs("secret-1").
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-123").AddRow("other-user"))
 	suite.secretMock.ExpectExec("UPDATE encrypted_secrets").
@@ -3056,6 +3087,10 @@ func TestEncryptionHandler_SubmitGroupRotation_NotPending(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)
 
 	// COUNT returns 0 — caller is not a pending group rotation survivor for this secret
+	expectSecretScopeLookup(suite.secretMock, []string{"secret-999"}, nil)
+	suite.secretMock.ExpectQuery("SELECT version FROM encrypted_secret_versions WHERE secret_id = \\? AND state = 'current'$").
+		WithArgs("secret-999").
+		WillReturnRows(sqlmock.NewRows([]string{"version"}))
 	suite.secretMock.ExpectBegin()
 	expectRecipientLocks(suite.secretMock, []string{"user-123"}, map[string]string{"user-123": "pub-user-123"})
 	suite.secretMock.ExpectQuery("SELECT COUNT").
@@ -3092,12 +3127,13 @@ func TestEncryptionHandler_SubmitGroupRotation_DropsSurvivor(t *testing.T) {
 
 	// Caller is pending, but the authoritative recipient set includes a survivor (other-user)
 	// the caller omitted from wrapped_keys. The rotation must be rejected so survivors keep access.
+	expectRotationLookup(suite.secretMock, "secret-1", "group-1", 1, []string{"other-user", "user-123"})
 	suite.secretMock.ExpectBegin()
-	expectRecipientLocks(suite.secretMock, []string{"user-123"}, map[string]string{"user-123": "pub-user-123"})
-	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
+	expectRotationLocks(suite.secretMock, "secret-1", "group-1", 1, []string{"other-user", "user-123"}, map[string]string{"other-user": "pub-other-user", "user-123": "pub-user-123"}, []string{"other-user", "user-123"})
+	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*LOCK IN SHARE MODE").
 		WithArgs("secret-1", "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
+	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*LOCK IN SHARE MODE").
 		WithArgs("secret-1").
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-123").AddRow("other-user"))
 	suite.secretMock.ExpectRollback()
@@ -3136,12 +3172,13 @@ func TestEncryptionHandler_SubmitGroupRotation_ForgedRecipient(t *testing.T) {
 
 	// Caller is pending, but wrapped_keys includes a user (removed-user) who is no longer a
 	// current recipient. The rotation must be rejected so removed members cannot be re-granted access.
+	expectRotationLookup(suite.secretMock, "secret-1", "group-1", 1, []string{"user-123"})
 	suite.secretMock.ExpectBegin()
-	expectRecipientLocks(suite.secretMock, []string{"removed-user", "user-123"}, map[string]string{"removed-user": "pub-removed-user", "user-123": "pub-user-123"})
-	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
+	expectRotationLocks(suite.secretMock, "secret-1", "group-1", 1, []string{"removed-user", "user-123"}, map[string]string{"removed-user": "pub-removed-user", "user-123": "pub-user-123"}, []string{"user-123"})
+	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*LOCK IN SHARE MODE").
 		WithArgs("secret-1", "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
+	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*LOCK IN SHARE MODE").
 		WithArgs("secret-1").
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-123"))
 	suite.secretMock.ExpectRollback()
@@ -3182,12 +3219,13 @@ func TestEncryptionHandler_SubmitGroupRotation_RejectsIncludedSuperuser(t *testi
 	// Caller is pending. wrapped_keys tries to include a superuser, which must be rejected.
 	// The current recipients query filters out superusers, so superuser-123 won't be in the
 	// authoritative set, causing the exact-set validation to fail.
+	expectRotationLookup(suite.secretMock, "secret-1", "group-1", 1, []string{"user-123"})
 	suite.secretMock.ExpectBegin()
-	expectRecipientLocks(suite.secretMock, []string{"superuser-123", "user-123"}, map[string]string{"superuser-123": "pub-superuser-123", "user-123": "pub-user-123"})
-	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
+	expectRotationLocks(suite.secretMock, "secret-1", "group-1", 1, []string{"superuser-123", "user-123"}, map[string]string{"superuser-123": "pub-superuser-123", "user-123": "pub-user-123"}, []string{"user-123"})
+	suite.secretMock.ExpectQuery("SELECT COUNT.*FROM encrypted_secret_keys esk.*LOCK IN SHARE MODE").
 		WithArgs("secret-1", "user-123").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*INNER JOIN users u ON esk.user_id = u.id.*LOCK IN SHARE MODE").
+	suite.secretMock.ExpectQuery("SELECT esk.user_id.*FROM encrypted_secret_keys esk.*LOCK IN SHARE MODE").
 		WithArgs("secret-1").
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-123"))
 	suite.secretMock.ExpectRollback()
@@ -3350,17 +3388,19 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion(t *testing.T) {
 			AddRow("secret-1", "ordinary-user", "pub-ord", "caller-dek-1", "group-1", "Group 1", nil).
 			AddRow("secret-2", "superuser-user", "pub-su", "caller-dek-2", "group-2", "Group 2", nil))
 
+	expectSecretScopeLookup(suite.secretMock, []string{"secret-1", "secret-2"}, []string{"group-1", "group-2"})
 	suite.keyMock.ExpectBegin()
-	expectRecipientLocks(suite.keyMock, []string{"ordinary-user", "superuser-user"}, map[string]string{"ordinary-user": "pub-ord", "superuser-user": "pub-su"})
+	expectGroupLocks(suite.keyMock, "group-1", "group-2")
+	expectRecipientLocks(suite.keyMock, []string{"ordinary-user", "superuser-user", "user-123"}, map[string]string{"ordinary-user": "pub-ord", "superuser-user": "pub-su"})
 
 	// Ordinary member rekey succeeds
 	suite.keyMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(ordinaryDEK, sqlmock.AnyArg(), "secret-1", "ordinary-user", "ordinary-user", "user-123").
+		WithArgs(rekeyUpdateArgs(ordinaryDEK, "secret-1", "ordinary-user", "user-123")...).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Mocked 0-row UPDATE for the superuser pair
 	suite.keyMock.ExpectExec("UPDATE encrypted_secret_keys").
-		WithArgs(superuserDEK, sqlmock.AnyArg(), "secret-2", "superuser-user", "superuser-user", "user-123").
+		WithArgs(rekeyUpdateArgs(superuserDEK, "secret-2", "superuser-user", "user-123")...).
 		WillReturnResult(sqlmock.NewResult(0, 0)) // 0 rows affected = rejection
 	suite.keyMock.ExpectCommit()
 
@@ -3421,6 +3461,7 @@ func TestEncryptionHandler_SubmitRekeys_SuperuserExclusion_IntegrationDB(t *test
 	// Initially all ordinary
 	region := encCreateRegion(t, db, caller.ID, "Handler Test Region")
 	group := encCreateSignalGroup(t, db, region.ID, caller.ID)
+	encAddGroupMembers(t, db, *group.OwnerGroupID, false, ordinary.ID, superuser.ID)
 
 	defer func() {
 		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?, ?)", caller.ID, ordinary.ID, superuser.ID)
@@ -3678,15 +3719,7 @@ func TestEncryptionHandler_UploadKeys_CreatesPlaceholdersForExistingGroups(t *te
 		// Mock the INSERT IGNORE for placeholder creation
 		// The query binds: userID, userID, groupID, and then 4 tier strings
 		suite.keyMock.ExpectExec("INSERT IGNORE INTO encrypted_secret_keys").
-			WithArgs(
-				"user-123",                    // userID in SELECT clause
-				"user-123",                    // gm.user_id condition
-				"group-"+fmt.Sprintf("%d", i), // groupID
-				sqlmock.AnyArg(),              // tier1
-				sqlmock.AnyArg(),              // tier2
-				sqlmock.AnyArg(),              // tier3
-				sqlmock.AnyArg(),              // tier4
-			).
+			WithArgs(placeholderInsertArgs("user-123", "group-"+fmt.Sprintf("%d", i))...).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 	}
 
@@ -3793,15 +3826,7 @@ func TestEncryptionHandler_UploadKeys_FailureAndRetry(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 
 	suite.keyMock.ExpectExec("INSERT IGNORE INTO encrypted_secret_keys").
-		WithArgs(
-			"user-123",
-			"user-123",
-			"group-1",
-			sqlmock.AnyArg(),
-			sqlmock.AnyArg(),
-			sqlmock.AnyArg(),
-			sqlmock.AnyArg(),
-		).
+		WithArgs(placeholderInsertArgs("user-123", "group-1")...).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	suite.keyMock.ExpectCommit()

@@ -390,8 +390,10 @@ func TestEncryptionHandler_SubmitRekeys_ReplacedPublicKey_Refused(t *testing.T) 
 				WithArgs("user-123").
 				WillReturnRows(sqlmock.NewRows([]string{"secret_id", "target_user_id", "target_public_key", "caller_wrapped_dek", "group_id", "group_name", "connection_id"}).
 					AddRow("secret-1", "rotated-user", "pub-old", "caller-dek", "group-1", "Group 1", nil))
+			expectSecretScopeLookup(suite.secretMock, []string{"secret-1"}, []string{"group-1"})
 			suite.keyMock.ExpectBegin()
-			expectRecipientLocks(suite.keyMock, []string{"rotated-user"}, map[string]string{"rotated-user": "pub-new"})
+			expectGroupLocks(suite.keyMock, "group-1")
+			expectRecipientLocks(suite.keyMock, []string{"rotated-user", "user-123"}, map[string]string{"rotated-user": "pub-new"})
 			suite.keyMock.ExpectCommit() // no UPDATE: the row stays flagged
 
 			body := jsonBody(t, models.SubmitRekeysRequest{Rekeys: []models.RekeyEntry{
@@ -420,8 +422,9 @@ func TestEncryptionHandler_SubmitGroupRotation_ReplacedPublicKey_Refused(t *test
 	for name, sent := range cases {
 		t.Run(name, func(t *testing.T) {
 			suite := setupEncryptionTestSuite(t)
+			expectRotationLookup(suite.secretMock, "secret-1", "group-1", 1, []string{"other-user", "user-123"})
 			suite.secretMock.ExpectBegin()
-			expectRecipientLocks(suite.secretMock, []string{"other-user", "user-123"}, map[string]string{"user-123": "pub-user-123", "other-user": "pub-new"})
+			expectRotationLocks(suite.secretMock, "secret-1", "group-1", 1, []string{"other-user", "user-123"}, map[string]string{"user-123": "pub-user-123", "other-user": "pub-new"}, []string{"other-user", "user-123"})
 			suite.secretMock.ExpectRollback() // nothing is written
 
 			body := jsonBody(t, models.SubmitGroupRotationRequest{

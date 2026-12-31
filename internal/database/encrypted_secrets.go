@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -300,9 +301,10 @@ func (r *EncryptedSecretRepository) GetPendingRekeys(ctx context.Context, member
 		AND esk_need.rekey_needed = TRUE
 		AND esk_have.user_id = ?
 		AND esk_have.rekey_needed = FALSE
+		AND esk_have.wrapped_dek <> ''
 		AND u.is_superuser = FALSE
-		AND ` + ResidentRecipientEligibleSQL("esk_have.user_id") + `
-		AND ` + ResidentRecipientEligibleSQL("esk_need.user_id") + `
+		AND ` + SecretRecipientSQL("esk_need.secret_id", "esk_have.user_id") + `
+		AND ` + SecretRecipientSQL("esk_need.secret_id", "esk_need.user_id") + `
 	`
 
 	rows, err := r.db.QueryContext(ctx, query, memberUserID)
@@ -336,7 +338,9 @@ func (r *EncryptedSecretRepository) SubmitRekeyTx(ctx context.Context, tx *sql.T
 }
 
 func submitRekey(ctx context.Context, exec execContexter, secretID, callerUserID, targetUserID, wrappedDEK string) error {
-	// Resident chats owned by a group require both the caller and the target to be eligible.
+	// Both the caller and the target must be recipients of the secret, whatever its tier, and the
+	// caller's own row must be usable in the current version.
+	callerFragment := SecretRecipientSQL("encrypted_secret_keys.secret_id", "?")
 	// #nosec G202 -- eligibility fragments are constant SQL; all values are bound with ?
 	query := `
 		UPDATE encrypted_secret_keys
@@ -348,14 +352,20 @@ func submitRekey(ctx context.Context, exec execContexter, secretID, callerUserID
 		)
 		AND NOT EXISTS (SELECT 1 FROM users WHERE id = ? AND is_superuser = TRUE)
 		AND EXISTS (
-			SELECT 1 FROM encrypted_secrets es
-			LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
-			WHERE es.id = encrypted_secret_keys.secret_id
-			AND ` + ResidentRecipientEligibleSQL("?") + `
-			AND ` + ResidentRecipientEligibleSQL("encrypted_secret_keys.user_id") + `
+			SELECT 1 FROM encrypted_secret_keys caller_key
+			WHERE caller_key.secret_id = encrypted_secret_keys.secret_id
+			AND caller_key.version = encrypted_secret_keys.version
+			AND caller_key.user_id = ?
+			AND caller_key.wrapped_dek <> '' AND caller_key.rekey_needed = FALSE
 		)
+		AND ` + callerFragment + `
+		AND ` + SecretRecipientSQL("encrypted_secret_keys.secret_id", "encrypted_secret_keys.user_id") + `
 	`
-	result, err := exec.ExecContext(ctx, query, wrappedDEK, time.Now().UTC(), secretID, targetUserID, targetUserID, callerUserID)
+	args := []any{wrappedDEK, time.Now().UTC(), secretID, targetUserID, targetUserID, callerUserID}
+	for range strings.Count(callerFragment, "?") {
+		args = append(args, callerUserID)
+	}
+	result, err := exec.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -370,61 +380,37 @@ func submitRekey(ctx context.Context, exec execContexter, secretID, callerUserID
 }
 
 // InsertMembershipPlaceholders inserts placeholder encrypted_secret_keys rows for a user
-// granted access to a membership tier in a group. It covers all encrypted secrets of
-// signal groups owned by the group that have the specified access_tier.
+// granted access in a group. It covers all encrypted secrets of signal groups owned by the
+// group for which the user is a recipient (SecretRecipientSQL).
 // Only inserts if the user has a user_encryption_keys row; otherwise rotation would wedge.
-// Skips superusers to prevent membership placeholders creation for them.
 // Uses INSERT IGNORE semantics to handle duplicates idempotently.
 func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Context, tx *sql.Tx, userID, groupID string) error {
 	// Check if user has encryption keys
 	var hasKeys int
-	if err := tx.QueryRowContext(ctx, "SELECT 1 FROM user_encryption_keys WHERE user_id = ?", userID).Scan(&hasKeys); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT 1 FROM user_encryption_keys WHERE user_id = ? LOCK IN SHARE MODE", userID).Scan(&hasKeys); err != nil {
 		if err == sql.ErrNoRows {
 			return nil // User has no encryption keys, skip
 		}
 		return fmt.Errorf("check user encryption keys: %w", err)
 	}
 
-	// Build WHERE clause dynamically using GroupTierMembershipPredicate for each tier
-	tiers := []models.AccessTier{
-		models.AccessTierMember,
-		models.AccessTierResident,
-		models.AccessTierTrusted,
-		models.AccessTierAdminOnly,
-	}
-
-	var conditions []string
-	args := []interface{}{userID, userID, groupID}
-	for _, tier := range tiers {
-		pred, predErr := GroupTierMembershipPredicate(tier)
-		if predErr != nil {
-			return fmt.Errorf("get predicate for tier %s: %w", tier, predErr)
-		}
-		// #nosec G202 -- predicates are constant SQL fragments from GroupTierMembershipPredicate; all values are bound with ?
-		conditions = append(conditions, "(sg.access_tier = ? AND "+pred+")")
-		args = append(args, string(tier))
-	}
-
-	whereClause := strings.Join(conditions, " OR ")
-
-	// Predicates are constant SQL fragments; tier values are bound as arguments.
-	// The is_superuser check is placed in the SELECT to prevent race conditions:
-	// a user promoted to superuser between discovery and the INSERT SELECT
-	// will be excluded by the check within the same statement.
-	// #nosec G202 -- predicates are constant SQL fragments from GroupTierMembershipPredicate; all values are bound with ?
+	// The recipient condition excludes blocked, deleted and superuser accounts inside the
+	// same statement, so a user changed between discovery and the INSERT SELECT is excluded.
+	recipient := SecretRecipientSQL("es.id", "?")
+	// #nosec G202 -- recipient is a constant SQL fragment from SecretRecipientSQL; all values are bound with ?
 	query := `
 		INSERT IGNORE INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, rekey_needed, created_at, wrap_revision)
 		SELECT es.id, v.version, ?, '', TRUE, NOW(), NEXTVAL(wrap_revision_seq)
 		FROM encrypted_secrets es
 		INNER JOIN encrypted_secret_versions v ON v.secret_id = es.id AND v.state = 'current'
 		INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
-		INNER JOIN group_members gm ON gm.group_id = sg.owner_group_id AND gm.user_id = ?
-		INNER JOIN users u ON u.id = gm.user_id AND u.is_superuser = FALSE
-		WHERE sg.owner_group_id = ? AND (` + whereClause + `)
-	`
+		WHERE sg.owner_group_id = ? AND ` + recipient
 
-	_, execErr := tx.ExecContext(ctx, query, args...)
-	if execErr != nil {
+	args := []any{userID, groupID}
+	for range strings.Count(recipient, "?") {
+		args = append(args, userID)
+	}
+	if _, execErr := tx.ExecContext(ctx, query, args...); execErr != nil {
 		return fmt.Errorf("insert membership placeholders: %w", execErr)
 	}
 
@@ -508,8 +494,8 @@ func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context
 		AND esk_self.wrapped_dek != ''
 		AND u_self.is_superuser = FALSE
 		AND u.is_superuser = FALSE
-		AND ` + ResidentRecipientEligibleSQL("esk_self.user_id") + `
-		AND ` + ResidentRecipientEligibleSQL("esk_all.user_id") + `
+		AND ` + SecretRecipientSQL("es.id", "esk_self.user_id") + `
+		AND ` + SecretRecipientSQL("es.id", "esk_all.user_id") + `
 		ORDER BY es.id, esk_all.user_id
 	`
 
@@ -588,16 +574,57 @@ func (r *EncryptedSecretRepository) SubmitGroupRotationChecked(ctx context.Conte
 }
 
 func (r *EncryptedSecretRepository) submitGroupRotation(ctx context.Context, secretID, callerUserID, payload, iv string, wrappedKeys []models.WrappedKeyEntry, recipientKeys map[string]string) error {
-	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
-		if recipientKeys != nil {
-			ids := make([]string, 0, len(wrappedKeys))
-			for _, wk := range wrappedKeys {
-				ids = append(ids, wk.UserID)
+	submittedIDs := make([]string, 0, len(wrappedKeys))
+	for _, wk := range wrappedKeys {
+		submittedIDs = append(submittedIDs, wk.UserID)
+	}
+
+	var holders []string
+	var currentVersion int
+	return r.runInSecretScopes(ctx, r.db, func(ctx context.Context) (SecretScopes, error) {
+		// Without locks: the secret's scopes, and everyone with a row in its current version.
+		scopes, err := r.LookupSecretScopes(ctx, []string{secretID})
+		if err != nil {
+			return SecretScopes{}, err
+		}
+		holders = holders[:0]
+		currentVersion = 0
+		err = r.db.QueryRowContext(ctx, `SELECT version FROM encrypted_secret_versions WHERE secret_id = ? AND state = 'current'`, secretID).Scan(&currentVersion)
+		if errors.Is(err, sql.ErrNoRows) {
+			return scopes, nil
+		}
+		if err != nil {
+			return SecretScopes{}, fmt.Errorf("look up current version: %w", err)
+		}
+		holders, err = queryIDs(ctx, r.db, `SELECT user_id FROM encrypted_secret_keys WHERE secret_id = ? AND version = ?`, secretID, currentVersion)
+		if err != nil {
+			return SecretScopes{}, fmt.Errorf("look up key holders: %w", err)
+		}
+		return scopes, nil
+	}, func(ctx context.Context, tx *sql.Tx) error {
+		// One call locks the caller, the submitted users and the holders: their users rows, then
+		// their key rows. A holder left out of the submission is locked before any key row.
+		lockIDs := append(append([]string{callerUserID}, submittedIDs...), holders...)
+		stored, err := LockPublicKeysTx(ctx, tx, lockIDs)
+		if err != nil {
+			return fmt.Errorf("lock recipient keys: %w", err)
+		}
+		if currentVersion != 0 {
+			locked := make(map[string]bool, len(lockIDs))
+			for _, id := range lockIDs {
+				locked[id] = true
 			}
-			stored, err := LockPublicKeysTx(ctx, tx, ids)
+			current, err := queryIDs(ctx, tx, `SELECT user_id FROM encrypted_secret_keys WHERE secret_id = ? AND version = ? LOCK IN SHARE MODE`, secretID, currentVersion)
 			if err != nil {
-				return fmt.Errorf("lock recipient keys: %w", err)
+				return fmt.Errorf("recheck key holders: %w", err)
 			}
+			for _, id := range current {
+				if !locked[id] {
+					return fmt.Errorf("%w: key holder %s", ErrLockTargetMissing, id)
+				}
+			}
+		}
+		if recipientKeys != nil {
 			for _, wk := range wrappedKeys {
 				if wk.UserID == "" {
 					continue
@@ -609,19 +636,14 @@ func (r *EncryptedSecretRepository) submitGroupRotation(ctx context.Context, sec
 		}
 
 		// 1. The caller must be a flagged survivor of a pending group rotation for this secret.
-		// Exclude superusers from performing group rotation submissions.
 		// Use locking read to ensure we see current user state during transaction.
 		var count int
-		// Ineligible Resident-chat callers are excluded as well.
 		// #nosec G202 -- eligibility fragments are constant SQL; all values are bound with ?
 		if err := tx.QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM encrypted_secret_keys esk
-			INNER JOIN users u ON esk.user_id = u.id
-			INNER JOIN encrypted_secrets es ON es.id = esk.secret_id
-			INNER JOIN encrypted_secret_versions v ON v.secret_id = es.id AND v.version = esk.version AND v.state = 'current'
-			LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
-			WHERE esk.secret_id = ? AND esk.user_id = ? AND esk.group_rotation_pending = TRUE AND u.is_superuser = FALSE
-			AND `+ResidentRecipientEligibleSQL("esk.user_id")+`
+			INNER JOIN encrypted_secret_versions v ON v.secret_id = esk.secret_id AND v.version = esk.version AND v.state = 'current'
+			WHERE esk.secret_id = ? AND esk.user_id = ? AND esk.group_rotation_pending = TRUE
+			AND `+SecretRecipientSQLLocking("esk.secret_id", "esk.user_id")+`
 			LOCK IN SHARE MODE
 		`, secretID, callerUserID).Scan(&count); err != nil {
 			return fmt.Errorf("check pending group rotation: %w", err)
@@ -631,37 +653,11 @@ func (r *EncryptedSecretRepository) submitGroupRotation(ctx context.Context, sec
 		}
 
 		// 2. Load the authoritative current-recipient set (rows survive after removed members were deleted).
-		// Excludes superusers to prevent wrapped secrets delivery to superusers.
-		// Use locking read to ensure we see current user state during transaction.
-		// Ineligible Resident-chat recipients are excluded so the delete-and-reinsert drops their rows.
-		// #nosec G202 -- eligibility fragments are constant SQL; all values are bound with ?
-		rows, err := tx.QueryContext(ctx, `
-			SELECT esk.user_id FROM encrypted_secret_keys esk
-			INNER JOIN users u ON esk.user_id = u.id
-			INNER JOIN encrypted_secrets es ON es.id = esk.secret_id
-			INNER JOIN encrypted_secret_versions v ON v.secret_id = es.id AND v.version = esk.version AND v.state = 'current'
-			LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
-			WHERE esk.secret_id = ? AND u.is_superuser = FALSE
-			AND `+ResidentRecipientEligibleSQL("esk.user_id")+`
-			LOCK IN SHARE MODE
-		`, secretID)
+		// Ineligible recipients are excluded so the delete-and-reinsert drops their rows.
+		currentRecipients, err := rotationRecipientsTx(ctx, tx, secretID)
 		if err != nil {
-			return fmt.Errorf("load current recipients: %w", err)
+			return err
 		}
-		currentRecipients := make(map[string]bool)
-		for rows.Next() {
-			var uid string
-			if err := rows.Scan(&uid); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("scan current recipient: %w", err)
-			}
-			currentRecipients[uid] = true
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("iterate current recipients: %w", err)
-		}
-		_ = rows.Close()
 
 		// 3. The submitted wrapped_keys set must exactly match the current recipient set.
 		submitted := make(map[string]bool, len(wrappedKeys))
@@ -722,6 +718,27 @@ func (r *EncryptedSecretRepository) submitGroupRotation(ctx context.Context, sec
 
 		return nil
 	})
+}
+
+// rotationRecipientsTx returns the current recipients of the secret's current version: key holders
+// that may still hold a key (SecretRecipientSQL). It reads with locks.
+func rotationRecipientsTx(ctx context.Context, tx *sql.Tx, secretID string) (map[string]bool, error) {
+	// #nosec G202 -- eligibility fragments are constant SQL; all values are bound with ?
+	ids, err := queryIDs(ctx, tx, `
+		SELECT esk.user_id FROM encrypted_secret_keys esk
+		INNER JOIN encrypted_secret_versions v ON v.secret_id = esk.secret_id AND v.version = esk.version AND v.state = 'current'
+		WHERE esk.secret_id = ?
+		AND `+SecretRecipientSQLLocking("esk.secret_id", "esk.user_id")+`
+		LOCK IN SHARE MODE
+	`, secretID)
+	if err != nil {
+		return nil, fmt.Errorf("load current recipients: %w", err)
+	}
+	current := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		current[id] = true
+	}
+	return current, nil
 }
 
 // RevokeConnectionSecretKeysForGroup deletes encrypted_secret_keys for users in a leaving group
@@ -1190,4 +1207,179 @@ func (r *EncryptedSecretRepository) StartSuperuserKeyRevocationWorker(ctx contex
 
 	slog.Info("superuser key revocation worker started", "interval", interval)
 	return done
+}
+
+// SecretScopes are the groups and connections whose locks a rekey or rotation of some secrets needs:
+// the owner groups of their chats and channels, the connections of their chats, and those
+// connections' member groups.
+type SecretScopes struct {
+	GroupIDs      []string
+	ConnectionIDs []string
+	// connectionGroups are the member groups of ConnectionIDs when they were looked up.
+	connectionGroups []string
+}
+
+// SecretScopeLockHook, when set, is called with the group IDs each successful LockSecretScopesTx
+// locked. Tests use it to see what the last attempt locked.
+var SecretScopeLockHook func(groupIDs []string)
+
+// secretScopeAttempts is the number of times a scoped transaction reruns its lookup.
+const secretScopeAttempts = 3
+
+func placeholderList(n int) string {
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
+}
+
+func stringArgs(ids []string) []any {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return args
+}
+
+func sortedUnique(ids ...[]string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, list := range ids {
+		for _, id := range list {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// LookupSecretScopes reads, without locks, the owner groups of the secrets' chats and channels, the
+// connections of their chats, and those connections' member groups.
+func (r *EncryptedSecretRepository) LookupSecretScopes(ctx context.Context, secretIDs []string) (SecretScopes, error) {
+	ids := sortedUnique(secretIDs)
+	var scopes SecretScopes
+	if len(ids) == 0 {
+		return scopes, nil
+	}
+	in := placeholderList(len(ids))
+	args := stringArgs(ids)
+
+	// #nosec G202 -- only "?" placeholders are interpolated; values are bound
+	chatRows, err := r.db.QueryContext(ctx, `SELECT sg.owner_group_id, sg.connection_id FROM encrypted_secrets es
+		INNER JOIN signal_groups sg ON sg.id = es.signal_group_id WHERE es.id IN (`+in+`)`, args...)
+	if err != nil {
+		return SecretScopes{}, fmt.Errorf("look up chat scopes: %w", err)
+	}
+	var groups, conns []string
+	for chatRows.Next() {
+		var owner, conn sql.NullString
+		if err := chatRows.Scan(&owner, &conn); err != nil {
+			_ = chatRows.Close()
+			return SecretScopes{}, err
+		}
+		groups = append(groups, owner.String)
+		conns = append(conns, conn.String)
+	}
+	if err := chatRows.Err(); err != nil {
+		_ = chatRows.Close()
+		return SecretScopes{}, err
+	}
+	_ = chatRows.Close()
+
+	// #nosec G202 -- only "?" placeholders are interpolated; values are bound
+	chanRows, err := r.db.QueryContext(ctx, `SELECT mc.owner_group_id FROM encrypted_secrets es
+		INNER JOIN meshtastic_channels mc ON mc.id = es.meshtastic_channel_id WHERE es.id IN (`+in+`)`, args...)
+	if err != nil {
+		return SecretScopes{}, fmt.Errorf("look up channel scopes: %w", err)
+	}
+	for chanRows.Next() {
+		var owner sql.NullString
+		if err := chanRows.Scan(&owner); err != nil {
+			_ = chanRows.Close()
+			return SecretScopes{}, err
+		}
+		groups = append(groups, owner.String)
+	}
+	if err := chanRows.Err(); err != nil {
+		_ = chanRows.Close()
+		return SecretScopes{}, err
+	}
+	_ = chanRows.Close()
+
+	scopes.ConnectionIDs = sortedUnique(conns)
+	if len(scopes.ConnectionIDs) > 0 {
+		// #nosec G202 -- only "?" placeholders are interpolated; values are bound
+		members, err := queryIDs(ctx, r.db, `SELECT group_id FROM connection_members WHERE connection_id IN (`+
+			placeholderList(len(scopes.ConnectionIDs))+`)`, stringArgs(scopes.ConnectionIDs)...)
+		if err != nil {
+			return SecretScopes{}, fmt.Errorf("look up connection groups: %w", err)
+		}
+		scopes.connectionGroups = sortedUnique(members)
+	}
+	scopes.GroupIDs = sortedUnique(groups, scopes.connectionGroups)
+	return scopes, nil
+}
+
+// LockSecretScopesTx locks the scopes' groups, then their connections, and rechecks that the
+// connections have no member group that was not locked. It returns ErrLockTargetMissing when a lock
+// target is gone or a connection gained a group; the caller rolls back and reruns the lookup.
+func (r *EncryptedSecretRepository) LockSecretScopesTx(ctx context.Context, tx *sql.Tx, scopes SecretScopes) error {
+	if err := LockGroupsTx(ctx, tx, scopes.GroupIDs...); err != nil {
+		return err
+	}
+	if err := LockConnectionsTx(ctx, tx, scopes.ConnectionIDs...); err != nil {
+		return err
+	}
+	if len(scopes.ConnectionIDs) > 0 {
+		// #nosec G202 -- only "?" placeholders are interpolated; values are bound
+		members, err := queryIDs(ctx, tx, `SELECT group_id FROM connection_members WHERE connection_id IN (`+
+			placeholderList(len(scopes.ConnectionIDs))+`) LOCK IN SHARE MODE`, stringArgs(scopes.ConnectionIDs)...)
+		if err != nil {
+			return fmt.Errorf("recheck connection groups: %w", err)
+		}
+		locked := make(map[string]bool, len(scopes.GroupIDs))
+		for _, id := range scopes.GroupIDs {
+			locked[id] = true
+		}
+		for _, id := range members {
+			if !locked[id] {
+				return fmt.Errorf("%w: connection group %s", ErrLockTargetMissing, id)
+			}
+		}
+	}
+	if SecretScopeLockHook != nil {
+		SecretScopeLockHook(append([]string{}, scopes.GroupIDs...))
+	}
+	return nil
+}
+
+// InSecretScopesTx runs fn in a transaction on db after locking the scopes of the given secrets, in the
+// order of docs/LOCKING.md. The lookup runs before the transaction without locks; if the recheck
+// fails the lookup reruns, in at most 3 attempts, then ErrDeadlock. fn may run more than once and
+// must have no effects outside the transaction.
+func (r *EncryptedSecretRepository) InSecretScopesTx(ctx context.Context, db *DB, secretIDs []string, fn func(tx *sql.Tx) error) error {
+	return r.runInSecretScopes(ctx, db, func(ctx context.Context) (SecretScopes, error) {
+		return r.LookupSecretScopes(ctx, secretIDs)
+	}, func(_ context.Context, tx *sql.Tx) error { return fn(tx) })
+}
+
+func (r *EncryptedSecretRepository) runInSecretScopes(ctx context.Context, db *DB, lookup func(context.Context) (SecretScopes, error), fn func(context.Context, *sql.Tx) error) error {
+	var lastErr error
+	for attempt := 0; attempt < secretScopeAttempts; attempt++ {
+		scopes, err := lookup(ctx)
+		if err != nil {
+			return err
+		}
+		err = db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+			if err := r.LockSecretScopesTx(ctx, tx, scopes); err != nil {
+				return err
+			}
+			return fn(ctx, tx)
+		})
+		if err == nil || !errors.Is(err, ErrLockTargetMissing) {
+			return err
+		}
+		lastErr = err
+	}
+	return fmt.Errorf("%w: %w", ErrDeadlock, lastErr)
 }
