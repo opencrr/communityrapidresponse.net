@@ -275,7 +275,7 @@ func newRekeyFixture(t *testing.T, label string) *rekeyFixture {
 		_, _ = suite.db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", chat.ID)
 		_, _ = suite.db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", caller.ID, target.ID)
 		_, _ = suite.db.ExecContext(ctx, "DELETE FROM audit_log WHERE user_id IN (?, ?)", caller.ID, target.ID)
-		_, _ = suite.db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", region.ID)
+		suite.cleanup([]string{caller.ID, target.ID}, []string{region.ID}, nil)
 	})
 	if _, err := suite.db.ExecContext(ctx, "UPDATE encrypted_secret_keys SET rekey_needed = TRUE WHERE secret_id = ? AND user_id = ?", secret.ID, target.ID); err != nil {
 		t.Fatal(err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -416,8 +417,14 @@ func TestRekeysAreRestrictedForEveryTier(t *testing.T) {
 			caller := govUser(t, db, "rk_cal", "")
 			kept := govUser(t, db, "rk_kept", "")
 			lost := govUser(t, db, "rk_lost", "")
-			for _, u := range []string{caller, kept, lost} {
-				govMember(t, db, g, u, true)
+			govMember(t, db, g, caller, true)
+			accessKey(t, db, caller)
+			// The others hold exactly the access the tier needs and nothing more.
+			for _, u := range []string{kept, lost} {
+				govMember(t, db, g, u, tier == models.AccessTierAdminOnly)
+				if tier == models.AccessTierTrusted {
+					accessExec(t, db, "UPDATE group_members SET trust_level = 'trusted' WHERE group_id = ? AND user_id = ?", g, u)
+				}
 				accessKey(t, db, u)
 			}
 			_, secret := accessChat(t, db, g, tier, caller, caller, kept, lost)
@@ -430,8 +437,12 @@ func TestRekeysAreRestrictedForEveryTier(t *testing.T) {
 				t.Fatalf("before the change, targets = %v, want both", got)
 			}
 
-			// lost drops to a plain member: no longer trusted, no longer an admin.
-			accessExec(t, db, "UPDATE group_members SET is_admin = FALSE, trust_level = 'member' WHERE group_id = ? AND user_id = ?", g, lost)
+			// lost loses only the access this tier needs.
+			if tier == models.AccessTierTrusted {
+				accessExec(t, db, "UPDATE group_members SET trust_level = 'member' WHERE group_id = ? AND user_id = ?", g, lost)
+			} else {
+				accessExec(t, db, "UPDATE group_members SET is_admin = FALSE WHERE group_id = ? AND user_id = ?", g, lost)
+			}
 			got := pendingTargets(t, repo, caller)
 			if len(got) != 1 || got[0] != kept {
 				t.Fatalf("targets = %v, want only %s", got, kept)
@@ -586,6 +597,26 @@ func storedKeys(t *testing.T, db *DB, userIDs ...string) map[string]string {
 	return keys
 }
 
+// secretKeyRows snapshots every key row of a secret, by version and user.
+func secretKeyRows(t *testing.T, db *DB, secretID string) []string {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(),
+		"SELECT CONCAT_WS('|', version, user_id, wrapped_dek, rekey_needed, group_rotation_pending, wrap_revision) FROM encrypted_secret_keys WHERE secret_id = ? ORDER BY version, user_id", secretID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 func TestRotationWaitsForTheGroupBeforeAnyUserRow(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
@@ -708,6 +739,7 @@ func TestRotationLocksAnOmittedHolderBeforeAnyKeyRow(t *testing.T) {
 	}
 
 	keys := storedKeys(t, db, f.u1.ID, f.u2.ID)
+	rowsBefore := secretKeyRows(t, db, f.secret.ID)
 	db2, threadID := ciSecondHandle(t)
 	done := make(chan error, 1)
 	finished := make(chan struct{})
@@ -749,6 +781,9 @@ func TestRotationLocksAnOmittedHolderBeforeAnyKeyRow(t *testing.T) {
 	}
 	if n := countKeys(t, db, f.secret.ID, x); n != 1 {
 		t.Errorf("X has %d key rows, want 1", n)
+	}
+	if after := secretKeyRows(t, db, f.secret.ID); !reflect.DeepEqual(after, rowsBefore) {
+		t.Errorf("key rows changed: before %v, after %v", rowsBefore, after)
 	}
 	var payload string
 	if err := db.QueryRowContext(ctx, "SELECT encrypted_payload FROM encrypted_secret_versions WHERE secret_id = ? AND version = 1", f.secret.ID).Scan(&payload); err != nil || payload != "current_payload" {

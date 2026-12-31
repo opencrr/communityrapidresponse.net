@@ -6210,6 +6210,31 @@ func TestGroupHandler_NonMemberVerifiedResident_SeesNoRestrictedItems(t *testing
 	if strings.Contains(body, "NM Resident Chat") || !strings.Contains(body, "NM Open Chat") {
 		t.Errorf("Resident chat must be hidden and open chat visible: %s", body)
 	}
+
+	// A resident who is a member of the group still sees the Resident resource.
+	member := suite.createTestUser("grpres_nmres_member", models.TierVouched, false)
+	defer suite.cleanup([]string{member.ID}, nil, nil)
+	_ = suite.regionRepo.AddUserToRegion(ctx, member.ID, region.ID, false)
+	if _, err := suite.db.ExecContext(ctx, "UPDATE users SET postcard_verified = TRUE WHERE id = ?", member.ID); err != nil {
+		t.Fatalf("Failed to mark member postcard verified: %v", err)
+	}
+	member.PostcardVerified = true
+	if _, err := suite.db.ExecContext(ctx, "INSERT INTO group_members (id, group_id, user_id, is_admin) VALUES (UUID(), ?, ?, FALSE)", group.ID, member.ID); err != nil {
+		t.Fatalf("Failed to add member: %v", err)
+	}
+	req := httptest.NewRequest("GET", "/api/v1/groups/"+group.ID+"/resources", nil)
+	q := req.URL.Query()
+	q.Set("id", group.ID)
+	req.URL.RawQuery = q.Encode()
+	req = req.WithContext(middleware.ContextWithUser(req.Context(), suite.claimsForUser(member)))
+	rec = httptest.NewRecorder()
+	suite.handler.ListResources(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ListResources for a resident member expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "Resident Resource") {
+		t.Errorf("A resident member must see the Resident resource: %s", rec.Body.String())
+	}
 }
 
 // pv3NewGroup creates a group in region owned by owner. When listed, the group is

@@ -340,7 +340,6 @@ func (r *EncryptedSecretRepository) SubmitRekeyTx(ctx context.Context, tx *sql.T
 func submitRekey(ctx context.Context, exec execContexter, secretID, callerUserID, targetUserID, wrappedDEK string) error {
 	// Both the caller and the target must be recipients of the secret, whatever its tier, and the
 	// caller's own row must be usable in the current version.
-	callerFragment := SecretRecipientSQL("encrypted_secret_keys.secret_id", "?")
 	// #nosec G202 -- eligibility fragments are constant SQL; all values are bound with ?
 	query := `
 		UPDATE encrypted_secret_keys
@@ -357,14 +356,11 @@ func submitRekey(ctx context.Context, exec execContexter, secretID, callerUserID
 			AND caller_key.version = encrypted_secret_keys.version
 			AND caller_key.user_id = ?
 			AND caller_key.wrapped_dek <> '' AND caller_key.rekey_needed = FALSE
+			AND ` + SecretRecipientSQL("encrypted_secret_keys.secret_id", "caller_key.user_id") + `
 		)
-		AND ` + callerFragment + `
 		AND ` + SecretRecipientSQL("encrypted_secret_keys.secret_id", "encrypted_secret_keys.user_id") + `
 	`
 	args := []any{wrappedDEK, time.Now().UTC(), secretID, targetUserID, targetUserID, callerUserID}
-	for range strings.Count(callerFragment, "?") {
-		args = append(args, callerUserID)
-	}
 	result, err := exec.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
@@ -396,21 +392,18 @@ func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Con
 
 	// The recipient condition excludes blocked, deleted and superuser accounts inside the
 	// same statement, so a user changed between discovery and the INSERT SELECT is excluded.
-	recipient := SecretRecipientSQL("es.id", "?")
+	recipient := SecretRecipientSQL("es.id", "pu.id")
 	// #nosec G202 -- recipient is a constant SQL fragment from SecretRecipientSQL; all values are bound with ?
 	query := `
 		INSERT IGNORE INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, rekey_needed, created_at, wrap_revision)
-		SELECT es.id, v.version, ?, '', TRUE, NOW(), NEXTVAL(wrap_revision_seq)
-		FROM encrypted_secrets es
+		SELECT es.id, v.version, pu.id, '', TRUE, NOW(), NEXTVAL(wrap_revision_seq)
+		FROM users pu
+		CROSS JOIN encrypted_secrets es
 		INNER JOIN encrypted_secret_versions v ON v.secret_id = es.id AND v.state = 'current'
 		INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
-		WHERE sg.owner_group_id = ? AND ` + recipient
+		WHERE pu.id = ? AND sg.owner_group_id = ? AND ` + recipient
 
-	args := []any{userID, groupID}
-	for range strings.Count(recipient, "?") {
-		args = append(args, userID)
-	}
-	if _, execErr := tx.ExecContext(ctx, query, args...); execErr != nil {
+	if _, execErr := tx.ExecContext(ctx, query, userID, groupID); execErr != nil {
 		return fmt.Errorf("insert membership placeholders: %w", execErr)
 	}
 
