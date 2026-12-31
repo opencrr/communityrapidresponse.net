@@ -1550,8 +1550,9 @@ func (r *GroupRepository) DeclineInvitation(ctx context.Context, invitationID, u
 }
 
 // AcceptInvitation performs the entire invitation accept in one transaction. It locks the
-// group, then the invitee and inviter, checks the ban under the group lock, locks the
-// invitation, validates ownership/pending/expiry, rejects a stale inviter, marks the
+// group, then the invitee and inviter, reads the ban under the group lock, locks the
+// invitation, validates ownership/pending (a cancelled invitation is not found, even for a
+// banned person), then the ban and expiry, rejects a stale inviter, marks the
 // invitation accepted, and inserts the membership. If the membership insert fails (e.g.
 // duplicate-member race) the transaction rolls back, so a failed accept never consumes the
 // invitation. Lock order follows docs/LOCKING.md. Returns the accepted invitation.
@@ -1591,8 +1592,11 @@ func (r *GroupRepository) AcceptInvitation(ctx context.Context, invitationID, us
 			}
 			return err
 		}
-		if err := checkNotBannedTx(ctx, tx, groupID, userID); err != nil {
-			return err
+		// The ban is read under the group lock but reported after the invitation checks: a ban
+		// cancels the person's pending invitations, and a cancelled invitation is not found.
+		banErr := checkNotBannedTx(ctx, tx, groupID, userID)
+		if banErr != nil && !errors.Is(banErr, ErrUserBlockedFromGroup) {
+			return banErr
 		}
 
 		err := tx.QueryRowContext(ctx, `
@@ -1616,6 +1620,9 @@ func (r *GroupRepository) AcceptInvitation(ctx context.Context, invitationID, us
 		if (invitation.InvitedBy == nil) != (invitedBy == nil) ||
 			(invitedBy != nil && *invitation.InvitedBy != *invitedBy) {
 			return ErrInvitationNotFound
+		}
+		if banErr != nil {
+			return banErr
 		}
 		if invitation.ExpiresAt != nil && invitation.ExpiresAt.Before(time.Now().UTC()) {
 			return ErrInvitationExpired

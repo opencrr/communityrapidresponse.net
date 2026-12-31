@@ -213,6 +213,35 @@ func TestJoinBannedAfterLeaving(t *testing.T) {
 	}
 }
 
+// A ban through BlockAndRemoveMember also cancels the person's pending invitations; accepting
+// one is then not found rather than blocked.
+func TestAcceptInvitationCancelledByBan(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	repo := NewGroupRepository(db)
+	g := govGroup(t, db)
+	creator := govUser(t, db, "cb", "")
+	u := govUser(t, db, "cu", "")
+	govMember(t, db, g, creator, true)
+	inv := ciInvitation(t, db, g, u, creator, "pending")
+	if err := repo.BlockAndRemoveMember(ctx, g, u, &creator, nil); err != nil {
+		t.Fatalf("BlockAndRemoveMember: %v", err)
+	}
+	var status string
+	if err := db.QueryRowContext(ctx, "SELECT status FROM group_invitations WHERE id = ?", inv).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != string(models.InvitationStatusCancelled) {
+		t.Fatalf("invitation status = %s, want cancelled", status)
+	}
+	if _, err := repo.AcceptInvitation(ctx, inv, u); !errors.Is(err, ErrInvitationNotFound) {
+		t.Errorf("accept = %v, want ErrInvitationNotFound", err)
+	}
+	if jbIsMember(t, db, g, u) {
+		t.Error("banned user is a member")
+	}
+}
+
 func TestJoinViaInviteLinkBehaviour(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
