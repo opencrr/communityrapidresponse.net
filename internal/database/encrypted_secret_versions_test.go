@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -149,20 +150,28 @@ func (f *versionFixture) withCandidate(t *testing.T) {
 	}
 }
 
-func (f *versionFixture) candidateSnapshot(t *testing.T) (payload string, revs [2]uint64, keyCount int) {
+// candidateState is everything stored for the candidate version 2: its payload and IV, and every
+// wrapped-key row in it with its wrapped key, flags and wrap revision.
+type candidateState struct {
+	payload, iv string
+	keys        string
+}
+
+func (f *versionFixture) candidateSnapshot(t *testing.T) candidateState {
 	t.Helper()
 	ctx := context.Background()
+	var st candidateState
 	if err := f.db.QueryRowContext(ctx,
-		"SELECT encrypted_payload FROM encrypted_secret_versions WHERE secret_id = ? AND version = 2", f.secret.ID).Scan(&payload); err != nil {
+		"SELECT encrypted_payload, encryption_iv FROM encrypted_secret_versions WHERE secret_id = ? AND version = 2", f.secret.ID).Scan(&st.payload, &st.iv); err != nil {
 		t.Fatal(err)
 	}
-	revs[0] = keyRevision(t, f.db, f.secret.ID, 2, f.u1.ID)
-	revs[1] = keyRevision(t, f.db, f.secret.ID, 2, f.u2.ID)
 	if err := f.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND version = 2", f.secret.ID).Scan(&keyCount); err != nil {
+		`SELECT COALESCE(GROUP_CONCAT(CONCAT_WS('|', user_id, wrapped_dek, rekey_needed, group_rotation_pending, wrap_revision, recipient_key_version)
+			ORDER BY user_id SEPARATOR ';'), '')
+		 FROM encrypted_secret_keys WHERE secret_id = ? AND version = 2`, f.secret.ID).Scan(&st.keys); err != nil {
 		t.Fatal(err)
 	}
-	return
+	return st
 }
 
 func TestEncryptedSecretVersions_CreateMakesCurrentVersionOne(t *testing.T) {
@@ -427,9 +436,10 @@ func TestEncryptedSecretVersions_ReadersUseCurrentVersionOnly(t *testing.T) {
 	if err != nil || dek != "dek_u1" {
 		t.Errorf("GetWrappedDEK = %q, %v", dek, err)
 	}
+	wantRev := keyRevision(t, f.db, id, 1, f.u2.ID)
 	dek, rekey, rev, err := f.repo.GetWrappedDEKStatus(ctx, id, 1, f.u2.ID)
-	if err != nil || dek != "dek_u2" || rekey || rev == 0 {
-		t.Errorf("GetWrappedDEKStatus = %q %v %d %v", dek, rekey, rev, err)
+	if err != nil || dek != "dek_u2" || rekey || rev != wantRev {
+		t.Errorf("GetWrappedDEKStatus = %q %v %d %v; want dek_u2 false %d", dek, rekey, rev, err, wantRev)
 	}
 
 	// The candidate holds a pending key for u2; the current version has none.
@@ -480,65 +490,101 @@ func TestEncryptedSecretVersions_ReadersUseCurrentVersionOnly(t *testing.T) {
 	}
 }
 
+// GetWrappedDEKStatus reads the key of the version it is given, not whichever is current, so a
+// caller that read the payload of one version never gets the key of another.
+func TestEncryptedSecretVersions_WrappedDEKStatusUsesGivenVersion(t *testing.T) {
+	f := newVersionFixture(t, "vstatus")
+	f.withCandidate(t)
+	ctx := context.Background()
+	id := f.secret.ID
+
+	read, err := f.repo.GetByID(ctx, id)
+	if err != nil || read.Version != 1 || read.EncryptedPayload != "current_payload" {
+		t.Fatalf("GetByID = %+v, %v", read, err)
+	}
+	wantRev := keyRevision(t, f.db, id, read.Version, f.u2.ID)
+
+	// The candidate becomes current after the payload was read; its key for u2 is pending.
+	if _, err := f.db.ExecContext(ctx, "UPDATE encrypted_secret_versions SET state = 'retained' WHERE secret_id = ? AND version = 1", id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(ctx, "UPDATE encrypted_secret_versions SET state = 'current' WHERE secret_id = ? AND version = 2", id); err != nil {
+		t.Fatal(err)
+	}
+	if now, err := f.repo.GetByID(ctx, id); err != nil || now.Version != 2 {
+		t.Fatalf("after the switch GetByID = %+v, %v; want version 2", now, err)
+	}
+
+	dek, rekey, rev, err := f.repo.GetWrappedDEKStatus(ctx, id, read.Version, f.u2.ID)
+	if err != nil || dek != "dek_u2" || rekey || rev != wantRev {
+		t.Errorf("GetWrappedDEKStatus(version %d) = %q %v %d %v; want dek_u2 false %d", read.Version, dek, rekey, rev, err, wantRev)
+	}
+	if dek, rekey, _, err := f.repo.GetWrappedDEKStatus(ctx, id, 2, f.u2.ID); err != nil || dek != "" || !rekey {
+		t.Errorf("GetWrappedDEKStatus(version 2) = %q %v %v; want the pending candidate key", dek, rekey, err)
+	}
+}
+
 func TestEncryptedSecretVersions_WritersLeaveOtherVersionsAlone(t *testing.T) {
 	ctx := context.Background()
-	check := func(t *testing.T, f *versionFixture, payload string, revs [2]uint64, n int) {
+	check := func(t *testing.T, f *versionFixture, before candidateState) {
 		t.Helper()
-		p2, r2, n2 := f.candidateSnapshot(t)
-		if p2 != payload || r2 != revs || n2 != n {
-			t.Errorf("candidate changed: payload %q->%q revisions %v->%v keys %d->%d", payload, p2, revs, r2, n, n2)
+		if after := f.candidateSnapshot(t); after != before {
+			t.Errorf("candidate changed:\n before %+v\n after  %+v", before, after)
 		}
 	}
-	setup := func(t *testing.T, suffix string) (*versionFixture, string, [2]uint64, int) {
+	setup := func(t *testing.T, suffix string) (*versionFixture, candidateState) {
 		f := newVersionFixture(t, suffix)
 		f.withCandidate(t)
-		p, r, n := f.candidateSnapshot(t)
-		return f, p, r, n
+		before := f.candidateSnapshot(t)
+		if before.payload != "candidate_payload" || before.iv != "candidate_iv_1234" || strings.Count(before.keys, ";") != 1 {
+			t.Fatalf("unexpected candidate fixture: %+v", before)
+		}
+		return f, before
 	}
 	both := func(f *versionFixture) []models.WrappedKeyEntry {
 		return []models.WrappedKeyEntry{{UserID: f.u1.ID, WrappedDEK: "w1"}, {UserID: f.u2.ID, WrappedDEK: "w2"}}
 	}
 
 	t.Run("SubmitGroupRotation", func(t *testing.T) {
-		f, p, r, n := setup(t, "wrot")
+		f, before := setup(t, "wrot")
 		if _, err := f.db.ExecContext(ctx, "UPDATE encrypted_secret_keys SET group_rotation_pending = TRUE WHERE secret_id = ? AND version = 1", f.secret.ID); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.repo.SubmitGroupRotation(ctx, f.secret.ID, f.u1.ID, "rot_payload", "rot_iv_1234567890", both(f)); err != nil {
 			t.Fatal(err)
 		}
-		check(t, f, p, r, n)
+		check(t, f, before)
 		cur, err := f.repo.GetByID(ctx, f.secret.ID)
 		if err != nil || cur.EncryptedPayload != "rot_payload" {
 			t.Errorf("current payload = %v, %v", cur, err)
 		}
 	})
 	t.Run("UpdatePayloadAndKeys", func(t *testing.T) {
-		f, p, r, n := setup(t, "wupd")
+		f, before := setup(t, "wupd")
 		if err := f.repo.UpdatePayloadAndKeys(ctx, f.secret.ID, "upd_payload", "upd_iv_1234567890", f.u1.ID, both(f)); err != nil {
 			t.Fatal(err)
 		}
-		check(t, f, p, r, n)
+		check(t, f, before)
 	})
 	t.Run("SubmitRekey", func(t *testing.T) {
-		f, p, r, n := setup(t, "wrek")
+		f, before := setup(t, "wrek")
 		if _, err := f.db.ExecContext(ctx, "UPDATE encrypted_secret_keys SET rekey_needed = TRUE WHERE secret_id = ? AND version = 1 AND user_id = ?", f.secret.ID, f.u2.ID); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.repo.SubmitRekey(ctx, f.secret.ID, f.u1.ID, f.u2.ID, "rekeyed"); err != nil {
 			t.Fatal(err)
 		}
-		check(t, f, p, r, n)
+		check(t, f, before)
 	})
 	t.Run("FlagRekeyForCaller", func(t *testing.T) {
-		f, p, r, n := setup(t, "wflag")
+		f, before := setup(t, "wflag")
 		if err := f.repo.FlagRekeyForCaller(ctx, f.secret.ID, f.u1.ID); err != nil {
 			t.Fatal(err)
 		}
-		check(t, f, p, r, n)
+		check(t, f, before)
 	})
 	t.Run("InsertMembershipPlaceholders", func(t *testing.T) {
-		f, p, r, n := setup(t, "wplace")
+		f, before := setup(t, "wplace")
 		u3 := encCreateUser(t, f.db, "wplace3_"+uuid.New().String()[:6])
 		g := encCreateGroup(t, f.db, f.u1.ID)
 		encAddGroupMember(t, f.db, g.ID, u3.ID, false)
@@ -585,7 +631,7 @@ func TestEncryptedSecretVersions_WritersLeaveOtherVersionsAlone(t *testing.T) {
 		if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND version = 2", secretID).Scan(&other); err != nil || other != 0 {
 			t.Errorf("placeholder leaked into the candidate: %d, %v", other, err)
 		}
-		check(t, f, p, r, n)
+		check(t, f, before)
 	})
 }
 
