@@ -2568,6 +2568,26 @@ func (r *GroupRepository) UnblockUserTx(ctx context.Context, tx *sql.Tx, groupID
 	return nil
 }
 
+// UnbanByIDTx deletes one ban of the group by its group_blocked_users ID on tx. It returns
+// ErrBanNotFound when no row matched both IDs. Bans kept for deleted accounts (user_id NULL)
+// can be lifted this way too.
+// The caller holds the locks docs/LOCKING.md requires.
+func (r *GroupRepository) UnbanByIDTx(ctx context.Context, tx *sql.Tx, groupID, banID string) error {
+	result, err := tx.ExecContext(ctx,
+		"DELETE FROM group_blocked_users WHERE id = ? AND group_id = ?", banID, groupID)
+	if err != nil {
+		return fmt.Errorf("unban by id: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("unban by id rows affected: %w", err)
+	}
+	if n == 0 {
+		return ErrBanNotFound
+	}
+	return nil
+}
+
 // IsUserBlockedFromGroup reports whether a user is banned from a group.
 func (r *GroupRepository) IsUserBlockedFromGroup(ctx context.Context, groupID, userID string) (bool, error) {
 	var exists bool
