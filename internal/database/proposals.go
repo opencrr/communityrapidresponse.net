@@ -500,8 +500,8 @@ func votesTx(ctx context.Context, tx *sql.Tx, proposalID string) ([]models.Group
 // proposalLocks is what the common lock sequence hands to the operation it protects.
 type proposalLocks struct {
 	tx          *sql.Tx
-	now         time.Time
-	groupID     string // canonical, from the groups row
+	now         time.Time // read after the group and proposal locks, so expiry checks see the time they were taken
+	groupID     string    // canonical, from the groups row
 	groupStatus string
 	proposal    *models.GroupProposal // nil when creating
 	lockedUsers map[string]struct{}
@@ -604,7 +604,7 @@ func (r *ProposalRepository) withLocks(ctx context.Context, req lockRequest, fn 
 func (r *ProposalRepository) lockAndRun(ctx context.Context, tx *sql.Tx, req lockRequest,
 	groupID, proposalID, callerID string, adminIDs []string, pre *models.GroupProposal, extra []string,
 	fn func(lc *proposalLocks) error) error {
-	lc := &proposalLocks{tx: tx, now: r.clock()}
+	lc := &proposalLocks{tx: tx}
 
 	// Step 2: the group.
 	if err := LockGroupsTx(ctx, tx, groupID); err != nil {
@@ -634,6 +634,11 @@ func (r *ProposalRepository) lockAndRun(ctx context.Context, tx *sql.Tx, req loc
 		}
 		lc.proposal = p
 	}
+
+	// The clock is read only now, after the group and the proposal are locked. A
+	// caller that waited on those locks across expires_at must see the time at
+	// which it holds them, so a late vote expires the proposal instead of passing it.
+	lc.now = r.clock()
 
 	// Step 4: when creating, close the group's expired proposals, which frees their open_key.
 	if req.creating {

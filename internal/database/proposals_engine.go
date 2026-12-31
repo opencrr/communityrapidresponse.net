@@ -589,6 +589,11 @@ func (r *ProposalRepository) LockOpenProposalsTx(ctx context.Context, tx *sql.Tx
 // changed. It can fail a proposal with admins_changed, but never passes one. The
 // caller holds the group lock, the proposals' locks from LockOpenProposalsTx, and
 // the users locks of every is_admin member of the group, as EligibleAdminsTx requires.
+//
+// It does not call the lost-key calculator or the freeze checker. Only the
+// rejection formula can close a proposal here, and that formula depends on
+// neither; the hooks also expect the proposal's own users rows (its target and
+// subject) to be locked, which this path's caller does not hold.
 func (r *ProposalRepository) ReevaluateGroupTx(ctx context.Context, tx *sql.Tx, groupID string, proposalIDs []string) error {
 	groupID = canonicalID(groupID)
 	eligible, err := EligibleAdminsTx(ctx, tx, groupID)
@@ -596,10 +601,6 @@ func (r *ProposalRepository) ReevaluateGroupTx(ctx context.Context, tx *sql.Tx, 
 		return fmt.Errorf("reading eligible admins: %w", err)
 	}
 	eligible = sortedUnique(canonicalIDs(eligible))
-	frozen, err := r.freeze.IsFrozenTx(ctx, tx, groupID)
-	if err != nil {
-		return fmt.Errorf("checking freeze: %w", err)
-	}
 	for _, id := range proposalIDs {
 		p, err := getProposal(ctx, tx, canonicalID(id), true)
 		if err != nil {
@@ -613,11 +614,9 @@ func (r *ProposalRepository) ReevaluateGroupTx(ctx context.Context, tx *sql.Tx, 
 			target = *p.TargetUserID
 		}
 		sets := NewAdminSets(eligible, target)
-		loss, err := r.loss.PredictLossTx(ctx, tx, p)
-		if err != nil {
-			return fmt.Errorf("predicting key loss: %w", err)
-		}
-		if _, err := r.evaluateTx(ctx, tx, p, sets, sortedUnique(loss), frozen, false,
+		// byApproval is false, so approvals are never acted on and the loss and
+		// freeze inputs are irrelevant: a nil loss and an unfrozen group are passed.
+		if _, err := r.evaluateTx(ctx, tx, p, sets, nil, false, false,
 			models.GroupProposalReasonAdminsChanged, systemActor); err != nil {
 			return err
 		}
@@ -626,7 +625,8 @@ func (r *ProposalRepository) ReevaluateGroupTx(ctx context.Context, tx *sql.Tx, 
 }
 
 // Cancel closes an open proposal as cancelled by its proposer. Only the proposer,
-// while an eligible admin, may cancel; anyone else gets ErrNotProposer. A proposal
+// while an eligible admin, may cancel; anyone else, including a proposer who is no
+// longer an eligible admin, gets ErrNotProposer. A proposal
 // past expires_at is closed as expired instead, and ErrProposalClosed is returned.
 func (r *ProposalRepository) Cancel(ctx context.Context, groupID, proposalID, callerID string) error {
 	callerID = canonicalID(callerID)
@@ -648,11 +648,10 @@ func (r *ProposalRepository) Cancel(ctx context.Context, groupID, proposalID, ca
 		if p.Status != models.GroupProposalStatusOpen && p.Status != models.GroupProposalStatusAwaitingAcceptance {
 			return ErrProposalClosed
 		}
-		if p.ProposedBy == nil || *p.ProposedBy != callerID {
+		// Only the proposer, while still an eligible admin, may cancel. Both
+		// failures are reported as ErrNotProposer.
+		if p.ProposedBy == nil || *p.ProposedBy != callerID || !slices.Contains(lc.sets.Counted, callerID) {
 			return ErrNotProposer
-		}
-		if !slices.Contains(lc.sets.Counted, callerID) {
-			return ErrNotEligibleAdmin
 		}
 		return r.closeTx(ctx, lc.tx, p, models.GroupProposalStatusCancelled, models.GroupProposalReasonCancelledByProposer, adminActor(callerID))
 	})

@@ -266,8 +266,9 @@ func testInput(groupID, proposer string, a *testAction) CreateInput {
 }
 
 type stubLoss struct {
-	mu  sync.Mutex
-	ids []string
+	mu    sync.Mutex
+	ids   []string
+	calls atomic.Int32 // PredictLossTx calls
 }
 
 func (s *stubLoss) set(ids ...string) {
@@ -283,6 +284,7 @@ func (s *stubLoss) get() []string {
 }
 
 func (s *stubLoss) PredictLossTx(context.Context, *sql.Tx, *models.GroupProposal) ([]string, error) {
+	s.calls.Add(1)
 	return s.get(), nil
 }
 func (s *stubLoss) PredictLoss(context.Context, *models.GroupProposal) ([]string, error) {
@@ -445,6 +447,12 @@ func TestProposal_ReevaluateNeverPasses(t *testing.T) {
 	p := mustCreate(t, repo, unbanInput(group, admins[0], banID))
 	mustVote(t, repo, group, p.ID, admins[1], true, 1)
 
+	// Re-evaluation holds no lock on the proposal's own users rows, so it must not
+	// call the lost-key calculator, whose contract assumes them.
+	loss := &stubLoss{}
+	repo.SetLostKeyCalculator(loss)
+	before := loss.calls.Load()
+
 	setAdmin(t, db, group, admins[3], false)
 	withGroupLocks(t, db, group, func(tx *sql.Tx, ids []string) error {
 		if !slices.Contains(ids, p.ID) {
@@ -454,6 +462,9 @@ func TestProposal_ReevaluateNeverPasses(t *testing.T) {
 	})
 	if got := readProp(t, db, p.ID); got.Status != models.GroupProposalStatusOpen {
 		t.Fatalf("re-evaluation must not pass: %s", got.Status)
+	}
+	if n := loss.calls.Load(); n != before {
+		t.Fatalf("re-evaluation called PredictLossTx %d times", n-before)
 	}
 	if got := mustVote(t, repo, group, p.ID, admins[1], true, 1); got.Status != models.GroupProposalStatusPassed {
 		t.Fatalf("reaffirmation with threshold 2: %s", got.Status)
@@ -1366,6 +1377,15 @@ func TestProposal_Cancel(t *testing.T) {
 	if err := repo.Cancel(ctx, group, p.ID, admins[1]); !errors.Is(err, ErrNotProposer) {
 		t.Fatalf("another admin: %v", err)
 	}
+	// A proposer who is no longer an eligible admin is refused with the same error.
+	setAdmin(t, db, group, admins[0], false)
+	if err := repo.Cancel(ctx, group, p.ID, admins[0]); !errors.Is(err, ErrNotProposer) {
+		t.Fatalf("demoted proposer: %v", err)
+	}
+	setAdmin(t, db, group, admins[0], true)
+	if got := readProp(t, db, p.ID); got.Status != models.GroupProposalStatusOpen {
+		t.Fatalf("refused cancel must leave the proposal open: %s", got.Status)
+	}
 	if err := repo.Cancel(ctx, group, p.ID, admins[0]); err != nil {
 		t.Fatalf("proposer: %v", err)
 	}
@@ -1512,6 +1532,65 @@ func TestProposal_RaceVoteAgainstExpiry(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestProposal_LateVoteAcrossExpiry: the deciding approval starts before
+// expires_at but waits on the group lock until after it. The engine reads its clock
+// only once it holds the locks, so the vote commits the proposal as expired,
+// returns ErrProposalClosed, and leaves the ban in place.
+func TestProposal_LateVoteAcrossExpiry(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	repo, _ := newPropRepo(db)
+	group := propGroup(t, db, "active")
+	admins := propAdmins(t, db, group, 3)
+	banID := propBan(t, db, group, nil)
+	p := mustCreate(t, repo, unbanInput(group, admins[0], banID))
+	expires := *p.ExpiresAt
+
+	dbV, cidV := singleConnDB(t)
+	repoV, clockV := newPropRepo(dbV)
+	clockV.set(expires.Add(-time.Second))
+
+	blocker, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := LockGroupsTx(ctx, blocker, group); err != nil {
+		t.Fatal(err)
+	}
+	voteDone := make(chan error, 1)
+	go func() {
+		_, err := vote(repoV, group, p.ID, admins[1], true, 1)
+		voteDone <- err
+	}()
+	waitForLockWait(t, db, cidV)
+	// The vote is waiting on the group lock. Expiry passes while it waits.
+	clockV.set(expires.Add(time.Second))
+	_ = blocker.Rollback()
+
+	var verr error
+	select {
+	case verr = <-voteDone:
+	case <-time.After(15 * time.Second):
+		t.Fatal("vote did not finish")
+	}
+	if !errors.Is(verr, ErrProposalClosed) {
+		t.Fatalf("late vote: want ErrProposalClosed, got %v", verr)
+	}
+	got := readProp(t, db, p.ID)
+	if got.Status != models.GroupProposalStatusExpired || got.ResolvedAt == nil || got.OpenKey != nil {
+		t.Fatalf("late vote must expire the proposal: %+v", got)
+	}
+	if !banExists(t, db, banID) {
+		t.Fatal("ban must remain after an expired proposal")
+	}
+	if n := len(voteRows(t, db, p.ID)); n != 1 {
+		t.Fatalf("the late vote must not be recorded; votes = %d", n)
+	}
+	if n := countQ(t, db, `SELECT COUNT(*) FROM group_history WHERE proposal_id = ? AND action = 'proposal_expired'`, p.ID); n != 1 {
+		t.Fatalf("proposal_expired history rows = %d", n)
 	}
 }
 
