@@ -211,6 +211,13 @@ is known-safe for production data):
 just db-migrate-down prod 1
 ```
 
+**Exception: `065_encrypted_secret_versions`.** This migration moves the chat payloads
+into a versions table and drops columns an older server reads, and its backfill and
+column drop are separate statements, so a rotation committing in between would lose
+its new link. Stop the application and take a database backup before running this
+migration or its down. If it fails partway, restore the backup; do not rerun it.
+(Production starts on a fresh database; staging must be stopped for it.)
+
 ## Auditing Region Data Integrity
 
 Before S10/S11, counties could be reused across states and region parents were

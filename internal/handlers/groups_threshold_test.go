@@ -12,6 +12,7 @@ import (
 
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
+	"github.com/opencrr/communityrapidresponse.net/internal/testutil"
 )
 
 // thresholdFixture is a group with an admin, a plain member and a second member.
@@ -134,9 +135,7 @@ func TestGroupHandler_Update_TrustedThreshold_LoweringPromotesAndInsertsPlacehol
 		sgID, f.group.ID); err != nil {
 		t.Fatalf("insert signal group: %v", err)
 	}
-	if _, err := db.ExecContext(ctx,
-		"INSERT INTO encrypted_secrets (id, secret_type, signal_group_id, encrypted_payload, encryption_iv, updated_by) VALUES (?, 'signal_invite', ?, 'p', 'AAAAAAAAAAAAAAAAAAAAAAAA', ?)",
-		secretID, sgID, f.admin.ID); err != nil {
+	if err := testutil.InsertSecretWithVersion(ctx, db, secretID, sgID, f.admin.ID, "p", "AAAAAAAAAAAAAAAAAAAAAAAA"); err != nil {
 		t.Fatalf("insert secret: %v", err)
 	}
 	if _, err := db.ExecContext(ctx,

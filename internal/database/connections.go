@@ -1477,10 +1477,11 @@ func (r *ConnectionRepository) ListConnectionSignalGroupsWithSecrets(ctx context
 	query := `
 		SELECT sg.id, sg.region_id, sg.school_id, sg.district_id, sg.owner_group_id, sg.connection_id, sg.group_name,
 			sg.description, sg.access_tier, sg.plaintext_invite_link, sg.created_by, sg.created_at, sg.is_active,
-			es.id, es.encrypted_payload, es.encryption_iv, esk.wrapped_dek
+			es.id, v.encrypted_payload, v.encryption_iv, esk.wrapped_dek, v.version, esk.wrap_revision
 		FROM signal_groups sg
 		LEFT JOIN encrypted_secrets es ON es.signal_group_id = sg.id
-		LEFT JOIN encrypted_secret_keys esk ON esk.secret_id = es.id AND esk.user_id = ?
+		LEFT JOIN encrypted_secret_versions v ON v.secret_id = es.id AND v.state = 'current'
+		LEFT JOIN encrypted_secret_keys esk ON esk.secret_id = es.id AND esk.version = v.version AND esk.user_id = ?
 		WHERE sg.connection_id = ? AND sg.is_active = TRUE
 		ORDER BY sg.created_at
 	`
@@ -1494,6 +1495,8 @@ func (r *ConnectionRepository) ListConnectionSignalGroupsWithSecrets(ctx context
 	var groups []models.SignalGroupWithSecret
 	for rows.Next() {
 		var secretID, encPayload, encIV, wrappedDEK sql.NullString
+		var version sql.NullInt64
+		var wrapRevision sql.NullInt64
 		var createdBy sql.NullString
 
 		var group models.SignalGroupWithSecret
@@ -1515,6 +1518,8 @@ func (r *ConnectionRepository) ListConnectionSignalGroupsWithSecrets(ctx context
 			&encPayload,
 			&encIV,
 			&wrappedDEK,
+			&version,
+			&wrapRevision,
 		); scanErr != nil {
 			return nil, fmt.Errorf("scan signal group with secret: %w", scanErr)
 		}
@@ -1525,6 +1530,8 @@ func (r *ConnectionRepository) ListConnectionSignalGroupsWithSecrets(ctx context
 				EncryptedPayload: encPayload.String,
 				EncryptionIV:     encIV.String,
 				WrappedDEK:       wrappedDEK.String,
+				Version:          uint32(version.Int64),      // #nosec G115 -- INT UNSIGNED column
+				WrapRevision:     uint64(wrapRevision.Int64), // #nosec G115 -- BIGINT UNSIGNED from a sequence, far below 2^63
 			}
 		}
 
