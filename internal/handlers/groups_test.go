@@ -5514,7 +5514,7 @@ func TestGroupHandler_GetSignalGroupSecret_EntitledMember(t *testing.T) {
 	sg, secret := suite.createSignalGroupWithEncryptedSecret(groupID, admin.ID, models.AccessTierMember)
 
 	// Add wrapped DEK for member
-	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at) VALUES (?, ?, ?, ?)",
+	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, wrap_revision, created_at) VALUES (?, 1, ?, ?, NEXTVAL(wrap_revision_seq), ?)",
 		secret.ID, member.ID, "test_wrapped_dek_for_member", time.Now().UTC())
 
 	defer suite.cleanup([]string{admin.ID, member.ID}, []string{region.ID}, []string{groupID})
@@ -5566,7 +5566,7 @@ func TestGroupHandler_GetSignalGroupSecret_UnderTierCaller(t *testing.T) {
 	sg, secret := suite.createSignalGroupWithEncryptedSecret(groupID, admin.ID, models.AccessTierAdminOnly)
 
 	// Add wrapped DEK for member (but they're not an admin)
-	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at) VALUES (?, ?, ?, ?)",
+	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, wrap_revision, created_at) VALUES (?, 1, ?, ?, NEXTVAL(wrap_revision_seq), ?)",
 		secret.ID, member.ID, "test_wrapped_dek_for_member", time.Now().UTC())
 
 	defer suite.cleanup([]string{admin.ID, member.ID}, []string{region.ID}, []string{groupID})
@@ -5704,7 +5704,7 @@ func TestGroupHandler_GetSignalGroupSecret_SuperuserBypass(t *testing.T) {
 	sg, secret := suite.createSignalGroupWithEncryptedSecret(groupID, admin.ID, models.AccessTierAdminOnly)
 
 	// Add wrapped DEK for superuser even though they're not in the group
-	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at) VALUES (?, ?, ?, ?)",
+	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, wrap_revision, created_at) VALUES (?, 1, ?, ?, NEXTVAL(wrap_revision_seq), ?)",
 		secret.ID, superuser.ID, "test_wrapped_dek_for_superuser", time.Now().UTC())
 
 	defer suite.cleanup([]string{superuser.ID, admin.ID}, []string{region.ID}, []string{groupID})
@@ -5753,7 +5753,7 @@ func TestGroupHandler_GetSignalGroupSecret_KeyPendingPlaceholder(t *testing.T) {
 	sg, secret := suite.createSignalGroupWithEncryptedSecret(groupID, admin.ID, models.AccessTierMember)
 
 	// Add placeholder wrapped DEK for member (empty wrapped_dek, rekey_needed=TRUE)
-	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at) VALUES (?, ?, ?, ?, ?)",
+	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, rekey_needed, wrap_revision, created_at) VALUES (?, 1, ?, ?, ?, NEXTVAL(wrap_revision_seq), ?)",
 		secret.ID, member.ID, "", true, time.Now().UTC())
 
 	defer suite.cleanup([]string{admin.ID, member.ID}, []string{region.ID}, []string{groupID})
@@ -5799,7 +5799,7 @@ func TestGroupHandler_GetSignalGroupSecret_KeyPendingAfterRekey(t *testing.T) {
 	sg, secret := suite.createSignalGroupWithEncryptedSecret(groupID, admin.ID, models.AccessTierMember)
 
 	// Add placeholder wrapped DEK for member
-	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at) VALUES (?, ?, ?, ?, ?)",
+	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, rekey_needed, wrap_revision, created_at) VALUES (?, 1, ?, ?, ?, NEXTVAL(wrap_revision_seq), ?)",
 		secret.ID, member.ID, "", true, time.Now().UTC())
 
 	defer suite.cleanup([]string{admin.ID, member.ID}, []string{region.ID}, []string{groupID})

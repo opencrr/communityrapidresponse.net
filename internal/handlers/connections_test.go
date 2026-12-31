@@ -1352,7 +1352,7 @@ func TestConnectionHandler_GetConnectionChatSecret_EntitledMember(t *testing.T) 
 
 	ctx := context.Background()
 	// Add wrapped DEK for adminB (connected via groupB; adminA already has one as the creator)
-	_, _ = s.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at) VALUES (?, ?, ?, ?)",
+	_, _ = s.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, wrap_revision, created_at) VALUES (?, 1, ?, ?, NEXTVAL(wrap_revision_seq), ?)",
 		secret.ID, adminB.ID, "test_wrapped_dek_for_adminB", time.Now().UTC())
 
 	defer s.cleanup([]string{adminA.ID, adminB.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID}, []string{connectionID})
@@ -1407,7 +1407,7 @@ func TestConnectionHandler_GetConnectionChatSecret_UnderTierCaller(t *testing.T)
 
 	ctx := context.Background()
 	// Add wrapped DEK for memberB (but they're not an admin of any connected group)
-	_, _ = s.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at) VALUES (?, ?, ?, ?)",
+	_, _ = s.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, wrap_revision, created_at) VALUES (?, 1, ?, ?, NEXTVAL(wrap_revision_seq), ?)",
 		secret.ID, memberB.ID, "test_wrapped_dek_for_memberB", time.Now().UTC())
 
 	defer s.cleanup([]string{adminA.ID, adminC.ID, memberB.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID}, []string{connectionID})
@@ -1549,7 +1549,7 @@ func TestConnectionHandler_GetConnectionChatSecret_KeyPendingPlaceholder(t *test
 
 	// Add placeholder (empty wrapped_dek with rekey_needed) for adminB
 	ctx := context.Background()
-	_, _ = s.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at) VALUES (?, ?, ?, ?, ?)",
+	_, _ = s.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, rekey_needed, wrap_revision, created_at) VALUES (?, 1, ?, ?, ?, NEXTVAL(wrap_revision_seq), ?)",
 		secret.ID, adminB.ID, "", true, time.Now().UTC())
 
 	defer s.cleanup([]string{adminA.ID, adminB.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID}, []string{connectionID})
@@ -1593,7 +1593,7 @@ func TestConnectionHandler_GetConnectionChatSecret_SuperuserBypass(t *testing.T)
 
 	ctx := context.Background()
 	// Add wrapped DEK for superuser even though they're not in the connection
-	_, _ = s.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at) VALUES (?, ?, ?, ?)",
+	_, _ = s.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, wrap_revision, created_at) VALUES (?, 1, ?, ?, NEXTVAL(wrap_revision_seq), ?)",
 		secret.ID, superuser.ID, "test_wrapped_dek_for_superuser", time.Now().UTC())
 
 	defer s.cleanup([]string{superuser.ID, adminA.ID, adminB.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID}, []string{connectionID})

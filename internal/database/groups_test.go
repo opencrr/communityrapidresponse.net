@@ -4656,7 +4656,7 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		var updatedPayload string
 		var updatedIV string
 		err = db.QueryRowContext(ctx,
-			"SELECT encrypted_payload, encryption_iv FROM encrypted_secrets WHERE id = ?",
+			"SELECT encrypted_payload, encryption_iv FROM encrypted_secret_versions WHERE secret_id = ? AND state = 'current'",
 			rotationToSubmit.SecretID).Scan(&updatedPayload, &updatedIV)
 		if err != nil {
 			t.Fatalf("Failed to verify rotated secret: %v", err)

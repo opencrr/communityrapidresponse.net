@@ -18,8 +18,10 @@ type EncryptedSecret struct {
 	MeshtasticChannelID *string    `json:"meshtastic_channel_id,omitempty" db:"meshtastic_channel_id"`
 	EncryptedPayload    string     `json:"encrypted_payload" db:"encrypted_payload"`
 	EncryptionIV        string     `json:"encryption_iv" db:"encryption_iv"`
-	UpdatedBy           string     `json:"updated_by" db:"updated_by"`
-	UpdatedAt           time.Time  `json:"updated_at" db:"updated_at"`
+	// Version is the current version the payload and IV were read from.
+	Version   uint32    `json:"version" db:"version"`
+	UpdatedBy string    `json:"updated_by" db:"updated_by"`
+	UpdatedAt time.Time `json:"updated_at" db:"updated_at"`
 }
 
 // EncryptedSecretKey represents a user's wrapped DEK for an encrypted secret
@@ -116,6 +118,10 @@ type EncryptedSecretResponse struct {
 	EncryptedPayload string `json:"encrypted_payload"`
 	EncryptionIV     string `json:"encryption_iv"`
 	WrappedDEK       string `json:"wrapped_dek,omitempty"`
+	// Version is the secret version the payload and the wrapped key belong to.
+	Version uint32 `json:"version"`
+	// WrapRevision is the revision of the caller's wrapping of the key.
+	WrapRevision uint64 `json:"wrap_revision"`
 }
 
 // SecretProposalResponse represents the response after creating/voting on a proposal

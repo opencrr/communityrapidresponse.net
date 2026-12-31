@@ -2840,7 +2840,7 @@ func TestEncryptionHandler_GetPendingGroupRotations_Success(t *testing.T) {
 		"recipient_user_id", "recipient_public_key",
 	}
 	// Two rows for the same secret (two recipients)
-	suite.secretMock.ExpectQuery("SELECT es.id, es.encrypted_payload").
+	suite.secretMock.ExpectQuery("SELECT es.id, v.encrypted_payload").
 		WithArgs("user-123").
 		WillReturnRows(sqlmock.NewRows(cols).
 			AddRow("secret-1", "enc_payload", "enc_iv", "caller_dek", groupID, groupName, nil, "user-123", "pub-123").
@@ -2895,7 +2895,7 @@ func TestEncryptionHandler_GetPendingGroupRotations_Empty(t *testing.T) {
 		"signal_group_id", "group_name", "connection_id",
 		"recipient_user_id", "recipient_public_key",
 	}
-	suite.secretMock.ExpectQuery("SELECT es.id, es.encrypted_payload").
+	suite.secretMock.ExpectQuery("SELECT es.id, v.encrypted_payload").
 		WithArgs("user-123").
 		WillReturnRows(sqlmock.NewRows(cols))
 
@@ -2973,16 +2973,22 @@ func TestEncryptionHandler_SubmitGroupRotation_Success(t *testing.T) {
 		WithArgs("secret-1").
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-123").AddRow("other-user"))
 	suite.secretMock.ExpectExec("UPDATE encrypted_secrets").
-		WithArgs("new-payload", "new-iv", "user-123", sqlmock.AnyArg(), "secret-1").
+		WithArgs("user-123", sqlmock.AnyArg(), "secret-1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	suite.secretMock.ExpectQuery("SELECT version FROM encrypted_secret_versions").
+		WithArgs("secret-1").
+		WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(1))
+	suite.secretMock.ExpectExec("UPDATE encrypted_secret_versions").
+		WithArgs("new-payload", "new-iv", "secret-1", 1).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	suite.secretMock.ExpectExec("DELETE FROM encrypted_secret_keys").
-		WithArgs("secret-1").
+		WithArgs("secret-1", 1).
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	suite.secretMock.ExpectExec("INSERT INTO encrypted_secret_keys").
-		WithArgs("secret-1", "user-123", callerWrapped, sqlmock.AnyArg(), "user-123").
+		WithArgs("secret-1", 1, "user-123", callerWrapped, sqlmock.AnyArg(), "user-123").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	suite.secretMock.ExpectExec("INSERT INTO encrypted_secret_keys").
-		WithArgs("secret-1", "other-user", otherWrapped, sqlmock.AnyArg(), "other-user").
+		WithArgs("secret-1", 1, "other-user", otherWrapped, sqlmock.AnyArg(), "other-user").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	suite.secretMock.ExpectCommit()
 
@@ -3232,7 +3238,7 @@ func TestEncryptionHandler_GetPendingGroupRotations_ExcludesSuperuserCaller(t *t
 
 	// Mock the complex GetPendingGroupRotations query with columns in the right order
 	suite.secretMock.ExpectQuery(
-		"SELECT es.id, es.encrypted_payload, es.encryption_iv, " +
+		"SELECT es.id, v.encrypted_payload, v.encryption_iv, " +
 			"esk_self.wrapped_dek AS caller_wrapped_dek, " +
 			"sg.id AS signal_group_id, sg.group_name, sg.connection_id, " +
 			"esk_all.user_id AS recipient_user_id, " +
@@ -3240,7 +3246,8 @@ func TestEncryptionHandler_GetPendingGroupRotations_ExcludesSuperuserCaller(t *t
 			"FROM encrypted_secret_keys esk_self " +
 			"INNER JOIN users u_self ON esk_self.user_id = u_self.id " +
 			"INNER JOIN encrypted_secrets es ON esk_self.secret_id = es.id " +
-			"INNER JOIN encrypted_secret_keys esk_all ON esk_all.secret_id = es.id " +
+			"INNER JOIN encrypted_secret_versions v ON v.secret_id = es.id AND v.state = 'current' AND esk_self.version = v.version " +
+			"INNER JOIN encrypted_secret_keys esk_all ON esk_all.secret_id = es.id AND esk_all.version = v.version " +
 			"INNER JOIN user_encryption_keys uek ON esk_all.user_id = uek.user_id " +
 			"INNER JOIN users u ON esk_all.user_id = u.id " +
 			"LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id " +

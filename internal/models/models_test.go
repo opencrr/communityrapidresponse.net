@@ -1016,6 +1016,8 @@ func TestMeshtasticChannelWithSecretJSON(t *testing.T) {
 			EncryptedPayload: "enc-payload",
 			EncryptionIV:     "enc-iv",
 			WrappedDEK:       "user-dek",
+			Version:          1,
+			WrapRevision:     7,
 		},
 	}
 
@@ -1029,6 +1031,12 @@ func TestMeshtasticChannelWithSecretJSON(t *testing.T) {
 	}
 	if !contains(string(data), "user-dek") {
 		t.Error("wrapped_dek should be in JSON output")
+	}
+	if !contains(string(data), `"version":1`) {
+		t.Error("version should be in JSON output")
+	}
+	if !contains(string(data), `"wrap_revision":7`) {
+		t.Error("wrap_revision should be in JSON output")
 	}
 
 	// Round-trip

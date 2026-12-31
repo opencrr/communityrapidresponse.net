@@ -37,66 +37,47 @@ func NewEncryptedSecretRepository(db *DB) *EncryptedSecretRepository {
 
 // Create creates an encrypted secret with wrapped keys in a transaction
 func (r *EncryptedSecretRepository) Create(ctx context.Context, secret *models.EncryptedSecret, wrappedKeys []models.WrappedKeyEntry) error {
-	secret.ID = uuid.New().String()
-	secret.UpdatedAt = time.Now().UTC()
-
 	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
-		secretQuery := `
-			INSERT INTO encrypted_secrets
-			(id, secret_type, signal_group_id, meshtastic_channel_id, encrypted_payload, encryption_iv, updated_by, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		`
-		_, err := tx.ExecContext(ctx, secretQuery,
-			secret.ID, secret.SecretType, secret.SignalGroupID, secret.MeshtasticChannelID,
-			secret.EncryptedPayload, secret.EncryptionIV, secret.UpdatedBy, secret.UpdatedAt,
-		)
-		if err != nil {
-			return err
-		}
-
-		keyQuery := `
-			INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at)
-			VALUES (?, ?, ?, ?)
-		`
-		now := time.Now().UTC()
-		for _, wk := range wrappedKeys {
-			_, err := tx.ExecContext(ctx, keyQuery, secret.ID, wk.UserID, wk.WrappedDEK, now)
-			if err != nil {
-				return err
-			}
-		}
-
-		return nil
+		return r.CreateTx(ctx, tx, secret, wrappedKeys)
 	})
 }
 
-// CreateTx creates an encrypted secret with wrapped keys within an existing transaction
+// CreateTx creates an encrypted secret with wrapped keys within an existing transaction.
+// The secret starts with one version, 1, in state current; each wrapped key takes a new wrap revision.
 func (r *EncryptedSecretRepository) CreateTx(ctx context.Context, tx *sql.Tx, secret *models.EncryptedSecret, wrappedKeys []models.WrappedKeyEntry) error {
 	secret.ID = uuid.New().String()
 	secret.UpdatedAt = time.Now().UTC()
+	secret.Version = 1
 
 	// #nosec G101 -- variable name matches "secret" pattern, not a credential
 	secretQuery := `
 		INSERT INTO encrypted_secrets
-		(id, secret_type, signal_group_id, meshtastic_channel_id, encrypted_payload, encryption_iv, updated_by, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		(id, secret_type, signal_group_id, meshtastic_channel_id, updated_by, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
 	`
 	_, err := tx.ExecContext(ctx, secretQuery,
 		secret.ID, secret.SecretType, secret.SignalGroupID, secret.MeshtasticChannelID,
-		secret.EncryptedPayload, secret.EncryptionIV, secret.UpdatedBy, secret.UpdatedAt,
+		secret.UpdatedBy, secret.UpdatedAt,
 	)
 	if err != nil {
 		return err
 	}
 
-	keyQuery := `
-		INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at)
-		VALUES (?, ?, ?, ?)
+	versionQuery := `
+		INSERT INTO encrypted_secret_versions
+		(secret_id, version, state, encrypted_payload, encryption_iv, created_by, created_at)
+		VALUES (?, ?, 'current', ?, ?, ?, ?)
 	`
+	_, err = tx.ExecContext(ctx, versionQuery,
+		secret.ID, secret.Version, secret.EncryptedPayload, secret.EncryptionIV, secret.UpdatedBy, secret.UpdatedAt,
+	)
+	if err != nil {
+		return err
+	}
+
 	now := time.Now().UTC()
 	for _, wk := range wrappedKeys {
-		_, err := tx.ExecContext(ctx, keyQuery, secret.ID, wk.UserID, wk.WrappedDEK, now)
-		if err != nil {
+		if err := insertWrappedKeyTx(ctx, tx, secret.ID, secret.Version, wk, now); err != nil {
 			return err
 		}
 	}
@@ -104,20 +85,43 @@ func (r *EncryptedSecretRepository) CreateTx(ctx context.Context, tx *sql.Tx, se
 	return nil
 }
 
-// GetByID retrieves an encrypted secret by its ID
-func (r *EncryptedSecretRepository) GetByID(ctx context.Context, id string) (*models.EncryptedSecret, error) {
-	query := `
-		SELECT id, secret_type, signal_group_id, meshtastic_channel_id,
-			encrypted_payload, encryption_iv, updated_by, updated_at
-		FROM encrypted_secrets
-		WHERE id = ?
-	`
+// insertWrappedKeyTx inserts one wrapped key into a version, taking a new wrap revision.
+func insertWrappedKeyTx(ctx context.Context, tx *sql.Tx, secretID string, version uint32, wk models.WrappedKeyEntry, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, wrap_revision, created_at)
+		VALUES (?, ?, ?, ?, NEXTVAL(wrap_revision_seq), ?)
+	`, secretID, version, wk.UserID, wk.WrappedDEK, now)
+	return err
+}
 
+// lockCurrentVersionTx returns the current version of a secret, locking the version row.
+func lockCurrentVersionTx(ctx context.Context, tx *sql.Tx, secretID string) (uint32, error) {
+	var version uint32
+	err := tx.QueryRowContext(ctx, `
+		SELECT version FROM encrypted_secret_versions
+		WHERE secret_id = ? AND state = 'current'
+		FOR UPDATE
+	`, secretID).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrEncryptedSecretNotFound
+	}
+	return version, err
+}
+
+// secretSelect reads a secret with the payload of its current version.
+const secretSelect = `
+	SELECT es.id, es.secret_type, es.signal_group_id, es.meshtastic_channel_id,
+		v.encrypted_payload, v.encryption_iv, v.version, es.updated_by, es.updated_at
+	FROM encrypted_secrets es
+	INNER JOIN encrypted_secret_versions v ON v.secret_id = es.id AND v.state = 'current'
+`
+
+func (r *EncryptedSecretRepository) getSecret(ctx context.Context, where string, arg string) (*models.EncryptedSecret, error) {
 	secret := &models.EncryptedSecret{}
 	var updatedBy sql.NullString // NULL once the updating user's account is deleted
-	err := r.db.QueryRowContext(ctx, query, id).Scan(
+	err := r.db.QueryRowContext(ctx, secretSelect+where, arg).Scan(
 		&secret.ID, &secret.SecretType, &secret.SignalGroupID, &secret.MeshtasticChannelID,
-		&secret.EncryptedPayload, &secret.EncryptionIV, &updatedBy, &secret.UpdatedAt,
+		&secret.EncryptedPayload, &secret.EncryptionIV, &secret.Version, &updatedBy, &secret.UpdatedAt,
 	)
 	secret.UpdatedBy = updatedBy.String
 	if errors.Is(err, sql.ErrNoRows) {
@@ -127,61 +131,30 @@ func (r *EncryptedSecretRepository) GetByID(ctx context.Context, id string) (*mo
 		return nil, err
 	}
 	return secret, nil
+}
+
+// GetByID retrieves an encrypted secret by its ID
+func (r *EncryptedSecretRepository) GetByID(ctx context.Context, id string) (*models.EncryptedSecret, error) {
+	return r.getSecret(ctx, ` WHERE es.id = ?`, id)
 }
 
 // GetBySignalGroupID retrieves the encrypted secret for a signal group
 func (r *EncryptedSecretRepository) GetBySignalGroupID(ctx context.Context, groupID string) (*models.EncryptedSecret, error) {
-	query := `
-		SELECT id, secret_type, signal_group_id, meshtastic_channel_id,
-			encrypted_payload, encryption_iv, updated_by, updated_at
-		FROM encrypted_secrets
-		WHERE signal_group_id = ?
-	`
-
-	secret := &models.EncryptedSecret{}
-	var updatedBy sql.NullString // NULL once the updating user's account is deleted
-	err := r.db.QueryRowContext(ctx, query, groupID).Scan(
-		&secret.ID, &secret.SecretType, &secret.SignalGroupID, &secret.MeshtasticChannelID,
-		&secret.EncryptedPayload, &secret.EncryptionIV, &updatedBy, &secret.UpdatedAt,
-	)
-	secret.UpdatedBy = updatedBy.String
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrEncryptedSecretNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return secret, nil
+	return r.getSecret(ctx, ` WHERE es.signal_group_id = ?`, groupID)
 }
 
 // GetByMeshtasticChannelID retrieves the encrypted secret for a meshtastic channel
 func (r *EncryptedSecretRepository) GetByMeshtasticChannelID(ctx context.Context, channelID string) (*models.EncryptedSecret, error) {
-	query := `
-		SELECT id, secret_type, signal_group_id, meshtastic_channel_id,
-			encrypted_payload, encryption_iv, updated_by, updated_at
-		FROM encrypted_secrets
-		WHERE meshtastic_channel_id = ?
-	`
-
-	secret := &models.EncryptedSecret{}
-	var updatedBy sql.NullString // NULL once the updating user's account is deleted
-	err := r.db.QueryRowContext(ctx, query, channelID).Scan(
-		&secret.ID, &secret.SecretType, &secret.SignalGroupID, &secret.MeshtasticChannelID,
-		&secret.EncryptedPayload, &secret.EncryptionIV, &updatedBy, &secret.UpdatedAt,
-	)
-	secret.UpdatedBy = updatedBy.String
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrEncryptedSecretNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return secret, nil
+	return r.getSecret(ctx, ` WHERE es.meshtastic_channel_id = ?`, channelID)
 }
 
-// GetWrappedDEK retrieves a user's wrapped DEK for a specific secret
+// GetWrappedDEK retrieves a user's wrapped DEK for the current version of a specific secret
 func (r *EncryptedSecretRepository) GetWrappedDEK(ctx context.Context, secretID, userID string) (string, error) {
-	query := `SELECT wrapped_dek FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?`
+	query := `
+		SELECT esk.wrapped_dek FROM encrypted_secret_keys esk
+		INNER JOIN encrypted_secret_versions v ON v.secret_id = esk.secret_id AND v.version = esk.version AND v.state = 'current'
+		WHERE esk.secret_id = ? AND esk.user_id = ?
+	`
 	var wrappedDEK string
 	err := r.db.QueryRowContext(ctx, query, secretID, userID).Scan(&wrappedDEK)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -190,54 +163,68 @@ func (r *EncryptedSecretRepository) GetWrappedDEK(ctx context.Context, secretID,
 	return wrappedDEK, err
 }
 
-// GetWrappedDEKStatus returns the wrapped DEK and rekey_needed flag for a secret-user pair.
+// GetWrappedDEKStatus returns the wrapped DEK, rekey_needed flag and wrap revision for a secret-user pair
+// in the given version of the secret (callers pass the version of the secret they just read).
 // Returns ErrEncryptedSecretNotFound if the row does not exist.
-func (r *EncryptedSecretRepository) GetWrappedDEKStatus(ctx context.Context, secretID, userID string) (wrappedDEK string, rekeyNeeded bool, err error) {
-	query := `SELECT wrapped_dek, rekey_needed FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?`
-	err = r.db.QueryRowContext(ctx, query, secretID, userID).Scan(&wrappedDEK, &rekeyNeeded)
+func (r *EncryptedSecretRepository) GetWrappedDEKStatus(ctx context.Context, secretID string, version uint32, userID string) (wrappedDEK string, rekeyNeeded bool, wrapRevision uint64, err error) {
+	query := `SELECT wrapped_dek, rekey_needed, wrap_revision FROM encrypted_secret_keys WHERE secret_id = ? AND version = ? AND user_id = ?`
+	err = r.db.QueryRowContext(ctx, query, secretID, version, userID).Scan(&wrappedDEK, &rekeyNeeded, &wrapRevision)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, ErrEncryptedSecretNotFound
+		return "", false, 0, ErrEncryptedSecretNotFound
 	}
-	return wrappedDEK, rekeyNeeded, err
+	return wrappedDEK, rekeyNeeded, wrapRevision, err
 }
 
 // CountPendingForUser counts the user's wrapped-key rows that cannot be used yet: placeholders
 // (empty wrapped_dek) and rows flagged for re-keying, across every kind of encrypted secret.
 // These are exactly the rows for which secret reads return key_pending.
 func (r *EncryptedSecretRepository) CountPendingForUser(ctx context.Context, userID string) (int, error) {
-	query := `SELECT COUNT(*) FROM encrypted_secret_keys WHERE user_id = ? AND (wrapped_dek = '' OR rekey_needed = TRUE)`
+	query := `
+		SELECT COUNT(*) FROM encrypted_secret_keys esk
+		INNER JOIN encrypted_secret_versions v ON v.secret_id = esk.secret_id AND v.version = esk.version AND v.state = 'current'
+		WHERE esk.user_id = ? AND (esk.wrapped_dek = '' OR esk.rekey_needed = TRUE)
+	`
 	var count int
 	err := r.db.QueryRowContext(ctx, query, userID).Scan(&count)
 	return count, err
 }
 
-// UpdatePayloadAndKeys atomically updates the encrypted payload and all wrapped keys
+// UpdatePayloadAndKeys atomically updates the encrypted payload of the current version and all of its wrapped keys
 func (r *EncryptedSecretRepository) UpdatePayloadAndKeys(ctx context.Context, secretID, payload, iv, updatedBy string, wrappedKeys []models.WrappedKeyEntry) error {
 	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		// This row lock serialises writers of one secret.
 		updateQuery := `
 			UPDATE encrypted_secrets
-			SET encrypted_payload = ?, encryption_iv = ?, updated_by = ?, updated_at = ?
+			SET updated_by = ?, updated_at = ?
 			WHERE id = ?
 		`
-		_, err := tx.ExecContext(ctx, updateQuery, payload, iv, updatedBy, time.Now().UTC(), secretID)
+		_, err := tx.ExecContext(ctx, updateQuery, updatedBy, time.Now().UTC(), secretID)
 		if err != nil {
 			return err
 		}
 
-		// Delete existing keys and re-insert
-		_, err = tx.ExecContext(ctx, `DELETE FROM encrypted_secret_keys WHERE secret_id = ?`, secretID)
+		version, err := lockCurrentVersionTx(ctx, tx, secretID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			UPDATE encrypted_secret_versions
+			SET encrypted_payload = ?, encryption_iv = ?
+			WHERE secret_id = ? AND version = ?
+		`, payload, iv, secretID, version)
 		if err != nil {
 			return err
 		}
 
-		keyQuery := `
-			INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at)
-			VALUES (?, ?, ?, ?)
-		`
+		// Delete existing keys of this version and re-insert
+		_, err = tx.ExecContext(ctx, `DELETE FROM encrypted_secret_keys WHERE secret_id = ? AND version = ?`, secretID, version)
+		if err != nil {
+			return err
+		}
+
 		now := time.Now().UTC()
 		for _, wk := range wrappedKeys {
-			_, err := tx.ExecContext(ctx, keyQuery, secretID, wk.UserID, wk.WrappedDEK, now)
-			if err != nil {
+			if err := insertWrappedKeyTx(ctx, tx, secretID, version, wk, now); err != nil {
 				return err
 			}
 		}
@@ -246,16 +233,16 @@ func (r *EncryptedSecretRepository) UpdatePayloadAndKeys(ctx context.Context, se
 	})
 }
 
-// FlagRekeyForUser sets rekey_needed=true on all keys for a user
+// FlagRekeyForUser sets rekey_needed=true on all keys for a user, in every version, with a new wrap revision
 func (r *EncryptedSecretRepository) FlagRekeyForUser(ctx context.Context, userID string) error {
-	query := `UPDATE encrypted_secret_keys SET rekey_needed = TRUE WHERE user_id = ?`
+	query := `UPDATE encrypted_secret_keys SET rekey_needed = TRUE, wrap_revision = NEXTVAL(wrap_revision_seq) WHERE user_id = ?`
 	_, err := r.db.ExecContext(ctx, query, userID)
 	return err
 }
 
 // FlagRekeyForUserTx sets rekey_needed=true on all keys for a user within a transaction.
 func (r *EncryptedSecretRepository) FlagRekeyForUserTx(ctx context.Context, tx *sql.Tx, userID string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE encrypted_secret_keys SET rekey_needed = TRUE WHERE user_id = ?`, userID)
+	_, err := tx.ExecContext(ctx, `UPDATE encrypted_secret_keys SET rekey_needed = TRUE, wrap_revision = NEXTVAL(wrap_revision_seq) WHERE user_id = ?`, userID)
 	return err
 }
 
@@ -266,8 +253,9 @@ func (r *EncryptedSecretRepository) FlagRekeyForCaller(ctx context.Context, secr
 	// Check existence first, since MySQL DSN defaults to clientFoundRows=false,
 	// where a second UPDATE of an already-true row reports 0 affected rows.
 	checkQuery := `
-		SELECT 1 FROM encrypted_secret_keys
-		WHERE secret_id = ? AND user_id = ?
+		SELECT 1 FROM encrypted_secret_keys esk
+		INNER JOIN encrypted_secret_versions v ON v.secret_id = esk.secret_id AND v.version = esk.version AND v.state = 'current'
+		WHERE esk.secret_id = ? AND esk.user_id = ?
 	`
 	var exists int
 	if err := r.db.QueryRowContext(ctx, checkQuery, secretID, userID).Scan(&exists); err != nil {
@@ -278,9 +266,10 @@ func (r *EncryptedSecretRepository) FlagRekeyForCaller(ctx context.Context, secr
 	}
 
 	query := `
-		UPDATE encrypted_secret_keys
-		SET rekey_needed = TRUE
-		WHERE secret_id = ? AND user_id = ?
+		UPDATE encrypted_secret_keys esk
+		INNER JOIN encrypted_secret_versions v ON v.secret_id = esk.secret_id AND v.version = esk.version AND v.state = 'current'
+		SET esk.rekey_needed = TRUE, esk.wrap_revision = NEXTVAL(wrap_revision_seq)
+		WHERE esk.secret_id = ? AND esk.user_id = ?
 	`
 	_, err := r.db.ExecContext(ctx, query, secretID, userID)
 	return err
@@ -304,8 +293,11 @@ func (r *EncryptedSecretRepository) GetPendingRekeys(ctx context.Context, member
 		INNER JOIN user_encryption_keys uek ON esk_need.user_id = uek.user_id
 		INNER JOIN users u ON esk_need.user_id = u.id
 		INNER JOIN encrypted_secrets es ON esk_need.secret_id = es.id
+		INNER JOIN encrypted_secret_versions v ON v.secret_id = es.id AND v.state = 'current'
 		LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
-		WHERE esk_need.rekey_needed = TRUE
+		WHERE esk_need.version = v.version
+		AND esk_have.version = v.version
+		AND esk_need.rekey_needed = TRUE
 		AND esk_have.user_id = ?
 		AND esk_have.rekey_needed = FALSE
 		AND u.is_superuser = FALSE
@@ -348,8 +340,12 @@ func submitRekey(ctx context.Context, exec execContexter, secretID, callerUserID
 	// #nosec G202 -- eligibility fragments are constant SQL; all values are bound with ?
 	query := `
 		UPDATE encrypted_secret_keys
-		SET wrapped_dek = ?, rekey_needed = FALSE, created_at = ?
+		SET wrapped_dek = ?, rekey_needed = FALSE, wrap_revision = NEXTVAL(wrap_revision_seq), created_at = ?
 		WHERE secret_id = ? AND user_id = ? AND rekey_needed = TRUE
+		AND version = (
+			SELECT v.version FROM encrypted_secret_versions v
+			WHERE v.secret_id = encrypted_secret_keys.secret_id AND v.state = 'current'
+		)
 		AND NOT EXISTS (SELECT 1 FROM users WHERE id = ? AND is_superuser = TRUE)
 		AND EXISTS (
 			SELECT 1 FROM encrypted_secrets es
@@ -417,9 +413,10 @@ func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Con
 	// will be excluded by the check within the same statement.
 	// #nosec G202 -- predicates are constant SQL fragments from GroupTierMembershipPredicate; all values are bound with ?
 	query := `
-		INSERT IGNORE INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at)
-		SELECT es.id, ?, '', TRUE, NOW()
+		INSERT IGNORE INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, rekey_needed, created_at, wrap_revision)
+		SELECT es.id, v.version, ?, '', TRUE, NOW(), NEXTVAL(wrap_revision_seq)
 		FROM encrypted_secrets es
+		INNER JOIN encrypted_secret_versions v ON v.secret_id = es.id AND v.state = 'current'
 		INNER JOIN signal_groups sg ON es.signal_group_id = sg.id
 		INNER JOIN group_members gm ON gm.group_id = sg.owner_group_id AND gm.user_id = ?
 		INNER JOIN users u ON u.id = gm.user_id AND u.is_superuser = FALSE
@@ -464,7 +461,8 @@ func (r *EncryptedSecretRepository) GetUsersWithSharedSecrets(ctx context.Contex
 	query := `
 		SELECT DISTINCT esk2.user_id
 		FROM encrypted_secret_keys esk1
-		INNER JOIN encrypted_secret_keys esk2 ON esk1.secret_id = esk2.secret_id
+		INNER JOIN encrypted_secret_versions v ON v.secret_id = esk1.secret_id AND v.version = esk1.version AND v.state = 'current'
+		INNER JOIN encrypted_secret_keys esk2 ON esk1.secret_id = esk2.secret_id AND esk2.version = v.version
 		WHERE esk1.user_id = ? AND esk2.user_id != ?
 	`
 
@@ -492,7 +490,7 @@ func (r *EncryptedSecretRepository) GetUsersWithSharedSecrets(ctx context.Contex
 func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context, callerUserID string) ([]PendingGroupRotation, error) {
 	// #nosec G202 -- eligibility fragments are constant SQL; all values are bound with ?
 	query := `
-		SELECT es.id, es.encrypted_payload, es.encryption_iv,
+		SELECT es.id, v.encrypted_payload, v.encryption_iv,
 			esk_self.wrapped_dek AS caller_wrapped_dek,
 			sg.id AS signal_group_id, sg.group_name, sg.connection_id,
 			esk_all.user_id AS recipient_user_id,
@@ -500,7 +498,8 @@ func (r *EncryptedSecretRepository) GetPendingGroupRotations(ctx context.Context
 		FROM encrypted_secret_keys esk_self
 		INNER JOIN users u_self ON esk_self.user_id = u_self.id
 		INNER JOIN encrypted_secrets es ON esk_self.secret_id = es.id
-		INNER JOIN encrypted_secret_keys esk_all ON esk_all.secret_id = es.id
+		INNER JOIN encrypted_secret_versions v ON v.secret_id = es.id AND v.state = 'current' AND esk_self.version = v.version
+		INNER JOIN encrypted_secret_keys esk_all ON esk_all.secret_id = es.id AND esk_all.version = v.version
 		INNER JOIN user_encryption_keys uek ON esk_all.user_id = uek.user_id
 		INNER JOIN users u ON esk_all.user_id = u.id
 		LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
@@ -619,6 +618,7 @@ func (r *EncryptedSecretRepository) submitGroupRotation(ctx context.Context, sec
 			SELECT COUNT(*) FROM encrypted_secret_keys esk
 			INNER JOIN users u ON esk.user_id = u.id
 			INNER JOIN encrypted_secrets es ON es.id = esk.secret_id
+			INNER JOIN encrypted_secret_versions v ON v.secret_id = es.id AND v.version = esk.version AND v.state = 'current'
 			LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
 			WHERE esk.secret_id = ? AND esk.user_id = ? AND esk.group_rotation_pending = TRUE AND u.is_superuser = FALSE
 			AND `+ResidentRecipientEligibleSQL("esk.user_id")+`
@@ -639,6 +639,7 @@ func (r *EncryptedSecretRepository) submitGroupRotation(ctx context.Context, sec
 			SELECT esk.user_id FROM encrypted_secret_keys esk
 			INNER JOIN users u ON esk.user_id = u.id
 			INNER JOIN encrypted_secrets es ON es.id = esk.secret_id
+			INNER JOIN encrypted_secret_versions v ON v.secret_id = es.id AND v.version = esk.version AND v.state = 'current'
 			LEFT JOIN signal_groups sg ON es.signal_group_id = sg.id
 			WHERE esk.secret_id = ? AND u.is_superuser = FALSE
 			AND `+ResidentRecipientEligibleSQL("esk.user_id")+`
@@ -682,26 +683,39 @@ func (r *EncryptedSecretRepository) submitGroupRotation(ctx context.Context, sec
 			}
 		}
 
-		// 4. Replace the payload and re-insert exactly the validated wrapped keys (clearing pending flags).
+		// 4. Replace the current version's payload in place and re-insert exactly the validated wrapped keys
+		// (clearing pending flags). Other versions of the secret are left alone.
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE encrypted_secrets
-			SET encrypted_payload = ?, encryption_iv = ?, updated_by = ?, updated_at = ?
+			SET updated_by = ?, updated_at = ?
 			WHERE id = ?
-		`, payload, iv, callerUserID, time.Now().UTC(), secretID); err != nil {
+		`, callerUserID, time.Now().UTC(), secretID); err != nil {
+			return fmt.Errorf("update secret metadata: %w", err)
+		}
+
+		version, err := lockCurrentVersionTx(ctx, tx, secretID)
+		if err != nil {
+			return fmt.Errorf("lock current version: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE encrypted_secret_versions
+			SET encrypted_payload = ?, encryption_iv = ?
+			WHERE secret_id = ? AND version = ?
+		`, payload, iv, secretID, version); err != nil {
 			return fmt.Errorf("update payload: %w", err)
 		}
 
-		if _, err := tx.ExecContext(ctx, `DELETE FROM encrypted_secret_keys WHERE secret_id = ?`, secretID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM encrypted_secret_keys WHERE secret_id = ? AND version = ?`, secretID, version); err != nil {
 			return fmt.Errorf("delete old keys: %w", err)
 		}
 
 		now := time.Now().UTC()
 		for _, wk := range wrappedKeys {
 			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at)
-				SELECT ?, ?, ?, ?
+				INSERT INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, wrap_revision, created_at)
+				SELECT ?, ?, ?, ?, NEXTVAL(wrap_revision_seq), ?
 				WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = ? AND is_superuser = TRUE)
-			`, secretID, wk.UserID, wk.WrappedDEK, now, wk.UserID); err != nil {
+			`, secretID, version, wk.UserID, wk.WrappedDEK, now, wk.UserID); err != nil {
 				return fmt.Errorf("insert wrapped key for user %s: %w", wk.UserID, err)
 			}
 		}
@@ -1107,7 +1121,7 @@ func (r *EncryptedSecretRepository) RevokeGroupSecretKeysForUser(ctx context.Con
 }
 
 // DeleteSuperuserKeys deletes every encrypted_secret_keys row (wrapped or
-// placeholder) whose user is a current superuser and returns the number of rows
+// placeholder), in every version, whose user is a current superuser and returns the number of rows
 // deleted. Superusers are promoted directly in the database, so this runs
 // periodically to revoke keys held from before promotion. It is idempotent.
 func (r *EncryptedSecretRepository) DeleteSuperuserKeys(ctx context.Context) (int64, error) {
