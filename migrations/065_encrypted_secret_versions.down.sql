@@ -26,10 +26,10 @@ WHERE v.secret_id IS NULL;
 
 ALTER TABLE encrypted_secret_keys DROP FOREIGN KEY fk_encrypted_secret_keys_version;
 
+-- idx_encrypted_secret_keys_user_id stays: the user_id foreign key needs an index.
 ALTER TABLE encrypted_secret_keys
     DROP PRIMARY KEY,
-    ADD PRIMARY KEY (secret_id, user_id),
-    DROP INDEX idx_encrypted_secret_keys_user_id;
+    ADD PRIMARY KEY (secret_id, user_id);
 
 ALTER TABLE encrypted_secret_keys
     DROP COLUMN version,

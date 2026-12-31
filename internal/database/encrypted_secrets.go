@@ -108,8 +108,8 @@ func lockCurrentVersionTx(ctx context.Context, tx *sql.Tx, secretID string) (uin
 	return version, err
 }
 
-// secretSelect reads a secret with the payload of its current version.
-const secretSelect = `
+// selectWithCurrentPayload reads a secret with the payload of its current version.
+const selectWithCurrentPayload = `
 	SELECT es.id, es.secret_type, es.signal_group_id, es.meshtastic_channel_id,
 		v.encrypted_payload, v.encryption_iv, v.version, es.updated_by, es.updated_at
 	FROM encrypted_secrets es
@@ -119,7 +119,7 @@ const secretSelect = `
 func (r *EncryptedSecretRepository) getSecret(ctx context.Context, where string, arg string) (*models.EncryptedSecret, error) {
 	secret := &models.EncryptedSecret{}
 	var updatedBy sql.NullString // NULL once the updating user's account is deleted
-	err := r.db.QueryRowContext(ctx, secretSelect+where, arg).Scan(
+	err := r.db.QueryRowContext(ctx, selectWithCurrentPayload+where, arg).Scan(
 		&secret.ID, &secret.SecretType, &secret.SignalGroupID, &secret.MeshtasticChannelID,
 		&secret.EncryptedPayload, &secret.EncryptionIV, &secret.Version, &updatedBy, &secret.UpdatedAt,
 	)

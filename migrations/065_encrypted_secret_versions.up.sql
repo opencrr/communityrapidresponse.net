@@ -45,7 +45,7 @@ UPDATE encrypted_secret_keys SET wrap_revision = NEXTVAL(wrap_revision_seq);
 ALTER TABLE encrypted_secret_keys
     DROP PRIMARY KEY,
     ADD PRIMARY KEY (secret_id, version, user_id),
-    ADD INDEX idx_encrypted_secret_keys_user_id (user_id),
+    ADD INDEX IF NOT EXISTS idx_encrypted_secret_keys_user_id (user_id),
     ADD CONSTRAINT fk_encrypted_secret_keys_version FOREIGN KEY (secret_id, version)
         REFERENCES encrypted_secret_versions(secret_id, version) ON DELETE CASCADE;
 
