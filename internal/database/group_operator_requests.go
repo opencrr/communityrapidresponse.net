@@ -58,7 +58,8 @@ func validateOperatorRequest(req *models.GroupOperatorRequest) error {
 	if automatic != (req.RequestedBy == nil) {
 		return invalidOperatorRequest("requested_by must be null exactly for automatic kinds")
 	}
-	if (req.Kind == models.OperatorRequestKindSoloAddition) != (req.SoloAdditionID != nil) {
+	if (req.Kind == models.OperatorRequestKindSoloAddition) != (req.SoloAdditionID != nil) ||
+		(req.SoloAdditionID != nil && *req.SoloAdditionID == "") {
 		return invalidOperatorRequest("solo_addition_id must be set exactly for solo_addition")
 	}
 	if req.Kind == models.OperatorRequestKindReview && !req.RequesterIsAdmin {
@@ -67,7 +68,7 @@ func validateOperatorRequest(req *models.GroupOperatorRequest) error {
 	if req.Kind == models.OperatorRequestKindMemberReview && req.RequesterIsAdmin {
 		return invalidOperatorRequest("member_review requires a non-admin requester")
 	}
-	if req.Kind == models.OperatorRequestKindInactiveAdmin && req.TargetUserID == nil {
+	if req.Kind == models.OperatorRequestKindInactiveAdmin && (req.TargetUserID == nil || *req.TargetUserID == "") {
 		return invalidOperatorRequest("inactive_admin requires a target user")
 	}
 	return nil

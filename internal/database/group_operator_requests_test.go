@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -144,6 +145,12 @@ func TestGroupOperatorRequests_Validation(t *testing.T) {
 	r = base(models.OperatorRequestKindRelist)
 	r.RequestedBy = nil
 	other["relist without requester"] = r
+	r = base(models.OperatorRequestKindSoloAddition)
+	r.SoloAdditionID = strp("")
+	other["solo_addition empty id"] = r
+	r = base(models.OperatorRequestKindInactiveAdmin)
+	r.TargetUserID = strp("")
+	other["inactive_admin empty target"] = r
 	for name, req := range other {
 		req := req
 		if _, _, err := createOpReq(t, db, &req); !errors.Is(err, ErrInvalidOperatorRequest) {
@@ -169,7 +176,7 @@ func TestGroupOperatorRequests_StoredValues(t *testing.T) {
 	closed := time.Now().UTC()
 	notice := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	id, _, err := createOpReq(t, db, &models.GroupOperatorRequest{
-		GroupID: g, RequestedBy: &u, Kind: models.OperatorRequestKindInactiveAdmin, TargetUserID: &target,
+		GroupID: g, RequestedBy: &u, RequesterIsAdmin: true, Kind: models.OperatorRequestKindInactiveAdmin, TargetUserID: &target,
 		ExtendsFreeze: true, NoticeSentAt: &notice, OperatorNote: &note, ClosedAt: &closed,
 	})
 	if err != nil {
@@ -177,15 +184,15 @@ func TestGroupOperatorRequests_StoredValues(t *testing.T) {
 	}
 	var gotNote sql.NullString
 	var gotClosed, gotNotice sql.NullTime
-	var freeze bool
+	var freeze, isAdmin bool
 	var gotTarget sql.NullString
 	err = db.QueryRowContext(context.Background(),
-		"SELECT operator_note, closed_at, extends_freeze, target_user_id, notice_sent_at FROM group_operator_requests WHERE id = ?", id).
-		Scan(&gotNote, &gotClosed, &freeze, &gotTarget, &gotNotice)
+		"SELECT operator_note, closed_at, extends_freeze, target_user_id, notice_sent_at, requester_is_admin FROM group_operator_requests WHERE id = ?", id).
+		Scan(&gotNote, &gotClosed, &freeze, &gotTarget, &gotNotice, &isAdmin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotNote.Valid || gotClosed.Valid || !freeze || gotTarget.String != target || !gotNotice.Valid {
+	if gotNote.Valid || gotClosed.Valid || !freeze || gotTarget.String != target || !isAdmin || !gotNotice.Valid || !gotNotice.Time.Equal(notice) {
 		t.Errorf("stored: note=%v closed=%v freeze=%v target=%v notice=%v", gotNote, gotClosed, freeze, gotTarget, gotNotice)
 	}
 }
@@ -255,20 +262,38 @@ func TestGroupOperatorRequests_Audit(t *testing.T) {
 	g := createOperatorRequestGroup(t, db)
 	u := createOperatorRequestUser(t, db)
 	secret := "super-secret-reason-text"
-	id, _, err := createOpReq(t, db, &models.GroupOperatorRequest{
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := NewGroupOperatorRequestRepository(db).CreateTx(ctx, tx, &models.GroupOperatorRequest{
 		GroupID: g, RequestedBy: &u, RequesterIsAdmin: true, Kind: models.OperatorRequestKindReview, Reason: &secret,
 	})
 	if err != nil {
+		_ = tx.Rollback()
 		t.Fatal(err)
 	}
 	var details, resType string
 	var userID sql.NullString
-	err = db.QueryRowContext(ctx, "SELECT user_id, resource_type, details FROM audit_log WHERE resource_id = ? AND action = ?",
+	err = tx.QueryRowContext(ctx, "SELECT user_id, resource_type, details FROM audit_log WHERE resource_id = ? AND action = ?",
 		g, models.AuditActionGroupOperatorRequestCreated).Scan(&userID, &resType, &details)
 	if err != nil {
+		_ = tx.Rollback()
 		t.Fatalf("audit row: %v", err)
 	}
-	if userID.String != u || resType != "group" || !strings.Contains(details, id) || !strings.Contains(details, "review") || strings.Contains(details, secret) {
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM group_operator_requests WHERE id = ?", id)
+		_, _ = db.ExecContext(ctx, "DELETE FROM audit_log WHERE resource_id = ? AND action = ?", g, models.AuditActionGroupOperatorRequestCreated)
+	})
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(details), &decoded); err != nil {
+		t.Fatalf("details not JSON: %v (%s)", err, details)
+	}
+	if userID.String != u || resType != "group" || len(decoded) != 2 ||
+		decoded["request_id"] != id || decoded["kind"] != models.OperatorRequestKindReview || strings.Contains(details, secret) {
 		t.Errorf("audit user=%v type=%s details=%s", userID, resType, details)
 	}
 	// An existing automatic request writes no further audit entry.
