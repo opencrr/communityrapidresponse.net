@@ -1063,18 +1063,21 @@ func checkSenderTx(ctx context.Context, tx *sql.Tx, groupID, senderID string, ne
 // CancelPendingInvitationsFromSenderTx cancels every pending invitation in the group sent by senderID.
 // The caller holds the group and user locks.
 func (r *GroupRepository) CancelPendingInvitationsFromSenderTx(ctx context.Context, tx *sql.Tx, groupID, senderID string) (int64, error) {
-	return cancelPendingInvitationsTx(ctx, tx, "invited_by", groupID, senderID)
+	return cancelPendingInvitationsTx(ctx, tx,
+		"UPDATE group_invitations SET status = ?, responded_at = ? WHERE group_id = ? AND invited_by = ? AND status = 'pending'",
+		groupID, senderID)
 }
 
 // CancelPendingInvitationsToUserTx cancels every pending invitation in the group sent to userID.
 // The caller holds the group and user locks.
 func (r *GroupRepository) CancelPendingInvitationsToUserTx(ctx context.Context, tx *sql.Tx, groupID, userID string) (int64, error) {
-	return cancelPendingInvitationsTx(ctx, tx, "user_id", groupID, userID)
+	return cancelPendingInvitationsTx(ctx, tx,
+		"UPDATE group_invitations SET status = ?, responded_at = ? WHERE group_id = ? AND user_id = ? AND status = 'pending'",
+		groupID, userID)
 }
 
-func cancelPendingInvitationsTx(ctx context.Context, tx *sql.Tx, column, groupID, userID string) (int64, error) {
-	res, err := tx.ExecContext(ctx,
-		"UPDATE group_invitations SET status = ?, responded_at = ? WHERE group_id = ? AND "+column+" = ? AND status = 'pending'",
+func cancelPendingInvitationsTx(ctx context.Context, tx *sql.Tx, query, groupID, userID string) (int64, error) {
+	res, err := tx.ExecContext(ctx, query,
 		string(models.InvitationStatusCancelled), time.Now().UTC(), groupID, userID)
 	if err != nil {
 		return 0, fmt.Errorf("cancel pending invitations: %w", err)
