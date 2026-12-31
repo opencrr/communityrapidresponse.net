@@ -19,22 +19,30 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
 
-// waitForLockWaits polls INNODB_TRX every 250 ms until n transactions wait on a lock, failing
-// after 5 s.
-func waitForLockWaits(t *testing.T, db *database.DB, n int) {
+// waitForLockWaits polls INNODB_LOCK_WAITS every 250 ms until n transactions wait on a lock that
+// the hold transaction owns, failing after 5 s. Waits blocked by anything else, such as tests in
+// another package run against the same server, are not counted.
+func waitForLockWaits(t *testing.T, db *database.DB, hold *sql.Tx, n int) {
 	t.Helper()
+	var holder int64
+	if err := hold.QueryRowContext(context.Background(), "SELECT CONNECTION_ID()").Scan(&holder); err != nil {
+		t.Fatalf("holder connection id: %v", err)
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var waiting int
 		if err := db.QueryRowContext(context.Background(),
-			"SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT'").Scan(&waiting); err != nil {
-			t.Fatalf("poll INNODB_TRX: %v", err)
+			`SELECT COUNT(DISTINCT w.requesting_trx_id)
+			   FROM information_schema.INNODB_LOCK_WAITS w
+			   JOIN information_schema.INNODB_TRX b ON b.trx_id = w.blocking_trx_id
+			  WHERE b.trx_mysql_thread_id = ?`, holder).Scan(&waiting); err != nil {
+			t.Fatalf("poll INNODB_LOCK_WAITS: %v", err)
 		}
 		if waiting >= n {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("only %d of %d calls waited on a lock", waiting, n)
+			t.Fatalf("only %d of %d calls waited on the held lock", waiting, n)
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
@@ -149,7 +157,7 @@ func TestGroupHandler_CreateSignalGroup_CreatorDemotedWhileWaiting(t *testing.T)
 
 			hold := holdGroupLock(t, suite.db, groupID)
 			result := startCreate(suite, groupID, suite.claimsForUser(creator), body)
-			waitForLockWaits(t, suite.db, 1)
+			waitForLockWaits(t, suite.db, hold, 1)
 			if _, err := hold.ExecContext(ctx, "UPDATE group_members SET is_admin = FALSE WHERE group_id = ? AND user_id = ?", groupID, creator.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -183,7 +191,7 @@ func TestGroupHandler_CreateSignalGroup_OneRequestTakesTheLastSlot(t *testing.T)
 	body := models.CreateGroupSignalGroupRequest{GroupName: "Racer", AccessTier: "open"}
 	first := startCreate(suite, groupID, suite.claimsForUser(creator), body)
 	second := startCreate(suite, groupID, suite.claimsForUser(creator), body)
-	waitForLockWaits(t, suite.db, 2)
+	waitForLockWaits(t, suite.db, hold, 2)
 	if err := hold.Rollback(); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +223,7 @@ func TestGroupHandler_CreateSignalGroup_GroupDeletedWhileWaiting(t *testing.T) {
 
 	hold := holdGroupLock(t, suite.db, groupID)
 	result := startCreate(suite, groupID, suite.claimsForUser(creator), models.CreateGroupSignalGroupRequest{GroupName: "Chat", AccessTier: "open"})
-	waitForLockWaits(t, suite.db, 1)
+	waitForLockWaits(t, suite.db, hold, 1)
 	for _, q := range []string{
 		"DELETE FROM group_members WHERE group_id = ?",
 		"DELETE FROM group_regions WHERE group_id = ?",
@@ -308,7 +316,7 @@ func TestEncryptionHandler_SubmitRekeys_WaitsForTheGroupBeforeAnyKeyRow(t *testi
 
 	hold := holdGroupLock(t, f.suite.db, f.owner)
 	result := f.startRekey()
-	waitForLockWaits(t, f.suite.db, 1)
+	waitForLockWaits(t, f.suite.db, hold, 1)
 
 	probe, err := f.suite.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -372,7 +380,7 @@ func TestEncryptionHandler_SubmitRekeys_ConnectionGainsAGroupMidRekey(t *testing
 	// A transaction holds one member group's lock and adds a third group to the connection.
 	hold := holdGroupLock(t, db, f.owner)
 	result := f.startRekey()
-	waitForLockWaits(t, db, 1)
+	waitForLockWaits(t, db, hold, 1)
 	if _, err := hold.ExecContext(ctx, "INSERT INTO connection_members (id, connection_id, group_id) VALUES (?, ?, ?)", uuid.New().String(), connID, third); err != nil {
 		t.Fatal(err)
 	}
