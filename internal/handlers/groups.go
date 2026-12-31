@@ -1473,7 +1473,7 @@ func (h *GroupHandler) CreateSignalGroup(w http.ResponseWriter, r *http.Request)
 
 		// Recheck the caller under the locks: an eligible admin, or a superuser.
 		var callerIsSuperuser bool
-		if scanErr := tx.QueryRowContext(r.Context(), "SELECT is_superuser FROM users WHERE id = ? LOCK IN SHARE MODE", claims.UserID).Scan(&callerIsSuperuser); scanErr != nil {
+		if scanErr := tx.QueryRowContext(r.Context(), "SELECT is_superuser FROM users WHERE id = ? LOCK IN SHARE MODE", claims.UserID).Scan(&callerIsSuperuser); scanErr != nil { // #nosec G701 -- constant query; the user ID is a bound parameter
 			if errors.Is(scanErr, sql.ErrNoRows) {
 				return errNotGroupAdmin
 			}
