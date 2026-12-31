@@ -937,11 +937,12 @@ func (r *ConnectionRepository) isConnectionMember(ctx context.Context, connectio
 // IsUserInConnection checks if a user is a member of any group in the given connection.
 func (r *ConnectionRepository) IsUserInConnection(ctx context.Context, userID, connectionID string) (bool, error) {
 	var exists bool
+	// #nosec G202 -- notBannedPredicate is a constant SQL fragment; all values are bound with ?
 	err := r.db.QueryRowContext(ctx,
 		`SELECT EXISTS(
 			SELECT 1 FROM group_members gm
 			JOIN connection_members cm ON gm.group_id = cm.group_id
-			WHERE gm.user_id = ? AND cm.connection_id = ?
+			WHERE gm.user_id = ? AND cm.connection_id = ? AND `+notBannedPredicate+`
 		)`,
 		userID, connectionID,
 	).Scan(&exists)
@@ -1678,6 +1679,7 @@ func ConnectionChatUserAccessPredicate(accessLevel string) string {
 	if accessLevel == string(models.ConnectionAccessLevelAdminOnly) {
 		adminOnlyFilter = "AND gm.is_admin = TRUE"
 	}
+	adminOnlyFilter += " AND " + notBannedPredicate
 
 	return fmt.Sprintf(`
 		SELECT DISTINCT gm.user_id
