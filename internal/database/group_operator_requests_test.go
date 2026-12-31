@@ -80,12 +80,16 @@ func TestGroupOperatorRequests_Created(t *testing.T) {
 		t.Errorf("id = %q", id)
 	}
 	var status string
+	var reason sql.NullString
 	var at time.Time
-	if err := db.QueryRowContext(context.Background(), "SELECT status, created_at FROM group_operator_requests WHERE id = ?", id).Scan(&status, &at); err != nil {
+	if err := db.QueryRowContext(context.Background(), "SELECT status, reason, created_at FROM group_operator_requests WHERE id = ?", id).Scan(&status, &reason, &at); err != nil {
 		t.Fatal(err)
 	}
 	if status != "open" || at.Before(before) {
 		t.Errorf("status=%s created_at=%v", status, at)
+	}
+	if !reason.Valid || reason.String != "please look" {
+		t.Errorf("reason = %+v, want %q", reason, "please look")
 	}
 }
 
@@ -136,6 +140,12 @@ func TestGroupOperatorRequests_Validation(t *testing.T) {
 	r := base(models.OperatorRequestKindMemberReview)
 	r.RequesterIsAdmin = true
 	other["member_review admin"] = r
+	r = base(models.OperatorRequestKindMemberReview)
+	r.Reason = nil
+	other["member_review missing reason"] = r
+	r = base(models.OperatorRequestKindMemberReview)
+	r.Reason = strp(" \t\n")
+	other["member_review blank reason"] = r
 	r = base(models.OperatorRequestKindNoAdmins)
 	r.RequestedBy = &u
 	other["no_admins with requester"] = r
