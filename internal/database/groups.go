@@ -1265,6 +1265,10 @@ func (r *GroupRepository) JoinViaInviteLink(ctx context.Context, token, userID s
 			}
 			return err
 		}
+		// LockUsersTx skips empty IDs, so an empty user ID is an unknown user here.
+		if userID == "" {
+			return ErrInviteLinkNotFound
+		}
 		if err := LockUsersTx(ctx, tx, userID); err != nil {
 			if errors.Is(err, ErrLockTargetMissing) {
 				return ErrInviteLinkNotFound
@@ -1618,7 +1622,8 @@ func (r *GroupRepository) AcceptInvitation(ctx context.Context, invitationID, us
 			return err
 		}
 		// The ban is read under the group lock but reported after the invitation checks: a ban
-		// cancels the person's pending invitations, and a cancelled invitation is not found.
+		// cancels the person's pending invitations, and a cancelled invitation is not found; an
+		// expired invitation is expired even if an older ban left it pending.
 		banErr := checkNotBannedTx(ctx, tx, groupID, userID)
 		if banErr != nil && !errors.Is(banErr, ErrUserBlockedFromGroup) {
 			return banErr
@@ -1646,11 +1651,11 @@ func (r *GroupRepository) AcceptInvitation(ctx context.Context, invitationID, us
 			(invitedBy != nil && *invitation.InvitedBy != *invitedBy) {
 			return ErrInvitationNotFound
 		}
-		if banErr != nil {
-			return banErr
-		}
 		if invitation.ExpiresAt != nil && invitation.ExpiresAt.Before(time.Now().UTC()) {
 			return ErrInvitationExpired
+		}
+		if banErr != nil {
+			return banErr
 		}
 
 		// Inviter must still be a member (or a superuser) at accept time.

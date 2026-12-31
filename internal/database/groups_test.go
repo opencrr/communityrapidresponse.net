@@ -1100,9 +1100,12 @@ func TestGroupRepository_JoinViaInviteLink_UnknownUserLeavesUseCount(t *testing.
 	}
 
 	// A user_id that does not exist fails at the user lock, before the link is touched.
-	_, err = repo.JoinViaInviteLink(ctx, link.Token, "nonexistent-user-id")
-	if !errors.Is(err, ErrInviteLinkNotFound) {
-		t.Fatalf("expected ErrInviteLinkNotFound, got %v", err)
+	// An empty user_id is unknown too, not a membership insert that fails its foreign key.
+	for _, unknown := range []string{"nonexistent-user-id", ""} {
+		_, err = repo.JoinViaInviteLink(ctx, link.Token, unknown)
+		if !errors.Is(err, ErrInviteLinkNotFound) {
+			t.Fatalf("user %q: expected ErrInviteLinkNotFound, got %v", unknown, err)
+		}
 	}
 
 	after, err := repo.GetInviteLinkByToken(ctx, link.Token)

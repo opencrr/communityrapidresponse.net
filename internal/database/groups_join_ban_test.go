@@ -242,6 +242,29 @@ func TestAcceptInvitationCancelledByBan(t *testing.T) {
 	}
 }
 
+// A ban from before bans cancelled invitations can leave a pending invitation behind. Once it
+// expires, accepting it is expired rather than blocked.
+func TestAcceptInvitationExpiredWithLegacyBan(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	repo := NewGroupRepository(db)
+	g := govGroup(t, db)
+	creator := govUser(t, db, "eb", "")
+	u := govUser(t, db, "eu", "")
+	govMember(t, db, g, creator, true)
+	inv := ciInvitation(t, db, g, u, creator, "pending")
+	jbBan(t, db, g, u)
+	if _, err := db.ExecContext(ctx, "UPDATE group_invitations SET expires_at = DATE_SUB(NOW(), INTERVAL 1 DAY) WHERE id = ?", inv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AcceptInvitation(ctx, inv, u); !errors.Is(err, ErrInvitationExpired) {
+		t.Errorf("accept = %v, want ErrInvitationExpired", err)
+	}
+	if jbIsMember(t, db, g, u) {
+		t.Error("banned user is a member")
+	}
+}
+
 func TestJoinViaInviteLinkBehaviour(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
