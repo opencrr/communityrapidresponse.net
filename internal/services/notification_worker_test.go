@@ -368,6 +368,7 @@ func (m *mockSecretKeyLookup) GetUsersWithSharedSecrets(ctx context.Context, use
 type nackTrackingQueue struct {
 	*mockQueue
 	nacks []nackRecord
+	acks  []string
 }
 
 type nackRecord struct {
@@ -380,6 +381,11 @@ func newNackTrackingQueue() *nackTrackingQueue {
 		mockQueue: newMockQueue(),
 		nacks:     make([]nackRecord, 0),
 	}
+}
+
+func (q *nackTrackingQueue) Ack(ctx context.Context, id string, contentHash string) error {
+	q.acks = append(q.acks, id)
+	return q.mockQueue.Ack(ctx, id, contentHash)
 }
 
 func (q *nackTrackingQueue) Nack(ctx context.Context, id string, errorMsg string) error {

@@ -162,10 +162,20 @@ func TestGroupMembersNotice_FanOut(t *testing.T) {
 	if len(q.notifications) != 3 {
 		t.Fatalf("queued = %d, want 3", len(q.notifications))
 	}
+	got := map[string]int{}
 	for _, n := range q.notifications {
+		got[n.UserID]++
 		if n.NotificationType != models.NotificationTypeGovernanceNotice || *n.DedupeKey != "ev:1" || *n.NoticeKind != "group_update" {
 			t.Errorf("bad fan-out row: %+v", n)
 		}
+	}
+	for _, u := range []string{"a", "b", "c"} {
+		if got[u] != 1 {
+			t.Errorf("rows for %s = %d, want 1", u, got[u])
+		}
+	}
+	if len(q.acks) != 1 || q.acks[0] != "evt" {
+		t.Errorf("acks = %v, want [evt]", q.acks)
 	}
 	if len(q.nacks) != 0 {
 		t.Errorf("unexpected nacks: %v", q.nacks)
@@ -255,5 +265,18 @@ func TestGovernanceWorker_StartRunsAndStops(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	if runs.Load() != after {
 		t.Errorf("jobs ran after cancel: %d -> %d", after, runs.Load())
+	}
+}
+
+func TestGovernanceWorker_StartCancelledRunsNothing(t *testing.T) {
+	var runs atomic.Int32
+	w := NewGovernanceWorker(10 * time.Millisecond)
+	w.Register(GovernanceJob{Name: "count", Run: func(context.Context) error { runs.Add(1); return nil }})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w.Start(ctx)
+	time.Sleep(100 * time.Millisecond)
+	if runs.Load() != 0 {
+		t.Errorf("runs = %d, want 0", runs.Load())
 	}
 }

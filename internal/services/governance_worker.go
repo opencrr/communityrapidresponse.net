@@ -71,13 +71,18 @@ func (w *GovernanceWorker) Start(ctx context.Context) {
 		ticker := time.NewTicker(w.interval)
 		defer ticker.Stop()
 
-		w.runWithCheckIn(ctx, monitorConfig)
+		if ctx.Err() == nil {
+			w.runWithCheckIn(ctx, monitorConfig)
+		}
 		for {
 			select {
 			case <-ctx.Done():
 				slog.Info("governance worker shutting down")
 				return
 			case <-ticker.C:
+				if ctx.Err() != nil {
+					return
+				}
 				w.runWithCheckIn(ctx, monitorConfig)
 			}
 		}

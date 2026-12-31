@@ -219,6 +219,11 @@ func TestDatabaseQueue_WasDedupeKeySentRecently(t *testing.T) {
 	check(u, "failed", false)
 	check(u, "old", false)
 	check(other, "sent", false)
+
+	queueRow(t, db, u, "review:Event", "sent", 0, &recent, nil)
+	check(u, "review:Event", true)
+	check(u, "review:event", false)
+	check(u, "review:Event ", false)
 }
 
 func TestDatabaseQueue_RequeueFailedGovernanceNotices(t *testing.T) {
