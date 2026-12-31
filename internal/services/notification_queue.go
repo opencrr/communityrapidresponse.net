@@ -28,6 +28,9 @@ type NotificationQueue interface {
 	// WasContentSentRecently checks content-based deduplication
 	WasContentSentRecently(ctx context.Context, contentHash string, within time.Duration) (bool, error)
 
+	// WasDedupeKeySentRecently reports whether a row for the user with this dedupe key was sent within the window
+	WasDedupeKeySentRecently(ctx context.Context, userID, dedupeKey string, within time.Duration) (bool, error)
+
 	// QueueDepth returns the number of queued (pending) notifications
 	QueueDepth(ctx context.Context) (int64, error)
 }

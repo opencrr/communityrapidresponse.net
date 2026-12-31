@@ -80,6 +80,11 @@ type MockQueue struct {
 	notifications []*models.EmailNotification
 	sentRecently  map[string]bool
 	contentSent   map[string]bool
+	// rowKeys remembers each dequeued row's user and dedupe key by ID, so Ack can record a sent key.
+	rowKeys    map[string][2]string
+	keysSent   map[string]bool
+	enqueueErr error
+	nacked     map[string]string
 }
 
 func NewMockQueue() *MockQueue {
@@ -87,10 +92,16 @@ func NewMockQueue() *MockQueue {
 		notifications: make([]*models.EmailNotification, 0),
 		sentRecently:  make(map[string]bool),
 		contentSent:   make(map[string]bool),
+		rowKeys:       make(map[string][2]string),
+		keysSent:      make(map[string]bool),
+		nacked:        make(map[string]string),
 	}
 }
 
 func (q *MockQueue) Enqueue(ctx context.Context, n *models.EmailNotification) error {
+	if q.enqueueErr != nil {
+		return q.enqueueErr
+	}
 	q.notifications = append(q.notifications, n)
 	return nil
 }
@@ -107,10 +118,18 @@ func (q *MockQueue) Dequeue(ctx context.Context, limit int) ([]*models.EmailNoti
 
 	result := q.notifications[:count]
 	q.notifications = q.notifications[count:]
+	for _, n := range result {
+		if n.DedupeKey != nil {
+			q.rowKeys[n.ID] = [2]string{n.UserID, *n.DedupeKey}
+		}
+	}
 	return result, nil
 }
 
 func (q *MockQueue) Ack(ctx context.Context, id string, contentHash string) error {
+	if k, ok := q.rowKeys[id]; ok {
+		q.keysSent[k[0]+":"+k[1]] = true
+	}
 	if contentHash != "" {
 		q.contentSent[contentHash] = true
 	}
@@ -118,7 +137,12 @@ func (q *MockQueue) Ack(ctx context.Context, id string, contentHash string) erro
 }
 
 func (q *MockQueue) Nack(ctx context.Context, id string, errorMsg string) error {
+	q.nacked[id] = errorMsg
 	return nil
+}
+
+func (q *MockQueue) WasDedupeKeySentRecently(ctx context.Context, userID, dedupeKey string, within time.Duration) (bool, error) {
+	return q.keysSent[userID+":"+dedupeKey], nil
 }
 
 func (q *MockQueue) WasSentRecently(ctx context.Context, userID, notificationType, resourceID string, within time.Duration) (bool, error) {
