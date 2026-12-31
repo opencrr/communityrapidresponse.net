@@ -4427,6 +4427,62 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 		}
 	})
 
+	t.Run("accepting a direct invitation creates placeholder and founding membership", func(t *testing.T) {
+		user6 := createGroupTestUser(t, db, "mp_u6")
+		if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
+			UserID: user6, PublicKey: "pubkey6", WrappedPrivateKey: "priv6",
+			KeySalt: "salt6_12345678901234", KeyIV: "iv6_123456789012",
+		}); err != nil {
+			t.Fatalf("create encryption key failed: %v", err)
+		}
+		invitationID := uuid.New().String()
+		defer func() {
+			_, _ = db.ExecContext(ctx, "DELETE FROM group_invitations WHERE id = ?", invitationID)
+			_, _ = db.ExecContext(ctx, "DELETE FROM encrypted_secret_keys WHERE user_id = ?", user6)
+			_, _ = db.ExecContext(ctx, "DELETE FROM group_members WHERE user_id = ?", user6)
+			_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id = ?", user6)
+			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user6)
+		}()
+		if _, err := db.ExecContext(ctx,
+			"INSERT INTO group_invitations (id, group_id, user_id, invited_by, status, expires_at) VALUES (?, ?, ?, ?, 'pending', DATE_ADD(NOW(), INTERVAL 7 DAY))",
+			invitationID, groupID, user6, user1); err != nil {
+			t.Fatalf("insert invitation failed: %v", err)
+		}
+
+		if _, err := grpRepo.AcceptInvitation(ctx, invitationID, user6); err != nil {
+			t.Fatalf("AcceptInvitation failed: %v", err)
+		}
+
+		// The group is still provisional, so the invitee is a founding, non-admin member.
+		member, err := grpRepo.GetMember(ctx, groupID, user6)
+		if err != nil || member == nil {
+			t.Fatalf("GetMember = %+v, %v; want a membership", member, err)
+		}
+		if !member.IsFoundingMember || member.IsAdmin {
+			t.Errorf("invitee founding=%v admin=%v, want founding non-admin", member.IsFoundingMember, member.IsAdmin)
+		}
+
+		var wrappedDEK string
+		var rekeyNeeded bool
+		if err := db.QueryRowContext(ctx,
+			"SELECT wrapped_dek, rekey_needed FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ?",
+			secretMember.ID, user6).Scan(&wrappedDEK, &rekeyNeeded); err != nil {
+			t.Fatalf("Failed to find placeholder for member secret: %v", err)
+		}
+		if wrappedDEK != "" || !rekeyNeeded {
+			t.Errorf("placeholder wrapped_dek=%q rekey_needed=%v, want empty and TRUE", wrappedDEK, rekeyNeeded)
+		}
+		var count int
+		if err := db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id IN (?, ?) AND user_id = ?",
+			secretTrusted.ID, secretAdmin.ID, user6).Scan(&count); err != nil {
+			t.Fatalf("Failed to count higher-tier rows: %v", err)
+		}
+		if count != 0 {
+			t.Errorf("expected no rows for trusted- or admin-tier secrets, found %d", count)
+		}
+	})
+
 	t.Run("join via AddMember creates placeholder and rekey flow fills it", func(t *testing.T) {
 		user5 := createGroupTestUser(t, db, "mp_u5")
 		if err := ekRepo.Create(ctx, &models.UserEncryptionKey{
@@ -4441,7 +4497,7 @@ func TestMembershipGrantsCreatePlaceholders(t *testing.T) {
 			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", user5)
 		}()
 
-		if err := grpRepo.AddMember(ctx, groupID, user5, false, false); err != nil {
+		if err := grpRepo.AddMember(ctx, groupID, user5, false, true); err != nil {
 			t.Fatalf("AddMember failed: %v", err)
 		}
 
