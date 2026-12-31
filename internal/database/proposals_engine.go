@@ -529,7 +529,10 @@ func (r *ProposalRepository) evaluateTx(ctx context.Context, tx *sql.Tx, p *mode
 			return fmt.Errorf("updating proposal status: %w", err)
 		}
 		p.Status, p.ExecuteAfter = outcome.Status, outcome.ExecuteAfter
-		return r.historyTx(ctx, tx, p, "proposal_status_changed", in.actor, true)
+		if err := r.historyTx(ctx, tx, p, "proposal_status_changed", in.actor, true); err != nil {
+			return err
+		}
+		return r.auditTx(ctx, tx, p, models.AuditActionGroupProposalStatusChanged, in.actor, p.Status, "")
 	default:
 		return fmt.Errorf("action %s returned status %q", p.Action, outcome.Status)
 	}
