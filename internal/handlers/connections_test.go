@@ -19,6 +19,7 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
+	"github.com/opencrr/communityrapidresponse.net/internal/testutil"
 )
 
 type ConnectionTestSuite struct {
@@ -1352,8 +1353,9 @@ func TestConnectionHandler_GetConnectionChatSecret_EntitledMember(t *testing.T) 
 
 	ctx := context.Background()
 	// Add wrapped DEK for adminB (connected via groupB; adminA already has one as the creator)
-	_, _ = s.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at) VALUES (?, ?, ?, ?)",
-		secret.ID, adminB.ID, "test_wrapped_dek_for_adminB", time.Now().UTC())
+	if err := testutil.InsertSecretKey(ctx, s.db, secret.ID, 1, adminB.ID, "test_wrapped_dek_for_adminB", false); err != nil {
+		s.t.Fatalf("insert wrapped key: %v", err)
+	}
 
 	defer s.cleanup([]string{adminA.ID, adminB.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID}, []string{connectionID})
 
@@ -1407,8 +1409,9 @@ func TestConnectionHandler_GetConnectionChatSecret_UnderTierCaller(t *testing.T)
 
 	ctx := context.Background()
 	// Add wrapped DEK for memberB (but they're not an admin of any connected group)
-	_, _ = s.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at) VALUES (?, ?, ?, ?)",
-		secret.ID, memberB.ID, "test_wrapped_dek_for_memberB", time.Now().UTC())
+	if err := testutil.InsertSecretKey(ctx, s.db, secret.ID, 1, memberB.ID, "test_wrapped_dek_for_memberB", false); err != nil {
+		s.t.Fatalf("insert wrapped key: %v", err)
+	}
 
 	defer s.cleanup([]string{adminA.ID, adminC.ID, memberB.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID}, []string{connectionID})
 
@@ -1549,8 +1552,9 @@ func TestConnectionHandler_GetConnectionChatSecret_KeyPendingPlaceholder(t *test
 
 	// Add placeholder (empty wrapped_dek with rekey_needed) for adminB
 	ctx := context.Background()
-	_, _ = s.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at) VALUES (?, ?, ?, ?, ?)",
-		secret.ID, adminB.ID, "", true, time.Now().UTC())
+	if err := testutil.InsertSecretKey(ctx, s.db, secret.ID, 1, adminB.ID, "", true); err != nil {
+		s.t.Fatalf("insert wrapped key: %v", err)
+	}
 
 	defer s.cleanup([]string{adminA.ID, adminB.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID}, []string{connectionID})
 
@@ -1593,8 +1597,9 @@ func TestConnectionHandler_GetConnectionChatSecret_SuperuserBypass(t *testing.T)
 
 	ctx := context.Background()
 	// Add wrapped DEK for superuser even though they're not in the connection
-	_, _ = s.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at) VALUES (?, ?, ?, ?)",
-		secret.ID, superuser.ID, "test_wrapped_dek_for_superuser", time.Now().UTC())
+	if err := testutil.InsertSecretKey(ctx, s.db, secret.ID, 1, superuser.ID, "test_wrapped_dek_for_superuser", false); err != nil {
+		s.t.Fatalf("insert wrapped key: %v", err)
+	}
 
 	defer s.cleanup([]string{superuser.ID, adminA.ID, adminB.ID}, []string{region.ID}, []string{groupA.ID, groupB.ID}, []string{connectionID})
 

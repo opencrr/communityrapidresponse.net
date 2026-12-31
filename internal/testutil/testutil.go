@@ -91,6 +91,7 @@ func CleanupDB(t *testing.T, db *database.DB) {
 		"secret_update_votes",
 		"secret_update_proposals",
 		"encrypted_secret_keys",
+		"encrypted_secret_versions",
 		"encrypted_secrets",
 		"meshtastic_channels",
 		"deletion_votes",
@@ -302,4 +303,26 @@ type MockDB struct {
 	ExecFunc     func(ctx context.Context, query string, args ...interface{}) (sql.Result, error)
 	QueryFunc    func(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error)
 	QueryRowFunc func(ctx context.Context, query string, args ...interface{}) *sql.Row
+}
+
+// InsertSecretWithVersion inserts an encrypted_secrets row for a signal group together with its
+// current version 1 holding payload and iv.
+func InsertSecretWithVersion(ctx context.Context, db *database.DB, secretID, signalGroupID, updatedBy, payload, iv string) error {
+	if _, err := db.ExecContext(ctx,
+		"INSERT INTO encrypted_secrets (id, secret_type, signal_group_id, updated_by) VALUES (?, 'signal_invite', ?, ?)",
+		secretID, signalGroupID, updatedBy); err != nil {
+		return err
+	}
+	_, err := db.ExecContext(ctx,
+		"INSERT INTO encrypted_secret_versions (secret_id, version, state, encrypted_payload, encryption_iv, created_by) VALUES (?, 1, 'current', ?, ?, ?)",
+		secretID, payload, iv, updatedBy)
+	return err
+}
+
+// InsertSecretKey inserts a wrapped key for a user in the given version of a secret, with a new wrap revision.
+func InsertSecretKey(ctx context.Context, db *database.DB, secretID string, version uint32, userID, wrappedDEK string, rekeyNeeded bool) error {
+	_, err := db.ExecContext(ctx,
+		"INSERT INTO encrypted_secret_keys (secret_id, version, user_id, wrapped_dek, rekey_needed, wrap_revision) VALUES (?, ?, ?, ?, ?, NEXTVAL(wrap_revision_seq))",
+		secretID, version, userID, wrappedDEK, rekeyNeeded)
+	return err
 }

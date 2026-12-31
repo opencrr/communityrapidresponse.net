@@ -13,7 +13,9 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 )
 
-const countPendingQuery = "SELECT COUNT\\(\\*\\) FROM encrypted_secret_keys WHERE user_id = \\? AND \\(wrapped_dek = '' OR rekey_needed = TRUE\\)"
+const countPendingQuery = "SELECT COUNT\\(\\*\\) FROM encrypted_secret_keys esk " +
+	"INNER JOIN encrypted_secret_versions v ON v.secret_id = esk.secret_id AND v.version = esk.version AND v.state = 'current' " +
+	"WHERE esk.user_id = \\? AND \\(esk.wrapped_dek = '' OR esk.rekey_needed = TRUE\\)"
 
 func TestEncryptionHandler_GetKeyStatus_CountsPendingSecrets(t *testing.T) {
 	suite := setupEncryptionTestSuite(t)

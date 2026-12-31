@@ -47,18 +47,22 @@ function runSql(sql) {
 }
 
 const SECRET_ID_SQL = `SELECT s.id FROM encrypted_secrets s JOIN signal_groups sg ON sg.id = s.signal_group_id WHERE sg.group_name = '${CHAT_NAME}'`;
+// Bob's key in the current version of the chat's secret.
+const BOB_CURRENT_KEY_SQL =
+    `user_id = 'user-bob' AND secret_id IN (${SECRET_ID_SQL}) ` +
+    `AND version = (SELECT v.version FROM encrypted_secret_versions v ` +
+    `WHERE v.secret_id = encrypted_secret_keys.secret_id AND v.state = 'current')`;
 
 function corruptBobWrappedDek() {
     runSql(
-        `UPDATE encrypted_secret_keys SET wrapped_dek = 'AAAAcorruptedwrappeddek', rekey_needed = FALSE ` +
-        `WHERE user_id = 'user-bob' AND secret_id IN (${SECRET_ID_SQL})`
+        `UPDATE encrypted_secret_keys SET wrapped_dek = 'AAAAcorruptedwrappeddek', rekey_needed = FALSE, ` +
+        `wrap_revision = NEXTVAL(wrap_revision_seq) WHERE ${BOB_CURRENT_KEY_SQL}`
     );
 }
 
 function bobRowState() {
     return runSql(
-        `SELECT rekey_needed, wrapped_dek FROM encrypted_secret_keys ` +
-        `WHERE user_id = 'user-bob' AND secret_id IN (${SECRET_ID_SQL})`
+        `SELECT rekey_needed, wrapped_dek FROM encrypted_secret_keys WHERE ${BOB_CURRENT_KEY_SQL}`
     );
 }
 

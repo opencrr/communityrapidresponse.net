@@ -1217,7 +1217,7 @@ func (h *ConnectionHandler) GetConnectionChatSecret(w http.ResponseWriter, r *ht
 	}
 
 	// Get caller's wrapped DEK and check for pending rekey
-	wrappedDEK, rekeyNeeded, err := h.encryptedSecretRepo.GetWrappedDEKStatus(r.Context(), secret.ID, claims.UserID)
+	wrappedDEK, rekeyNeeded, wrapRevision, err := h.encryptedSecretRepo.GetWrappedDEKStatus(r.Context(), secret.ID, secret.Version, claims.UserID)
 	if errors.Is(err, database.ErrEncryptedSecretNotFound) {
 		writeError(w, http.StatusForbidden, "forbidden", "You do not have access to decrypt this chat")
 		return
@@ -1238,6 +1238,8 @@ func (h *ConnectionHandler) GetConnectionChatSecret(w http.ResponseWriter, r *ht
 		EncryptedPayload: secret.EncryptedPayload,
 		EncryptionIV:     secret.EncryptionIV,
 		WrappedDEK:       wrappedDEK,
+		Version:          secret.Version,
+		WrapRevision:     wrapRevision,
 	})
 }
 
