@@ -667,10 +667,8 @@ func (r *GroupRepository) UpdateReturningOldThreshold(ctx context.Context, id st
 			if closeErr != nil {
 				return closeErr
 			}
-			for _, uid := range userIDs {
-				if err := r.promoteToTrusted(ctx, tx, id, uid); err != nil {
-					return err
-				}
+			if err := r.promoteToTrusted(ctx, tx, id, userIDs); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -688,18 +686,29 @@ func (r *GroupRepository) UpdateReturningOldThreshold(ctx context.Context, id st
 	return oldThreshold, nil
 }
 
-// promoteToTrusted marks a member trusted and inserts their membership
-// placeholders for all applicable access tiers.
-func (r *GroupRepository) promoteToTrusted(ctx context.Context, tx *sql.Tx, groupID, userID string) error {
-	if _, err := tx.ExecContext(ctx,
-		"UPDATE group_members SET trust_level = 'trusted' WHERE group_id = ? AND user_id = ?",
-		groupID, userID,
-	); err != nil {
-		return fmt.Errorf("promote to trusted: %w", err)
+// promoteToTrusted marks the members trusted and inserts their membership placeholders for
+// all applicable access tiers. The caller holds the group lock. Before it writes any
+// group_members row it locks the members' users and key rows (LockPlaceholderRecipientsTx),
+// in docs/LOCKING.md order: a first key upload holds those rows while it reads the membership
+// for its own placeholders, so locking them afterwards would deadlock with it.
+func (r *GroupRepository) promoteToTrusted(ctx context.Context, tx *sql.Tx, groupID string, userIDs []string) error {
+	if len(userIDs) == 0 {
+		return nil
 	}
 	secretRepo := NewEncryptedSecretRepository(r.db)
-	if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
-		return fmt.Errorf("insert membership placeholders: %w", err)
+	if err := secretRepo.LockPlaceholderRecipientsTx(ctx, tx, userIDs...); err != nil {
+		return fmt.Errorf("lock members to promote: %w", err)
+	}
+	for _, userID := range userIDs {
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE group_members SET trust_level = 'trusted' WHERE group_id = ? AND user_id = ?",
+			groupID, userID,
+		); err != nil {
+			return fmt.Errorf("promote to trusted: %w", err)
+		}
+		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
+			return fmt.Errorf("insert membership placeholders: %w", err)
+		}
 	}
 	return nil
 }
@@ -1802,7 +1811,12 @@ func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) 
 			return fmt.Errorf("graduate group: %w", err)
 		}
 
+		// Lock the founding members' users and key rows before any group_members write, as
+		// promoteToTrusted does, so a first key upload cannot deadlock with the graduation.
 		secretRepo := NewEncryptedSecretRepository(r.db)
+		if err := secretRepo.LockPlaceholderRecipientsTx(ctx, tx, foundingUserIDs...); err != nil {
+			return fmt.Errorf("lock founding members: %w", err)
+		}
 		for _, userID := range foundingUserIDs {
 			if _, err := tx.ExecContext(ctx,
 				"UPDATE group_members SET is_admin = TRUE WHERE group_id = ? AND user_id = ?",
@@ -1969,7 +1983,7 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 
 		// Promote if threshold met
 		if vouchCount >= threshold {
-			return r.promoteToTrusted(ctx, tx, groupID, vouchedUserID)
+			return r.promoteToTrusted(ctx, tx, groupID, []string{vouchedUserID})
 		}
 
 		return nil
@@ -1978,9 +1992,14 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 	return err
 }
 
+// notBannedBody is the one ban condition for a group_members row (alias gm): the user has no
+// ban in the row's group. It is left open so that a locking clause can be written inside the
+// subquery; notBannedPredicate and notBannedPredicateSQL both close it.
+const notBannedBody = `NOT EXISTS (SELECT 1 FROM group_blocked_users gbu WHERE gbu.group_id = gm.group_id AND gbu.user_id = gm.user_id`
+
 // notBannedPredicate holds for a group_members row (alias gm) whose user has no ban in the
 // row's group. A ban and a membership should not coexist; access checks enforce it anyway.
-const notBannedPredicate = `NOT EXISTS (SELECT 1 FROM group_blocked_users gbu WHERE gbu.group_id = gm.group_id AND gbu.user_id = gm.user_id)`
+const notBannedPredicate = notBannedBody + `)`
 
 // lockSuffix is appended to every SELECT of a locking fragment. A locking clause on the outer
 // query alone does not lock the rows a subquery reads.
@@ -1994,8 +2013,10 @@ func lockClause(locking bool) string {
 }
 
 // notBannedPredicateSQL is notBannedPredicate, with LOCK IN SHARE MODE inside when locking.
+// Both are built from notBannedBody, so the membership checks and the access predicates
+// cannot drift apart.
 func notBannedPredicateSQL(locking bool) string {
-	return `NOT EXISTS (SELECT 1 FROM group_blocked_users gbu WHERE gbu.group_id = gm.group_id AND gbu.user_id = gm.user_id` + lockClause(locking) + `)`
+	return notBannedBody + lockClause(locking) + `)`
 }
 
 // residentTierPredicate selects group members who are postcard-verified and hold a verified

@@ -658,11 +658,12 @@ func storedKeys(t *testing.T, db *DB, userIDs ...string) map[string]string {
 	return keys
 }
 
-// secretKeyRows snapshots every key row of a secret, by version and user.
+// secretKeyRows snapshots every key row of a secret, by version and user, with every column
+// a rotation or rekey could change.
 func secretKeyRows(t *testing.T, db *DB, secretID string) []string {
 	t.Helper()
 	rows, err := db.QueryContext(context.Background(),
-		"SELECT CONCAT_WS('|', version, user_id, wrapped_dek, rekey_needed, group_rotation_pending, wrap_revision) FROM encrypted_secret_keys WHERE secret_id = ? ORDER BY version, user_id", secretID)
+		"SELECT CONCAT_WS('|', version, user_id, wrapped_dek, rekey_needed, group_rotation_pending, wrap_revision, recipient_key_version, created_at) FROM encrypted_secret_keys WHERE secret_id = ? ORDER BY version, user_id", secretID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -676,6 +677,88 @@ func secretKeyRows(t *testing.T, db *DB, secretID string) []string {
 		out = append(out, r)
 	}
 	return out
+}
+
+// A first key upload holds the person's users row and key row while it reads their memberships
+// for placeholders. A Trusted promotion that lowers the group's vouch threshold at the same time
+// must wait for the upload rather than deadlock with it: it locks those rows before it writes
+// the membership. Afterwards the member is trusted and holds the Trusted chat's placeholder.
+func TestTrustedPromotionWaitsForAFirstKeyUpload(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	g, _ := accessGroupWithArea(t, db)
+	admin := govUser(t, db, "tp_adm", "")
+	govMember(t, db, g, admin, true)
+	member := govUser(t, db, "tp_mem", "")
+	govMember(t, db, g, member, false)
+	_, trustedChat := accessChat(t, db, g, models.AccessTierTrusted, admin, admin)
+	accessExec(t, db, "INSERT INTO group_trust_vouches (id, group_id, voucher_user_id, vouched_user_id) VALUES (?, ?, ?, ?)",
+		uuid.New().String(), g, admin, member)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM group_trust_vouches WHERE group_id = ?", g)
+		_, _ = db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id = ?", member)
+	})
+
+	// The upload, as UploadKeys does it: lock the users row, insert the key row, and stay open.
+	upload, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = upload.Rollback() })
+	if _, err := queryIDs(ctx, upload, "SELECT id FROM users WHERE id = ? FOR UPDATE", member); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewEncryptionKeyRepository(db).CreateTx(ctx, upload, &models.UserEncryptionKey{
+		UserID: member, PublicKey: "pub_" + member[:8], WrappedPrivateKey: "priv", KeySalt: "salt_1234567890123", KeyIV: "iv_123456789012",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Lowering the threshold to one promotes the member. The promotion must wait on the upload.
+	db2, threadID := ciSecondHandle(t)
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	go func() {
+		one := 1
+		_, err := NewGroupRepository(db2).UpdateReturningOldThreshold(ctx, g, &models.UpdateGroupRequest{TrustedVouchThreshold: &one})
+		done <- err
+		close(finished)
+	}()
+	ciWaitLockWait(t, db, threadID, finished)
+
+	// The upload reads the membership for its placeholders and commits. Nothing holds that row.
+	if err := NewEncryptedSecretRepository(db).InsertMembershipPlaceholders(ctx, upload, member, g); err != nil {
+		t.Fatalf("upload placeholders: %v", err)
+	}
+	if err := upload.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("promotion: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("promotion never finished")
+	}
+
+	var level string
+	if err := db.QueryRowContext(ctx, "SELECT trust_level FROM group_members WHERE group_id = ? AND user_id = ?", g, member).Scan(&level); err != nil {
+		t.Fatal(err)
+	}
+	if level != "trusted" {
+		t.Errorf("trust_level = %q, want trusted", level)
+	}
+	var n int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ? AND wrapped_dek = '' AND rekey_needed = TRUE",
+		trustedChat.ID, member).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("Trusted placeholders for the promoted member = %d, want 1", n)
+	}
 }
 
 func TestRotationWaitsForTheGroupBeforeAnyUserRow(t *testing.T) {

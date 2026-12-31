@@ -375,10 +375,44 @@ func submitRekey(ctx context.Context, exec execContexter, secretID, callerUserID
 	return nil
 }
 
+// LockPlaceholderRecipientsTx locks, in docs/LOCKING.md order, the rows that
+// InsertMembershipPlaceholders reads for each person: their users row (LockUsersTx) and, when
+// they have one, their user_encryption_keys row in share mode. A transaction that changes a
+// person's group_members row and then inserts their placeholders calls it before that write.
+// A first key upload holds the person's users and key rows while it reads their memberships for
+// its own placeholders, so a transaction that locked the key row only after writing the
+// membership would deadlock with it. It returns ErrLockTargetMissing when a users row is gone.
+func (r *EncryptedSecretRepository) LockPlaceholderRecipientsTx(ctx context.Context, tx *sql.Tx, userIDs ...string) error {
+	if err := LockUsersTx(ctx, tx, userIDs...); err != nil {
+		return err
+	}
+	seen := make(map[string]struct{}, len(userIDs))
+	sorted := make([]string, 0, len(userIDs))
+	for _, id := range userIDs {
+		if _, dup := seen[id]; id == "" || dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		sorted = append(sorted, id)
+	}
+	sort.Strings(sorted)
+	for _, id := range sorted {
+		var one int
+		err := tx.QueryRowContext(ctx, "SELECT 1 FROM user_encryption_keys WHERE user_id = ? LOCK IN SHARE MODE", id).Scan(&one)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("lock key row of %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
 // InsertMembershipPlaceholders inserts placeholder encrypted_secret_keys rows for a user
 // granted access in a group. It covers all encrypted secrets of signal groups owned by the
 // group for which the user is a recipient (SecretRecipientSQL).
 // Only inserts if the user has a user_encryption_keys row; otherwise rotation would wedge.
+// That check is a locking read. A caller that writes the user's group_members row in the same
+// transaction calls LockPlaceholderRecipientsTx before that write, so the key row is locked
+// before the membership (docs/LOCKING.md); here the read then finds its own lock.
 // Uses INSERT IGNORE semantics to handle duplicates idempotently.
 func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Context, tx *sql.Tx, userID, groupID string) error {
 	// Check if user has encryption keys
