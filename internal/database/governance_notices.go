@@ -87,11 +87,11 @@ func optionalString(s string) *string {
 //
 // A second row with the same dedupe key is queued without error; the worker drops it at send time.
 func QueueGovernanceNoticeTx(ctx context.Context, tx *sql.Tx, n GovernanceNotice) error {
-	if err := validateGovernanceNotice(n.Kind, n.DedupeKey, n.ResourceID); err != nil {
-		return err
-	}
 	if len(n.UserIDs) == 0 {
 		return nil
+	}
+	if err := validateGovernanceNotice(n.Kind, n.DedupeKey, n.ResourceID); err != nil {
+		return err
 	}
 	ids := append([]string(nil), n.UserIDs...)
 	sort.Strings(ids)

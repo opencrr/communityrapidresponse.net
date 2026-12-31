@@ -109,6 +109,9 @@ func (w *GovernanceWorker) RunOnce(ctx context.Context) error {
 
 	var errs []error
 	for _, job := range jobs {
+		if ctx.Err() != nil {
+			break
+		}
 		if err := runGovernanceJob(ctx, job); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", job.Name, err))
 		}

@@ -99,11 +99,10 @@ func TestQueueGovernanceNoticeTx_Invalid(t *testing.T) {
 	u := govTestUser(t, db)
 	key := govKey(t, db)
 	cases := map[string]GovernanceNotice{
-		"unknown kind":    {UserIDs: []string{u}, Kind: "nope", DedupeKey: key},
-		"empty key":       {UserIDs: []string{u}, Kind: models.GovernanceNoticeVoteNeeded, DedupeKey: ""},
-		"192-byte key":    {UserIDs: []string{u}, Kind: models.GovernanceNoticeVoteNeeded, DedupeKey: strings.Repeat("k", 192)},
-		"37-byte res ID":  {UserIDs: []string{u}, Kind: models.GovernanceNoticeVoteNeeded, DedupeKey: key, ResourceID: strings.Repeat("r", 37)},
-		"no users, empty": {Kind: models.GovernanceNoticeVoteNeeded, DedupeKey: ""},
+		"unknown kind":   {UserIDs: []string{u}, Kind: "nope", DedupeKey: key},
+		"empty key":      {UserIDs: []string{u}, Kind: models.GovernanceNoticeVoteNeeded, DedupeKey: ""},
+		"192-byte key":   {UserIDs: []string{u}, Kind: models.GovernanceNoticeVoteNeeded, DedupeKey: strings.Repeat("k", 192)},
+		"37-byte res ID": {UserIDs: []string{u}, Kind: models.GovernanceNoticeVoteNeeded, DedupeKey: key, ResourceID: strings.Repeat("r", 37)},
 	}
 	for name, n := range cases {
 		err := inTx(t, db, true, func(tx *sql.Tx) error { return QueueGovernanceNoticeTx(ctx, tx, n) })
@@ -120,7 +119,10 @@ func TestQueueGovernanceNoticeTx_Invalid(t *testing.T) {
 		t.Errorf("long-key rows = %d", total)
 	}
 
-	// No recipients is a no-op.
+	// No recipients is a no-op, even with an otherwise empty notice.
+	if err := inTx(t, db, true, func(tx *sql.Tx) error { return QueueGovernanceNoticeTx(ctx, tx, GovernanceNotice{}) }); err != nil {
+		t.Errorf("empty notice: err = %v", err)
+	}
 	err := inTx(t, db, true, func(tx *sql.Tx) error {
 		return QueueGovernanceNoticeTx(ctx, tx, GovernanceNotice{Kind: models.GovernanceNoticeVoteNeeded, DedupeKey: key})
 	})

@@ -280,3 +280,15 @@ func TestGovernanceWorker_StartCancelledRunsNothing(t *testing.T) {
 		t.Errorf("runs = %d, want 0", runs.Load())
 	}
 }
+
+func TestGovernanceWorker_CancelDuringRunSkipsLaterJobs(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var second atomic.Int32
+	w := NewGovernanceWorker(time.Hour)
+	w.Register(GovernanceJob{Name: "first", Run: func(context.Context) error { cancel(); return nil }})
+	w.Register(GovernanceJob{Name: "second", Run: func(context.Context) error { second.Add(1); return nil }})
+	_ = w.RunOnce(ctx)
+	if second.Load() != 0 {
+		t.Errorf("second job ran %d times after cancellation", second.Load())
+	}
+}
