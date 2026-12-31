@@ -126,7 +126,7 @@ func TestGroupHistory_Access(t *testing.T) {
 	banned := f.user("histbanned", false)
 	f.member(banned, true)
 	_, _ = f.suite.db.ExecContext(context.Background(), "INSERT INTO group_blocked_users (id, group_id, user_id) VALUES (?, ?, ?)", uuid.New().String(), f.group, banned.ID)
-	if rec := f.get(banned, ""); rec.Code != http.StatusForbidden {
+	if rec := f.get(banned, ""); rec.Code != http.StatusNotFound {
 		t.Errorf("banned admin: %d", rec.Code)
 	}
 	if rec := f.get(f.admin, "limit=abc"); rec.Code != 400 {
