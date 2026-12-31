@@ -151,6 +151,12 @@ func TestGroupOperatorRequests_Validation(t *testing.T) {
 	r = base(models.OperatorRequestKindInactiveAdmin)
 	r.TargetUserID = strp("")
 	other["inactive_admin empty target"] = r
+	r = base(models.OperatorRequestKindSoloAddition)
+	r.SoloAdditionID = strp("   ")
+	other["solo_addition blank id"] = r
+	r = base(models.OperatorRequestKindInactiveAdmin)
+	r.TargetUserID = strp("   ")
+	other["inactive_admin blank target"] = r
 	for name, req := range other {
 		req := req
 		if _, _, err := createOpReq(t, db, &req); !errors.Is(err, ErrInvalidOperatorRequest) {
