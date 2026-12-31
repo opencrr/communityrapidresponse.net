@@ -1982,11 +1982,30 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 // row's group. A ban and a membership should not coexist; access checks enforce it anyway.
 const notBannedPredicate = `NOT EXISTS (SELECT 1 FROM group_blocked_users gbu WHERE gbu.group_id = gm.group_id AND gbu.user_id = gm.user_id)`
 
+// lockSuffix is appended to every SELECT of a locking fragment. A locking clause on the outer
+// query alone does not lock the rows a subquery reads.
+const lockSuffix = ` LOCK IN SHARE MODE`
+
+func lockClause(locking bool) string {
+	if locking {
+		return lockSuffix
+	}
+	return ""
+}
+
+// notBannedPredicateSQL is notBannedPredicate, with LOCK IN SHARE MODE inside when locking.
+func notBannedPredicateSQL(locking bool) string {
+	return `NOT EXISTS (SELECT 1 FROM group_blocked_users gbu WHERE gbu.group_id = gm.group_id AND gbu.user_id = gm.user_id` + lockClause(locking) + `)`
+}
+
 // residentTierPredicate selects group members who are postcard-verified and hold a verified
 // area membership in one of the group's regions or below it. The region hierarchy has at most
 // six levels (city_block up to state), so the ancestors are joined explicitly rather than recursively.
-const residentTierPredicate = `(` + notBannedPredicate + `
-	AND EXISTS (SELECT 1 FROM users WHERE users.id = gm.user_id AND users.postcard_verified = TRUE)
+// It uses the alias gm for the group_members row.
+func residentTierPredicate(locking bool) string {
+	lc := lockClause(locking)
+	return `(` + notBannedPredicateSQL(locking) + `
+	AND EXISTS (SELECT 1 FROM users WHERE users.id = gm.user_id AND users.postcard_verified = TRUE` + lc + `)
 	AND EXISTS (
 		SELECT 1 FROM user_regions ur
 		INNER JOIN geographic_regions r0 ON r0.id = ur.region_id
@@ -1997,64 +2016,7 @@ const residentTierPredicate = `(` + notBannedPredicate + `
 		LEFT JOIN geographic_regions r5 ON r5.id = r4.parent_region_id
 		INNER JOIN group_regions gr ON gr.region_id IN (r0.id, r1.id, r2.id, r3.id, r4.id, r5.id)
 		WHERE ur.user_id = gm.user_id AND ur.verification_status = 'verified'
-			AND gr.group_id = gm.group_id))`
-
-// ResidentRecipientEligibleSQL is a constant SQL condition that holds when the user in
-// esk_user_col may hold a key for a Resident chat 'sg' owned by a group: a non-superuser member of
-// the owning group who meets the Resident predicate. Non-Resident or ownerless chats always pass.
-// Callers must be joined to signal_groups as sg and supply the key-row user column.
-func ResidentRecipientEligibleSQL(userCol string) string {
-	return "(sg.id IS NULL OR sg.access_tier <> 'resident' OR sg.owner_group_id IS NULL OR EXISTS (" +
-		"SELECT 1 FROM group_members gm WHERE gm.group_id = sg.owner_group_id AND gm.user_id = " + userCol +
-		" AND NOT EXISTS (SELECT 1 FROM users su WHERE su.id = gm.user_id AND su.is_superuser = TRUE) AND " +
-		residentTierPredicate + "))"
-}
-
-// GroupTierMembershipPredicate returns a SQL WHERE clause fragment for filtering group members
-// who meet the access tier requirement. Returns error for open tier (not encrypted).
-// Uses 'gm' as the group_members table alias and assumes users table is available in the query.
-func GroupTierMembershipPredicate(tier models.AccessTier) (string, error) {
-	switch tier {
-	case models.AccessTierResident:
-		return residentTierPredicate, nil
-	case models.AccessTierMember:
-		return "(gm.user_id IS NOT NULL AND " + notBannedPredicate + ")", nil
-	case models.AccessTierTrusted:
-		return "((gm.trust_level = 'trusted' OR gm.is_admin = TRUE) AND " + notBannedPredicate + ")", nil
-	case models.AccessTierAdminOnly:
-		return "(gm.is_admin = TRUE AND " + notBannedPredicate + ")", nil
-	case models.AccessTierOpen:
-		return "", fmt.Errorf("open tier does not require membership predicate (not encrypted)")
-	default:
-		return "", fmt.Errorf("unknown access tier: %s", tier)
-	}
-}
-
-// IsVerifiedResidentMember reports whether the user is a group member who meets the Resident
-// tier predicate (postcard-verified with a verified area membership in the group's area).
-// Returns false for a non-member.
-func (r *GroupRepository) IsVerifiedResidentMember(ctx context.Context, groupID, userID string) (bool, error) {
-	// #nosec G202 -- residentTierPredicate is a constant SQL fragment; all values are bound with ?
-	query := "SELECT EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = ? AND gm.user_id = ? AND " + residentTierPredicate + ")"
-	var ok bool
-	if err := r.db.QueryRowContext(ctx, query, groupID, userID).Scan(&ok); err != nil {
-		return false, err
-	}
-	return ok, nil
-}
-
-// IsResidentChatRecipientEligibleTx reports whether the user may hold a key for a Resident chat
-// owned by the group: a non-superuser member of the group who meets the Resident predicate.
-func (r *GroupRepository) IsResidentChatRecipientEligibleTx(ctx context.Context, tx *sql.Tx, groupID, userID string) (bool, error) {
-	// #nosec G202 -- residentTierPredicate is a constant SQL fragment; all values are bound with ?
-	query := "SELECT EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = ? AND gm.user_id = ?" +
-		" AND NOT EXISTS (SELECT 1 FROM users su WHERE su.id = gm.user_id AND su.is_superuser = TRUE) AND " +
-		residentTierPredicate + ")"
-	var ok bool
-	if err := tx.QueryRowContext(ctx, query, groupID, userID).Scan(&ok); err != nil {
-		return false, err
-	}
-	return ok, nil
+			AND gr.group_id = gm.group_id` + lc + `))`
 }
 
 // GetTrustVouchCount returns the number of trust vouches a user has received in a group.
@@ -2093,34 +2055,6 @@ func (r *GroupRepository) ListTrustVouchesForUser(ctx context.Context, groupID, 
 	}
 
 	return vouches, rows.Err()
-}
-
-// =============================================================================
-// Access Tier Enforcement
-// =============================================================================
-
-// UserMeetsAccessTier checks if a user meets the access tier requirement for a signal group.
-// memberInfo should be nil if user is not a member.
-func UserMeetsAccessTier(
-	tier models.AccessTier,
-	isAuthenticated bool,
-	isVerifiedResident bool,
-	memberInfo *models.GroupMember,
-) bool {
-	switch tier {
-	case models.AccessTierOpen:
-		return isAuthenticated
-	case models.AccessTierResident:
-		return memberInfo != nil && isVerifiedResident
-	case models.AccessTierMember:
-		return memberInfo != nil
-	case models.AccessTierTrusted:
-		return memberInfo != nil && (memberInfo.TrustLevel == "trusted" || memberInfo.IsAdmin)
-	case models.AccessTierAdminOnly:
-		return memberInfo != nil && memberInfo.IsAdmin
-	default:
-		return false
-	}
 }
 
 // =============================================================================

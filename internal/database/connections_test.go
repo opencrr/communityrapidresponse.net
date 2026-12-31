@@ -1399,7 +1399,7 @@ func TestConnectionRepository_ListPendingProposalsForGroup(t *testing.T) {
 // Connection Chat User Access Predicate Tests
 // =============================================================================
 
-func TestConnectionChatUserAccessPredicate_AllMembers(t *testing.T) {
+func TestConnectionAudience_AllMembers(t *testing.T) {
 	db := testDB(t)
 	repo := NewConnectionRepository(db)
 	ctx := context.Background()
@@ -1420,14 +1420,17 @@ func TestConnectionChatUserAccessPredicate_AllMembers(t *testing.T) {
 		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{userID}, []string{regionID}, []string{connectionID})
 	})
 
-	// Get the predicate for all_members access level
-	predicate := ConnectionChatUserAccessPredicate(string(models.ConnectionAccessLevelAllMembers))
+	// Get the audience for all_members access level
+	audience, err := ConnectionAudienceSQL(string(models.ConnectionAccessLevelAllMembers), "?", "users.id")
+	if err != nil {
+		t.Fatalf("ConnectionAudienceSQL: %v", err)
+	}
 
 	// Query to find users who can access
 	var count int
-	err := db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM ("+predicate+") AS eligible_users",
-		connectionID,
+	err = db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM users WHERE users.id = ? AND "+audience,
+		userID, connectionID,
 	).Scan(&count)
 	if err != nil {
 		t.Fatalf("Query failed: %v", err)
@@ -1439,7 +1442,7 @@ func TestConnectionChatUserAccessPredicate_AllMembers(t *testing.T) {
 	}
 }
 
-func TestConnectionChatUserAccessPredicate_AdminOnly(t *testing.T) {
+func TestConnectionAudience_AdminOnly(t *testing.T) {
 	db := testDB(t)
 	repo := NewConnectionRepository(db)
 	ctx := context.Background()
@@ -1479,35 +1482,30 @@ func TestConnectionChatUserAccessPredicate_AdminOnly(t *testing.T) {
 		cleanupConnectionTest(t, db, []string{groupAID, groupBID}, []string{adminUserID, memberUserID}, []string{regionID}, []string{connectionID})
 	})
 
-	// Get the predicate for admin_only access level
-	predicate := ConnectionChatUserAccessPredicate(string(models.ConnectionAccessLevelAdminOnly))
-
-	// Query to find admins who can access
-	var count int
-	err := db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM ("+predicate+") AS eligible_users",
-		connectionID,
-	).Scan(&count)
+	// Get the audience for admin_only access level
+	audience, err := ConnectionAudienceSQL(string(models.ConnectionAccessLevelAdminOnly), "?", "users.id")
 	if err != nil {
-		t.Fatalf("Query failed: %v", err)
+		t.Fatalf("ConnectionAudienceSQL: %v", err)
 	}
 
-	// Only the admin user should be eligible
-	if count != 1 {
-		t.Errorf("Expected 1 admin eligible user, got %d", count)
-	}
-
-	// Verify it's the admin user
-	var foundUserID string
-	err = db.QueryRowContext(ctx,
-		"SELECT user_id FROM ("+predicate+") AS eligible_users LIMIT 1",
-		connectionID,
-	).Scan(&foundUserID)
-	if err != nil {
-		t.Fatalf("Query to verify user failed: %v", err)
-	}
-	if foundUserID != adminUserID {
-		t.Errorf("Expected admin user %s, got %s", adminUserID, foundUserID)
+	for _, tc := range []struct {
+		name   string
+		userID string
+		want   int
+	}{
+		{"admin of a member group", adminUserID, 1},
+		{"non-admin member", memberUserID, 0},
+	} {
+		var count int
+		if err := db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM users WHERE users.id = ? AND "+audience,
+			tc.userID, connectionID,
+		).Scan(&count); err != nil {
+			t.Fatalf("%s: query failed: %v", tc.name, err)
+		}
+		if count != tc.want {
+			t.Errorf("%s: in admin_only audience = %d, want %d", tc.name, count, tc.want)
+		}
 	}
 }
 
