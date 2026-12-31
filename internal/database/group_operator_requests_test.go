@@ -179,6 +179,31 @@ func TestGroupOperatorRequests_Validation(t *testing.T) {
 	}
 }
 
+func TestGroupOperatorRequests_BlankOptionalReason(t *testing.T) {
+	db := testDB(t)
+	g := createOperatorRequestGroup(t, db)
+	// Whitespace-only counts as missing, however long, so the length limit does not apply.
+	blank := strings.Repeat("\u2003", 1001)
+	id, created, err := createOpReq(t, db, &models.GroupOperatorRequest{GroupID: g, Kind: models.OperatorRequestKindNoAdmins, Reason: &blank})
+	if err != nil || !created {
+		t.Fatalf("long blank optional reason: created=%v err=%v", created, err)
+	}
+	var reason sql.NullString
+	if err := db.QueryRowContext(context.Background(), "SELECT reason FROM group_operator_requests WHERE id = ?", id).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	if reason.Valid {
+		t.Errorf("reason = %q, want NULL", reason.String)
+	}
+	long := "x" + strings.Repeat("\u2003", 1000)
+	if _, _, err := createOpReq(t, db, &models.GroupOperatorRequest{GroupID: g, Kind: models.OperatorRequestKindBlockedCreator, Reason: &long}); !errors.Is(err, ErrInvalidOperatorRequest) {
+		t.Errorf("long nonblank optional reason: err = %v", err)
+	}
+	if n := countOpReqs(t, db, g); n != 1 {
+		t.Errorf("rows = %d, want 1", n)
+	}
+}
+
 func TestGroupOperatorRequests_StoredValues(t *testing.T) {
 	db := testDB(t)
 	g := createOperatorRequestGroup(t, db)

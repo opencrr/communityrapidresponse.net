@@ -56,7 +56,7 @@ func validateOperatorRequest(req *models.GroupOperatorRequest) error {
 		return invalidOperatorRequest("IDs must not be blank")
 	}
 	hasReason := req.Reason != nil && strings.TrimSpace(*req.Reason) != ""
-	if req.Reason != nil && utf8.RuneCountInString(*req.Reason) > maxOperatorRequestReasonRunes {
+	if hasReason && utf8.RuneCountInString(*req.Reason) > maxOperatorRequestReasonRunes {
 		return invalidOperatorRequest("reason is too long")
 	}
 	if !hasReason && (req.Kind == models.OperatorRequestKindReview || req.Kind == models.OperatorRequestKindMemberReview) {
