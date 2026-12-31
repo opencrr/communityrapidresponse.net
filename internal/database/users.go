@@ -882,6 +882,7 @@ var softDeleteClearStmts = []string{
 	"DELETE FROM group_trust_vouches WHERE voucher_user_id = ?",
 	"DELETE FROM group_trust_vouches WHERE vouched_user_id = ?",
 	"DELETE FROM password_check_attempts WHERE user_id = ?",
+	"DELETE FROM group_proposal_votes WHERE admin_user_id = ?",
 }
 
 // softDeleteNullStmts lists the user-referencing columns set to NULL on soft
@@ -899,6 +900,12 @@ var softDeleteNullStmts = []string{
 	"UPDATE connection_chat_proposals SET proposer_user_id = NULL WHERE proposer_user_id = ?",
 	"UPDATE group_operator_requests SET requested_by = NULL WHERE requested_by = ?",
 	"UPDATE group_operator_requests SET target_user_id = NULL WHERE target_user_id = ?",
+	// Lock order: this deletion locks users before it touches proposals, the reverse of the
+	// proposal engine (docs/LOCKING.md). G1s-1 runs deletion in TransactionWithRetry, and a
+	// later task brings deletion into the lock order. Until then a rare deadlock retry is expected.
+	"UPDATE group_proposals SET proposed_by = NULL WHERE proposed_by = ?",
+	"UPDATE group_proposals SET target_user_id = NULL WHERE target_user_id = ?",
+	"UPDATE group_proposals SET subject_user_id = NULL WHERE subject_user_id = ?",
 }
 
 // SoftDelete scrubs PII from a user while preserving only what block enforcement
