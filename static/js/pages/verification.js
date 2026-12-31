@@ -378,7 +378,7 @@ async function handleCodeSubmit(event) {
 
         if (error instanceof ApiError) {
             if (error.status === 429) {
-                errorMessage = 'Too many failed attempts. This verification code has been locked. Please request a new postcard.';
+                errorMessage = error.data?.message || 'Too many attempts. Please try again later.';
             } else if (error.status === 400) {
                 errorMessage = 'Invalid or expired verification code.';
             } else if (error.message) {

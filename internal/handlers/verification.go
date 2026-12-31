@@ -40,6 +40,7 @@ type VerificationHandler struct {
 	statusCache         *middleware.UserStatusCache
 	jwtAuth             *middleware.JWTAuth
 	secureCookies       bool
+	wrongCodeLimiter    *services.WrongCodeLimiter
 }
 
 // NewVerificationHandler creates a new verification handler
@@ -61,6 +62,12 @@ func NewVerificationHandler(
 		mapboxService:    mapboxService,
 		auditRepo:        auditRepo,
 	}
+}
+
+// SetWrongCodeLimiter sets the per-user limiter for wrong postcard codes.
+// Optional - if nil, no wrong-code limit is applied.
+func (h *VerificationHandler) SetWrongCodeLimiter(l *services.WrongCodeLimiter) {
+	h.wrongCodeLimiter = l
 }
 
 // SetNotificationService sets the notification service for the handler.
@@ -391,9 +398,24 @@ func (h *VerificationHandler) VerifyCode(w http.ResponseWriter, r *http.Request)
 	// Normalize code to lowercase (codes are stored as lowercase hex)
 	code := strings.ToLower(strings.TrimSpace(req.VerificationCode))
 
+	// Per-user wrong-code limit. finish runs on every exit, including panics.
+	wrong := false
+	if h.wrongCodeLimiter != nil {
+		finish, allowed := h.wrongCodeLimiter.Begin(claims.UserID)
+		if !allowed {
+			writeError(w, http.StatusTooManyRequests, "rate_limited",
+				"Too many wrong codes. Please try again later. You do not need a new postcard.")
+			return
+		}
+		defer func() { finish(wrong) }()
+	}
+
 	// Variables populated inside or outside the transaction
 	var verificationReq *models.VerificationRequest
 	var isAdmin bool
+	// Set when the code belongs to another user; the failed attempt is committed
+	// (the callback returns nil) and the response is chosen after the transaction.
+	var otherUserOutcome error
 
 	if h.db != nil {
 		txErr := h.db.Transaction(r.Context(), func(tx *sql.Tx) error {
@@ -401,22 +423,33 @@ func (h *VerificationHandler) VerifyCode(w http.ResponseWriter, r *http.Request)
 			var err error
 			verificationReq, err = h.verificationRepo.GetByCodeForUpdate(r.Context(), tx, code)
 			if err != nil {
+				if errors.Is(err, database.ErrVerificationNotFound) {
+					wrong = true
+				}
 				return err
 			}
 
-			// Check if code is already locked out from too many failed attempts
-			if verificationReq.FailedVerificationAttempts >= verificationCodeLockoutThreshold {
-				return database.ErrVerificationLocked
-			}
-
-			// Verify the request belongs to this user
+			// Another user's code is a wrong code, even if already locked.
 			if verificationReq.UserID != claims.UserID {
-				// Increment failed attempts — fail-closed on DB error
+				wrong = true
+				if verificationReq.FailedVerificationAttempts >= verificationCodeLockoutThreshold {
+					otherUserOutcome = database.ErrVerificationLocked
+					return nil
+				}
+				// Increment failed attempts — fail-closed on DB error. Returning
+				// nil commits the increment.
 				newCount, incrementErr := h.verificationRepo.IncrementFailedVerificationAttemptsTx(r.Context(), tx, verificationReq.ID)
 				if incrementErr != nil || newCount >= verificationCodeLockoutThreshold {
-					return database.ErrVerificationLocked
+					otherUserOutcome = database.ErrVerificationLocked
+				} else {
+					otherUserOutcome = database.ErrVerificationNotFound // Treat as not found for security
 				}
-				return database.ErrVerificationNotFound // Treat as not found for security
+				return nil
+			}
+
+			// Check if own code is already locked out from too many failed attempts
+			if verificationReq.FailedVerificationAttempts >= verificationCodeLockoutThreshold {
+				return database.ErrVerificationLocked
 			}
 
 			// Check if already verified
@@ -426,6 +459,7 @@ func (h *VerificationHandler) VerifyCode(w http.ResponseWriter, r *http.Request)
 
 			// Check if expired
 			if time.Now().After(verificationReq.ExpiresAt) {
+				wrong = true
 				return fmt.Errorf("code_expired")
 			}
 
@@ -489,6 +523,18 @@ func (h *VerificationHandler) VerifyCode(w http.ResponseWriter, r *http.Request)
 				return
 			}
 			writeServerError(w, r, txErr, "Failed to verify code", "verification", "confirm_verification")
+			return
+		}
+
+		// A code that belongs to another user was recorded as a failed attempt;
+		// stop before any success step.
+		if otherUserOutcome != nil {
+			if errors.Is(otherUserOutcome, database.ErrVerificationLocked) {
+				writeError(w, http.StatusTooManyRequests, "verification_code_locked",
+					"Too many failed attempts. This verification code has been locked. Please request a new postcard.")
+				return
+			}
+			writeError(w, http.StatusNotFound, "invalid_code", "Invalid verification code")
 			return
 		}
 
