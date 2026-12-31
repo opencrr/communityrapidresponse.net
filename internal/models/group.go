@@ -117,10 +117,11 @@ type CreateTrustVouchRequest struct {
 type InvitationStatus string
 
 const (
-	InvitationStatusPending  InvitationStatus = "pending"
-	InvitationStatusAccepted InvitationStatus = "accepted"
-	InvitationStatusDeclined InvitationStatus = "declined"
-	InvitationStatusExpired  InvitationStatus = "expired"
+	InvitationStatusPending   InvitationStatus = "pending"
+	InvitationStatusAccepted  InvitationStatus = "accepted"
+	InvitationStatusDeclined  InvitationStatus = "declined"
+	InvitationStatusExpired   InvitationStatus = "expired"
+	InvitationStatusCancelled InvitationStatus = "cancelled"
 )
 
 // GroupInviteLink is a shareable link for joining a group.
