@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -758,6 +759,123 @@ func TestTrustedPromotionWaitsForAFirstKeyUpload(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("Trusted placeholders for the promoted member = %d, want 1", n)
+	}
+}
+
+// Two vouches in different groups promote the same member at the same time. Each vouch row
+// references the member's users row, so an insert that ran before any exclusive lock would take
+// only a shared lock on it, and each promotion would then wait for the other's shared lock: a
+// deadlock that rolled one vouch back. CreateTrustVouch now locks both users rows after the group
+// lock and before its insert, so the second vouch waits at that lock, before inserting anything,
+// and both commit.
+func TestConcurrentTrustVouchesPromoteTheSameMember(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	gA, _ := accessGroupWithArea(t, db)
+	gB, _ := accessGroupWithArea(t, db)
+	adminA := govUser(t, db, "cv_adm_a", "")
+	adminB := govUser(t, db, "cv_adm_b", "")
+	member := govUser(t, db, "cv_mem", "")
+	govMember(t, db, gA, adminA, true)
+	govMember(t, db, gB, adminB, true)
+	govMember(t, db, gA, member, false)
+	govMember(t, db, gB, member, false)
+	accessKey(t, db, member)
+	_, chatA := accessChat(t, db, gA, models.AccessTierTrusted, adminA, adminA)
+	_, chatB := accessChat(t, db, gB, models.AccessTierTrusted, adminB, adminB)
+	accessExec(t, db, "UPDATE `groups` SET trusted_vouch_threshold = 1 WHERE id IN (?, ?)", gA, gB)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM group_trust_vouches WHERE group_id IN (?, ?)", gA, gB)
+	})
+
+	// Each vouch reports its group once its row is inserted, then waits to be released.
+	reached := make(chan string, 2)
+	release := map[string]chan struct{}{gA: make(chan struct{}), gB: make(chan struct{})}
+	released := map[string]*sync.Once{gA: {}, gB: {}}
+	releaseVouch := func(g string) { released[g].Do(func() { close(release[g]) }) }
+	TrustVouchInsertedHook = func(groupID string) {
+		reached <- groupID
+		<-release[groupID]
+	}
+	t.Cleanup(func() {
+		TrustVouchInsertedHook = nil
+		releaseVouch(gA)
+		releaseVouch(gB)
+	})
+
+	dbA, threadA := ciSecondHandle(t)
+	dbB, threadB := ciSecondHandle(t)
+	threads := map[string]int64{gA: threadA, gB: threadB}
+	finished := map[string]chan struct{}{gA: make(chan struct{}), gB: make(chan struct{})}
+	results := map[string]chan error{gA: make(chan error, 1), gB: make(chan error, 1)}
+	start := func(h *DB, g, voucher string) {
+		go func() {
+			results[g] <- NewGroupRepository(h).CreateTrustVouch(ctx, g, voucher, member)
+			close(finished[g])
+		}()
+	}
+	start(dbA, gA, adminA)
+	start(dbB, gB, adminB)
+
+	// The first vouch to lock the member's users row inserts its row. The other waits at that
+	// lock, before its own insert, rather than inserting and holding a shared lock on the row.
+	first := <-reached
+	second := gB
+	if first == gB {
+		second = gA
+	}
+	ciWaitLockWait(t, db, threads[second], finished[second])
+	select {
+	case g := <-reached:
+		t.Fatalf("the vouch in %s inserted its row while the vouch in %s held the member's users row", g, first)
+	default:
+	}
+
+	waitVouch := func(g string) {
+		t.Helper()
+		select {
+		case err := <-results[g]:
+			if err != nil {
+				t.Fatalf("vouch in %s: %v", g, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("vouch in %s never finished", g)
+		}
+	}
+	releaseVouch(first)
+	waitVouch(first)
+
+	// With the row released, the second vouch inserts its own row and completes.
+	select {
+	case g := <-reached:
+		if g != second {
+			t.Fatalf("hook reported %s, want %s", g, second)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second vouch never inserted its row")
+	}
+	releaseVouch(second)
+	waitVouch(second)
+
+	for _, c := range []struct {
+		group  string
+		secret string
+	}{{gA, chatA.ID}, {gB, chatB.ID}} {
+		var level string
+		if err := db.QueryRowContext(ctx, "SELECT trust_level FROM group_members WHERE group_id = ? AND user_id = ?", c.group, member).Scan(&level); err != nil {
+			t.Fatal(err)
+		}
+		if level != "trusted" {
+			t.Errorf("trust_level in %s = %q, want trusted", c.group, level)
+		}
+		if n := txCount(t, db, "SELECT COUNT(*) FROM group_trust_vouches WHERE group_id = ? AND vouched_user_id = ?", c.group, member); n != 1 {
+			t.Errorf("vouches in %s = %d, want 1", c.group, n)
+		}
+		if n := txCount(t, db,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ? AND wrapped_dek = '' AND rekey_needed = TRUE",
+			c.secret, member); n != 1 {
+			t.Errorf("Trusted placeholders for the member in %s = %d, want 1", c.group, n)
+		}
 	}
 }
 

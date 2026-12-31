@@ -1904,9 +1904,20 @@ func (r *GroupRepository) GetUserGroups(ctx context.Context, userID string) ([]*
 // Trust Vouches
 // =============================================================================
 
+// TrustVouchInsertedHook, when set, is called inside CreateTrustVouch's transaction with the
+// group ID, after the vouch row is inserted and before the promotion. Tests use it to hold two
+// vouches at that point.
+var TrustVouchInsertedHook func(groupID string)
+
 // CreateTrustVouch records a trust vouch from one member to another.
 // If the vouched user reaches the group's trusted_vouch_threshold, they are
 // automatically promoted to trust_level='trusted'.
+//
+// Locks, in docs/LOCKING.md order: the group row, then the voucher's and the vouched member's
+// users rows in one LockUsersTx call, before the vouch is inserted. The vouch row references
+// both users, so inserting it would otherwise take only a shared lock on their rows, and two
+// vouches in different groups that promote the same member would each wait for the other's
+// shared lock when the promotion locks that member's row exclusively.
 func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucherUserID, vouchedUserID string) error {
 	if voucherUserID == vouchedUserID {
 		return ErrSelfVouch
@@ -1925,6 +1936,15 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 		}
 		if err != nil {
 			return fmt.Errorf("get threshold: %w", err)
+		}
+
+		// Lock both users rows before the vouch insert references them. A missing row means
+		// the account is gone, and with it the membership the checks below would look for.
+		if err := LockUsersTx(ctx, tx, voucherUserID, vouchedUserID); err != nil {
+			if errors.Is(err, ErrLockTargetMissing) {
+				return ErrGroupNotFound
+			}
+			return fmt.Errorf("lock vouch users: %w", err)
 		}
 
 		// Verify both users are members and voucher is trusted or admin
@@ -1969,6 +1989,9 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 				return ErrAlreadyVouched
 			}
 			return fmt.Errorf("insert trust vouch: %w", err)
+		}
+		if TrustVouchInsertedHook != nil {
+			TrustVouchInsertedHook(groupID)
 		}
 
 		// Count vouches for the vouched user
