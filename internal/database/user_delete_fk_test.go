@@ -68,6 +68,15 @@ func TestUserRepository_Delete_UserWhoCreatedAssets(t *testing.T) {
 		}
 	}
 
+	// The secret's version survives with its creator NULL.
+	var createdBy sql.NullString
+	if err := db.QueryRowContext(ctx, "SELECT created_by FROM encrypted_secret_versions WHERE secret_id = ? AND state = 'current'", secret.ID).Scan(&createdBy); err != nil {
+		t.Fatalf("encrypted_secret_versions row did not survive: %v", err)
+	}
+	if createdBy.Valid {
+		t.Errorf("encrypted_secret_versions.created_by = %q, want NULL", createdBy.String)
+	}
+
 	// The model must read the NULL without error.
 	got, err := NewEncryptedSecretRepository(db).GetByID(ctx, secret.ID)
 	if err != nil {

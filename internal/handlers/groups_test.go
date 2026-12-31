@@ -14,13 +14,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/opencrr/communityrapidresponse.net/internal/config"
 	"github.com/opencrr/communityrapidresponse.net/internal/database"
 	"github.com/opencrr/communityrapidresponse.net/internal/middleware"
 	"github.com/opencrr/communityrapidresponse.net/internal/models"
 	"github.com/opencrr/communityrapidresponse.net/internal/services"
+	"github.com/opencrr/communityrapidresponse.net/internal/testutil"
 )
 
 type GroupTestSuite struct {
@@ -5514,8 +5514,9 @@ func TestGroupHandler_GetSignalGroupSecret_EntitledMember(t *testing.T) {
 	sg, secret := suite.createSignalGroupWithEncryptedSecret(groupID, admin.ID, models.AccessTierMember)
 
 	// Add wrapped DEK for member
-	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at) VALUES (?, ?, ?, ?)",
-		secret.ID, member.ID, "test_wrapped_dek_for_member", time.Now().UTC())
+	if err := testutil.InsertSecretKey(ctx, suite.db, secret.ID, 1, member.ID, "test_wrapped_dek_for_member", false); err != nil {
+		suite.t.Fatalf("insert wrapped key: %v", err)
+	}
 
 	defer suite.cleanup([]string{admin.ID, member.ID}, []string{region.ID}, []string{groupID})
 
@@ -5566,8 +5567,9 @@ func TestGroupHandler_GetSignalGroupSecret_UnderTierCaller(t *testing.T) {
 	sg, secret := suite.createSignalGroupWithEncryptedSecret(groupID, admin.ID, models.AccessTierAdminOnly)
 
 	// Add wrapped DEK for member (but they're not an admin)
-	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at) VALUES (?, ?, ?, ?)",
-		secret.ID, member.ID, "test_wrapped_dek_for_member", time.Now().UTC())
+	if err := testutil.InsertSecretKey(ctx, suite.db, secret.ID, 1, member.ID, "test_wrapped_dek_for_member", false); err != nil {
+		suite.t.Fatalf("insert wrapped key: %v", err)
+	}
 
 	defer suite.cleanup([]string{admin.ID, member.ID}, []string{region.ID}, []string{groupID})
 
@@ -5704,8 +5706,9 @@ func TestGroupHandler_GetSignalGroupSecret_SuperuserBypass(t *testing.T) {
 	sg, secret := suite.createSignalGroupWithEncryptedSecret(groupID, admin.ID, models.AccessTierAdminOnly)
 
 	// Add wrapped DEK for superuser even though they're not in the group
-	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, created_at) VALUES (?, ?, ?, ?)",
-		secret.ID, superuser.ID, "test_wrapped_dek_for_superuser", time.Now().UTC())
+	if err := testutil.InsertSecretKey(ctx, suite.db, secret.ID, 1, superuser.ID, "test_wrapped_dek_for_superuser", false); err != nil {
+		suite.t.Fatalf("insert wrapped key: %v", err)
+	}
 
 	defer suite.cleanup([]string{superuser.ID, admin.ID}, []string{region.ID}, []string{groupID})
 
@@ -5753,8 +5756,9 @@ func TestGroupHandler_GetSignalGroupSecret_KeyPendingPlaceholder(t *testing.T) {
 	sg, secret := suite.createSignalGroupWithEncryptedSecret(groupID, admin.ID, models.AccessTierMember)
 
 	// Add placeholder wrapped DEK for member (empty wrapped_dek, rekey_needed=TRUE)
-	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at) VALUES (?, ?, ?, ?, ?)",
-		secret.ID, member.ID, "", true, time.Now().UTC())
+	if err := testutil.InsertSecretKey(ctx, suite.db, secret.ID, 1, member.ID, "", true); err != nil {
+		suite.t.Fatalf("insert wrapped key: %v", err)
+	}
 
 	defer suite.cleanup([]string{admin.ID, member.ID}, []string{region.ID}, []string{groupID})
 
@@ -5799,8 +5803,9 @@ func TestGroupHandler_GetSignalGroupSecret_KeyPendingAfterRekey(t *testing.T) {
 	sg, secret := suite.createSignalGroupWithEncryptedSecret(groupID, admin.ID, models.AccessTierMember)
 
 	// Add placeholder wrapped DEK for member
-	_, _ = suite.db.ExecContext(ctx, "INSERT INTO encrypted_secret_keys (secret_id, user_id, wrapped_dek, rekey_needed, created_at) VALUES (?, ?, ?, ?, ?)",
-		secret.ID, member.ID, "", true, time.Now().UTC())
+	if err := testutil.InsertSecretKey(ctx, suite.db, secret.ID, 1, member.ID, "", true); err != nil {
+		suite.t.Fatalf("insert wrapped key: %v", err)
+	}
 
 	defer suite.cleanup([]string{admin.ID, member.ID}, []string{region.ID}, []string{groupID})
 

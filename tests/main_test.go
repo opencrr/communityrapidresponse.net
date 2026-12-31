@@ -45,6 +45,7 @@ func truncateTestDatabase(host string) {
 		"secret_update_votes",
 		"secret_update_proposals",
 		"encrypted_secret_keys",
+		"encrypted_secret_versions",
 		"encrypted_secrets",
 		"user_encryption_keys",
 		"meshtastic_channels",

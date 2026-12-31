@@ -571,6 +571,7 @@ func TestEncryptedSecretJSON(t *testing.T) {
 		SignalGroupID:    &groupID,
 		EncryptedPayload: "base64-encrypted-data",
 		EncryptionIV:     "base64-iv",
+		Version:          2,
 		UpdatedBy:        "user-123",
 		UpdatedAt:        time.Now().UTC(),
 	}
@@ -578,6 +579,9 @@ func TestEncryptedSecretJSON(t *testing.T) {
 	data, err := json.Marshal(secret)
 	if err != nil {
 		t.Fatalf("Failed to marshal EncryptedSecret: %v", err)
+	}
+	if !contains(string(data), `"version":2`) {
+		t.Error("version should be in JSON output")
 	}
 
 	if !contains(string(data), "signal_invite") {
@@ -656,6 +660,36 @@ func TestEncryptedSecretKeyJSON(t *testing.T) {
 	}
 	if !contains(string(data), "rekey_needed") {
 		t.Error("rekey_needed should be in JSON output")
+	}
+}
+
+func TestEncryptedSecretResponseJSON(t *testing.T) {
+	resp := EncryptedSecretResponse{
+		SecretID:         "secret-1",
+		EncryptedPayload: "payload",
+		EncryptionIV:     "iv",
+		WrappedDEK:       "dek",
+		Version:          3,
+		WrapRevision:     42,
+	}
+
+	data, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("Failed to marshal EncryptedSecretResponse: %v", err)
+	}
+	if !contains(string(data), `"version":3`) {
+		t.Error("version should be in JSON output")
+	}
+	if !contains(string(data), `"wrap_revision":42`) {
+		t.Error("wrap_revision should be in JSON output")
+	}
+
+	var parsed EncryptedSecretResponse
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		t.Fatalf("Failed to unmarshal EncryptedSecretResponse: %v", err)
+	}
+	if parsed != resp {
+		t.Errorf("round-trip = %+v, want %+v", parsed, resp)
 	}
 }
 
@@ -1016,6 +1050,8 @@ func TestMeshtasticChannelWithSecretJSON(t *testing.T) {
 			EncryptedPayload: "enc-payload",
 			EncryptionIV:     "enc-iv",
 			WrappedDEK:       "user-dek",
+			Version:          1,
+			WrapRevision:     7,
 		},
 	}
 
@@ -1029,6 +1065,12 @@ func TestMeshtasticChannelWithSecretJSON(t *testing.T) {
 	}
 	if !contains(string(data), "user-dek") {
 		t.Error("wrapped_dek should be in JSON output")
+	}
+	if !contains(string(data), `"version":1`) {
+		t.Error("version should be in JSON output")
+	}
+	if !contains(string(data), `"wrap_revision":7`) {
+		t.Error("wrap_revision should be in JSON output")
 	}
 
 	// Round-trip

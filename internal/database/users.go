@@ -890,6 +890,7 @@ var softDeleteClearStmts = []string{
 var softDeleteNullStmts = []string{
 	"UPDATE geographic_regions SET created_by = NULL WHERE created_by = ?",
 	"UPDATE signal_groups SET created_by = NULL WHERE created_by = ?",
+	"UPDATE encrypted_secret_versions SET created_by = NULL WHERE created_by = ?",
 	"UPDATE deletion_proposals SET proposed_by = NULL WHERE proposed_by = ?",
 	"UPDATE audit_log SET user_id = NULL WHERE user_id = ?",
 	"UPDATE `groups` SET created_by = NULL WHERE created_by = ?",
