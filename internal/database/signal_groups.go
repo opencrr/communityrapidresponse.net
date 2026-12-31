@@ -129,8 +129,16 @@ func (r *SignalGroupRepository) Update(ctx context.Context, id string, name, des
 
 // Deactivate marks a signal group as inactive
 func (r *SignalGroupRepository) Deactivate(ctx context.Context, id string) error {
+	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		return r.DeactivateTx(ctx, tx, id)
+	})
+}
+
+// DeactivateTx marks a signal group as inactive on tx. It is a no-op for an unknown ID.
+// The caller holds the locks docs/LOCKING.md requires and runs no non-locking read in the transaction before calling it.
+func (r *SignalGroupRepository) DeactivateTx(ctx context.Context, tx *sql.Tx, id string) error {
 	query := `UPDATE signal_groups SET is_active = FALSE WHERE id = ?`
-	_, err := r.db.ExecContext(ctx, query, id)
+	_, err := tx.ExecContext(ctx, query, id)
 	return err
 }
 
