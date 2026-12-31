@@ -418,16 +418,9 @@ func TestRestrictedReadsExcludeBannedMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fragmentUsers := func(t *testing.T, fragment string) bool {
-		t.Helper()
-		var n int
-		// #nosec G202 -- test-only; the fragment is a constant
-		q := "SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = ? AND gm.user_id = ? AND " + fragment
-		if err := db.QueryRowContext(ctx, q, g, u).Scan(&n); err != nil {
-			t.Fatalf("fragment query: %v", err)
-		}
-		return n == 1
-	}
+	// A real group-owned Resident chat whose secret u holds.
+	_, secret := accessChat(t, db, g, models.AccessTierResident, u, u)
+
 	check := func(t *testing.T, want bool) {
 		t.Helper()
 		bools := map[string]func() (bool, error){
@@ -437,8 +430,7 @@ func TestRestrictedReadsExcludeBannedMembers(t *testing.T) {
 				m, err := repo.GetMember(ctx, g, u)
 				return m != nil, err
 			},
-			"IsVerifiedResidentMember": func() (bool, error) { return repo.IsVerifiedResidentMember(ctx, g, u) },
-			"IsUserInConnection":       func() (bool, error) { return connRepo.IsUserInConnection(ctx, u, connID) },
+			"IsUserInConnection": func() (bool, error) { return connRepo.IsUserInConnection(ctx, u, connID) },
 		}
 		for name, fn := range bools {
 			got, err := fn()
@@ -446,42 +438,62 @@ func TestRestrictedReadsExcludeBannedMembers(t *testing.T) {
 				t.Errorf("%s = %v, %v; want %v", name, got, err, want)
 			}
 		}
+		facts, err := repo.AccessFacts(ctx, g, u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tier := range []models.AccessTier{models.AccessTierResident, models.AccessTierMember, models.AccessTierTrusted, models.AccessTierAdminOnly} {
+			if got := facts.Meets(tier); got != want {
+				t.Errorf("AccessFacts.Meets(%s) = %v, want %v", tier, got, want)
+			}
+			frag, err := AccessPredicateSQL(tier, "?", "?")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var n int
+			// #nosec G202 -- test-only; the fragment is a constant
+			if err := db.QueryRowContext(ctx, "SELECT "+frag, g, u).Scan(&n); err != nil {
+				t.Fatalf("AccessPredicateSQL(%s): %v", tier, err)
+			}
+			if (n == 1) != want {
+				t.Errorf("AccessPredicateSQL(%s) = %v, want %v", tier, n == 1, want)
+			}
+		}
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := repo.IsResidentChatRecipientEligibleTx(ctx, tx, g, u)
+		txFacts, err := repo.AccessFactsTx(ctx, tx, g, u)
 		_ = tx.Rollback()
-		if err != nil || got != want {
-			t.Errorf("IsResidentChatRecipientEligibleTx = %v, %v; want %v", got, err, want)
+		if err != nil {
+			t.Fatal(err)
 		}
 		for _, tier := range []models.AccessTier{models.AccessTierResident, models.AccessTierMember, models.AccessTierTrusted, models.AccessTierAdminOnly} {
-			frag, err := GroupTierMembershipPredicate(tier)
+			if got := txFacts.Meets(tier); got != want {
+				t.Errorf("AccessFactsTx.Meets(%s) = %v, want %v", tier, got, want)
+			}
+		}
+		var holds int
+		// #nosec G202 -- test-only; the fragment is a constant
+		q := "SELECT COUNT(*) FROM encrypted_secrets es INNER JOIN users pu ON pu.id = ? WHERE es.id = ? AND " + SecretRecipientSQL("es.id", "pu.id")
+		if err := db.QueryRowContext(ctx, q, u, secret.ID).Scan(&holds); err != nil {
+			t.Fatalf("SecretRecipientSQL: %v", err)
+		}
+		if (holds == 1) != want {
+			t.Errorf("SecretRecipientSQL for the Resident secret = %v, want %v", holds == 1, want)
+		}
+		for _, level := range []string{string(models.ConnectionAccessLevelAdminOnly), string(models.ConnectionAccessLevelAllMembers)} {
+			frag, err := ConnectionAudienceSQL(level, "?", "?")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := fragmentUsers(t, frag); got != want {
-				t.Errorf("GroupTierMembershipPredicate(%s) includes = %v, want %v", tier, got, want)
+			var n int
+			// #nosec G202 -- test-only; the fragment is a constant
+			if err := db.QueryRowContext(ctx, "SELECT "+frag, connID, u).Scan(&n); err != nil {
+				t.Fatalf("ConnectionAudienceSQL(%s): %v", level, err)
 			}
-		}
-		// ResidentRecipientEligibleSQL needs a resident signal group alias sg.
-		var n int
-		q := "SELECT COUNT(*) FROM (SELECT ? AS id, 'resident' AS access_tier, ? AS owner_group_id) sg WHERE " + ResidentRecipientEligibleSQL("?")
-		if err := db.QueryRowContext(ctx, q, uuid.New().String(), g, u).Scan(&n); err != nil {
-			t.Fatalf("ResidentRecipientEligibleSQL: %v", err)
-		}
-		if (n == 1) != want {
-			t.Errorf("ResidentRecipientEligibleSQL eligible = %v, want %v", n == 1, want)
-		}
-		for _, level := range []string{string(models.ConnectionAccessLevelAdminOnly), "all_members"} {
-			var c int
-			// #nosec G202 -- test-only; the predicate is a constant
-			q := "SELECT COUNT(*) FROM (" + ConnectionChatUserAccessPredicate(level) + ") x WHERE x.user_id = ?"
-			if err := db.QueryRowContext(ctx, q, connID, u).Scan(&c); err != nil {
-				t.Fatalf("ConnectionChatUserAccessPredicate(%s): %v", level, err)
-			}
-			if (c == 1) != want {
-				t.Errorf("ConnectionChatUserAccessPredicate(%s) includes = %v, want %v", level, c == 1, want)
+			if (n == 1) != want {
+				t.Errorf("ConnectionAudienceSQL(%s) = %v, want %v", level, n == 1, want)
 			}
 		}
 	}
