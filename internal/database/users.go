@@ -493,51 +493,67 @@ func (r *UserRepository) Unblock(ctx context.Context, userID string) error {
 	return err
 }
 
+// cancelInvitationsAndLinksOfSenderTx cancels every pending invitation the user
+// sent, in every group, and deletes every invite link they created. The caller
+// holds the user's row lock.
+func cancelInvitationsAndLinksOfSenderTx(ctx context.Context, tx *sql.Tx, userID string) error {
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE group_invitations SET status = ?, responded_at = ? WHERE invited_by = ? AND status = 'pending'",
+		string(models.InvitationStatusCancelled), time.Now().UTC(), userID); err != nil {
+		return fmt.Errorf("cancel user's invitations: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM group_invite_links WHERE created_by = ?", userID); err != nil {
+		return fmt.Errorf("revoke user's invite links: %w", err)
+	}
+	return nil
+}
+
 // Delete permanently deletes a user and all associated data
 func (r *UserRepository) Delete(ctx context.Context, userID, emailFingerprint string) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
+	return r.db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+		if err := LockUsersTx(ctx, tx, userID); err != nil {
+			if errors.Is(err, ErrLockTargetMissing) {
+				return ErrUserNotFound
+			}
+			return err
+		}
 
-	if err := LockUsersTx(ctx, tx, userID); err != nil {
-		if errors.Is(err, ErrLockTargetMissing) {
+		// Stop the user's invitations and links before any statement clears invited_by or created_by.
+		if err := cancelInvitationsAndLinksOfSenderTx(ctx, tx, userID); err != nil {
+			return err
+		}
+
+		// Audit rows survive the delete (user_id SET NULL); remove their IP/UA/identifying details first
+		if err := scrubAuditEntriesForUser(ctx, tx, userID); err != nil {
+			return err
+		}
+		if err := scrubGroupHistoryForUser(ctx, tx, userID); err != nil {
+			return err
+		}
+
+		// Orphan the user's group bans so they survive deletion: key them by the email
+		// fingerprint and drop the admin-written reason. The FK then sets user_id to NULL.
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE group_blocked_users SET email_fingerprint = ?, reason = NULL, orphaned_at = ? WHERE user_id = ?`,
+			emailFingerprint, time.Now().UTC(), userID); err != nil {
+			return err
+		}
+
+		// The foreign key constraints with ON DELETE CASCADE will handle related records
+		query := `DELETE FROM users WHERE id = ?`
+		result, err := tx.ExecContext(ctx, query, userID)
+		if err != nil {
+			return err
+		}
+		rowsAffected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rowsAffected == 0 {
 			return ErrUserNotFound
 		}
-		return err
-	}
-
-	// Audit rows survive the delete (user_id SET NULL); remove their IP/UA/identifying details first
-	if err := scrubAuditEntriesForUser(ctx, tx, userID); err != nil {
-		return err
-	}
-	if err := scrubGroupHistoryForUser(ctx, tx, userID); err != nil {
-		return err
-	}
-
-	// Orphan the user's group bans so they survive deletion: key them by the email
-	// fingerprint and drop the admin-written reason. The FK then sets user_id to NULL.
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE group_blocked_users SET email_fingerprint = ?, reason = NULL, orphaned_at = ? WHERE user_id = ?`,
-		emailFingerprint, time.Now().UTC(), userID); err != nil {
-		return err
-	}
-
-	// The foreign key constraints with ON DELETE CASCADE will handle related records
-	query := `DELETE FROM users WHERE id = ?`
-	result, err := tx.ExecContext(ctx, query, userID)
-	if err != nil {
-		return err
-	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rowsAffected == 0 {
-		return ErrUserNotFound
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // GetUserWithRegions retrieves a user with their associated regions
@@ -891,27 +907,27 @@ var softDeleteNullStmts = []string{
 // table that would cascade on a hard delete (except the block tables), nulls
 // SET NULL references, and resets the remaining non-block columns on the users row.
 func (r *UserRepository) SoftDelete(ctx context.Context, userID, scrubUUID, emailFingerprint string) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if err := LockUsersTx(ctx, tx, userID); err != nil {
-		if errors.Is(err, ErrLockTargetMissing) {
-			return ErrUserNotFound
+	return r.db.TransactionWithRetry(ctx, func(tx *sql.Tx) error {
+		if err := LockUsersTx(ctx, tx, userID); err != nil {
+			if errors.Is(err, ErrLockTargetMissing) {
+				return ErrUserNotFound
+			}
+			return err
 		}
-		return err
-	}
 
-	if err := scrubAuditEntriesForUser(ctx, tx, userID); err != nil {
-		return err
-	}
-	if err := scrubGroupHistoryForUser(ctx, tx, userID); err != nil {
-		return err
-	}
+		// Stop the user's invitations and links before any statement clears invited_by or created_by.
+		if err := cancelInvitationsAndLinksOfSenderTx(ctx, tx, userID); err != nil {
+			return err
+		}
 
-	query := `
+		if err := scrubAuditEntriesForUser(ctx, tx, userID); err != nil {
+			return err
+		}
+		if err := scrubGroupHistoryForUser(ctx, tx, userID); err != nil {
+			return err
+		}
+
+		query := `
 		UPDATE users
 		SET username = ?,
 		    email = ?,
@@ -934,31 +950,32 @@ func (r *UserRepository) SoftDelete(ctx context.Context, userID, scrubUUID, emai
 		    deleted_at = NOW()
 		WHERE id = ?
 	`
-	scrubUsername := "deleted-" + scrubUUID
-	scrubEmail := "deleted-" + scrubUUID + "@deleted.invalid"
-	result, err := tx.ExecContext(ctx, query, scrubUsername, scrubEmail, emailFingerprint, userID)
-	if err != nil {
-		return err
-	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rowsAffected == 0 {
-		return ErrUserNotFound
-	}
+		scrubUsername := "deleted-" + scrubUUID
+		scrubEmail := "deleted-" + scrubUUID + "@deleted.invalid"
+		result, err := tx.ExecContext(ctx, query, scrubUsername, scrubEmail, emailFingerprint, userID)
+		if err != nil {
+			return err
+		}
+		rowsAffected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rowsAffected == 0 {
+			return ErrUserNotFound
+		}
 
-	for _, stmt := range softDeleteClearStmts {
-		if _, err := tx.ExecContext(ctx, stmt, userID); err != nil {
-			return fmt.Errorf("clearing user rows (%s): %w", stmt, err)
+		for _, stmt := range softDeleteClearStmts {
+			if _, err := tx.ExecContext(ctx, stmt, userID); err != nil {
+				return fmt.Errorf("clearing user rows (%s): %w", stmt, err)
+			}
 		}
-	}
-	for _, stmt := range softDeleteNullStmts {
-		if _, err := tx.ExecContext(ctx, stmt, userID); err != nil {
-			return fmt.Errorf("nulling user references (%s): %w", stmt, err)
+		for _, stmt := range softDeleteNullStmts {
+			if _, err := tx.ExecContext(ctx, stmt, userID); err != nil {
+				return fmt.Errorf("nulling user references (%s): %w", stmt, err)
+			}
 		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // ExistsByNormalizedEmail reports whether any user row (including soft-deleted

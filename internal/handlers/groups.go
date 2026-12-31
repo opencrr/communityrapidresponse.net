@@ -799,6 +799,10 @@ func (h *GroupHandler) CreateInviteLink(w http.ResponseWriter, r *http.Request) 
 
 	link, err := h.groupRepo.CreateInviteLink(r.Context(), groupID, claims.UserID, &req)
 	if err != nil {
+		if errors.Is(err, database.ErrInviterLeft) {
+			writeError(w, http.StatusForbidden, "forbidden", "You must be an admin of this group")
+			return
+		}
 		writeServerError(w, r, err, "Failed to create invite link", "group", "create_invite_link")
 		return
 	}
@@ -1039,6 +1043,10 @@ func (h *GroupHandler) CreateInvitation(w http.ResponseWriter, r *http.Request) 
 
 	invitation, err := h.groupRepo.CreateInvitation(r.Context(), groupID, targetUserID, claims.UserID)
 	if err != nil {
+		if errors.Is(err, database.ErrInviterLeft) {
+			writeError(w, http.StatusForbidden, "forbidden", "You must be a member of this group")
+			return
+		}
 		if errors.Is(err, database.ErrInvitationAlreadyPending) {
 			writeError(w, http.StatusConflict, "invitation_pending", "An invitation is already pending for this user")
 			return
