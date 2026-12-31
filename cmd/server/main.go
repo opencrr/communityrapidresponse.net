@@ -22,6 +22,12 @@ import (
 	"github.com/opencrr/communityrapidresponse.net/internal/services"
 )
 
+// Retention ages for the governance worker's purge jobs.
+const (
+	groupHistoryRetention    = 365 * 24 * time.Hour // history of deleted groups
+	operatorRequestRetention = 90 * 24 * time.Hour  // closed operator requests
+)
+
 // version is set at build time via -ldflags "-X main.version=..."
 // See deploy/digitalocean/scripts/build-linux.sh
 var version = "dev"
@@ -196,7 +202,45 @@ func main() {
 		encryptedSecretRepo,
 		&cfg.Notification,
 	)
+	groupRepo := database.NewGroupRepository(db)
+	notificationWorker.SetGroupNoticeMemberLookup(groupRepo)
 	notificationWorker.Start(context.Background())
+
+	// Governance worker: later governance tasks register their jobs here.
+	groupHistoryRepo := database.NewGroupHistoryRepository(db)
+	groupOperatorRequestRepo := database.NewGroupOperatorRequestRepository(db)
+	governanceWorker := services.NewGovernanceWorker(time.Hour)
+	governanceWorker.Register(services.GovernanceJob{
+		Name: "retry_governance_notices",
+		Run: func(ctx context.Context) error {
+			n, err := notificationQueue.RequeueFailedGovernanceNotices(ctx, database.GovernanceNoticeMaxAttempts, database.GovernanceNoticeRetryDelay)
+			if n > 0 {
+				slog.Info("requeued failed governance notices", "count", n)
+			}
+			return err
+		},
+	})
+	governanceWorker.Register(services.GovernanceJob{
+		Name: "purge_group_history",
+		Run: func(ctx context.Context) error {
+			n, err := groupHistoryRepo.PurgeDeletedGroupsOlderThan(ctx, groupHistoryRetention)
+			if n > 0 {
+				slog.Info("purged deleted groups' history", "count", n)
+			}
+			return err
+		},
+	})
+	governanceWorker.Register(services.GovernanceJob{
+		Name: "purge_operator_requests",
+		Run: func(ctx context.Context) error {
+			n, err := groupOperatorRequestRepo.PurgeClosedOlderThan(ctx, operatorRequestRetention)
+			if n > 0 {
+				slog.Info("purged closed operator requests", "count", n)
+			}
+			return err
+		},
+	})
+	governanceWorker.Start(context.Background())
 
 	// Initialize password reset repository
 	passwordResetRepo := database.NewPasswordResetRepository(db)
@@ -260,7 +304,6 @@ func main() {
 	meshtasticChannelRepo := database.NewMeshtasticChannelRepository(db)
 
 	// Initialize group repository and handler
-	groupRepo := database.NewGroupRepository(db)
 	groupHandler := handlers.NewGroupHandler(db, groupRepo, signalGroupRepo, meshtasticChannelRepo, regionRepo, userRepo, auditRepo, encryptedSecretRepo)
 	groupHandler.SetRateLimiter(rateLimiter)
 	groupHandler.SetGroupHistoryRepository(database.NewGroupHistoryRepository(db))

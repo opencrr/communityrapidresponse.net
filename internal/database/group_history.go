@@ -69,6 +69,33 @@ func (r *GroupHistoryRepository) MarkGroupDeletedTx(ctx context.Context, tx *sql
 	return nil
 }
 
+// PurgeDeletedGroupsOlderThan deletes entries whose group_deleted_at is older than now minus age,
+// in batches of 1,000. Entries with no group_deleted_at are never purged.
+func (r *GroupHistoryRepository) PurgeDeletedGroupsOlderThan(ctx context.Context, age time.Duration) (int64, error) {
+	return purgeInBatches(ctx, r.db, `DELETE FROM group_history WHERE group_deleted_at < ? LIMIT ?`, time.Now().UTC().Add(-age))
+}
+
+// purgeInBatches runs a "DELETE ... LIMIT ?" statement with the cutoff as its first argument
+// until a batch is not full, and returns the number of rows deleted.
+func purgeInBatches(ctx context.Context, db *DB, query string, cutoff time.Time) (int64, error) {
+	const batchSize = 1000
+	var total int64
+	for {
+		result, err := db.ExecContext(ctx, query, cutoff, batchSize)
+		if err != nil {
+			return total, fmt.Errorf("purging rows: %w", err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return total, fmt.Errorf("purging rows: %w", err)
+		}
+		total += n
+		if n < batchSize {
+			return total, nil
+		}
+	}
+}
+
 // ListForGroup returns the group's history newest first, leaving out entries hidden from the viewer.
 // An empty viewerFingerprint matches nothing.
 func (r *GroupHistoryRepository) ListForGroup(ctx context.Context, groupID, viewerUserID, viewerFingerprint string,
