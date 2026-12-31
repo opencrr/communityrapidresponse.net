@@ -39,7 +39,7 @@ func newPropEnv(t *testing.T, n int) *propEnv {
 	db := testDB(t)
 	e := &propEnv{db: db, clock: &propClock{t: time.Now().UTC().Truncate(time.Second)}}
 	e.repo = NewProposalRepository(db, NewUserRepository(db), NewGroupHistoryRepository(db), NewAuditRepository(db))
-	e.repo.now = e.clock.Now
+	e.repo.clock = e.clock.Now
 	e.group = govGroup(t, db)
 	if _, err := db.ExecContext(context.Background(), "UPDATE `groups` SET status = 'active' WHERE id = ?", e.group); err != nil {
 		t.Fatal(err)
@@ -1218,8 +1218,14 @@ func TestProposal_PurgeBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.repo.Cancel(ctx, e.group, old.ID, e.admin[0]); err != nil {
+	if _, err := e.vote(e.admin[1], old.ID, true); err != nil {
 		t.Fatal(err)
+	}
+	if st, _ := e.status(t, old.ID); st != models.GroupProposalPassed {
+		t.Fatalf("old proposal status = %s", st)
+	}
+	if n := e.count(t, "SELECT COUNT(*) FROM group_proposal_votes WHERE proposal_id = ?", old.ID); n != 2 {
+		t.Fatalf("votes before purge = %d", n)
 	}
 	e.clock.Add(2 * 24 * time.Hour)
 	recent, err := e.propose(e.admin[1], ban2)
@@ -1241,7 +1247,7 @@ func TestProposal_PurgeBoundaries(t *testing.T) {
 		return e.count(t, "SELECT COUNT(*) FROM group_proposals WHERE id = ?", id) == 1
 	}
 	if exists(old.ID) {
-		t.Fatal("366-day-old proposal kept")
+		t.Fatal("passed proposal resolved 366 days ago kept")
 	}
 	if n := e.count(t, "SELECT COUNT(*) FROM group_proposal_votes WHERE proposal_id = ?", old.ID); n != 0 {
 		t.Fatalf("votes kept: %d", n)
@@ -1264,6 +1270,40 @@ func TestProposal_HardDeletedSubjectIsDeletedAccount(t *testing.T) {
 	v, err := e.repo.GetForViewer(context.Background(), e.group, p.ID, e.admin[1])
 	if err != nil || v.SubjectName != deletedAccountName {
 		t.Fatalf("v=%+v err=%v", v, err)
+	}
+}
+
+func TestProposal_SubjectSoftDeletedBeforeProposalIsDeletedAccount(t *testing.T) {
+	e := newPropEnv(t, 3)
+	ctx := context.Background()
+	banID, bannedUser := e.ban(t)
+	if err := NewUserRepository(e.db).SoftDelete(ctx, bannedUser, uuid.New().String(), "fp-"+bannedUser); err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.propose(e.admin[0], banID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.SubjectUserID == nil || *p.SubjectUserID != bannedUser {
+		t.Fatalf("subject = %v, want the banned user", p.SubjectUserID)
+	}
+	v, err := e.repo.GetForViewer(ctx, e.group, p.ID, e.admin[1])
+	if err != nil || v.SubjectName != deletedAccountName {
+		t.Fatalf("v=%+v err=%v", v, err)
+	}
+	views, err := e.repo.ListForViewer(ctx, e.group, e.admin[1], false, 10)
+	if err != nil || len(views) != 1 || views[0].SubjectName != deletedAccountName {
+		t.Fatalf("views=%+v err=%v", views, err)
+	}
+}
+
+func TestProposal_DisplayNameOfMissingUserIsDeletedAccount(t *testing.T) {
+	e := newPropEnv(t, 1)
+	// A user hard-deleted after the proposal or vote row was read has no users row.
+	missing := uuid.New().String()
+	name, err := e.repo.displayName(context.Background(), &missing)
+	if err != nil || name != deletedAccountName {
+		t.Fatalf("name=%q err=%v", name, err)
 	}
 }
 
@@ -1301,7 +1341,7 @@ func propWorker(t *testing.T, now func() time.Time) (*ProposalRepository, int64)
 	t.Helper()
 	db, threadID := ciSecondHandle(t)
 	repo := NewProposalRepository(db, NewUserRepository(db), NewGroupHistoryRepository(db), NewAuditRepository(db))
-	repo.now = now
+	repo.clock = now
 	return repo, threadID
 }
 
@@ -1451,7 +1491,7 @@ func TestProposal_OpenListUsesOneTimestamp(t *testing.T) {
 	// The first reading of the clock is before expires_at; every later one is after it.
 	var mu sync.Mutex
 	calls := 0
-	e.repo.now = func() time.Time {
+	e.repo.clock = func() time.Time {
 		mu.Lock()
 		defer mu.Unlock()
 		calls++
@@ -1469,9 +1509,46 @@ func TestProposal_OpenListUsesOneTimestamp(t *testing.T) {
 	}
 }
 
-func TestProposal_ReopenDoesNotLockTheTarget(t *testing.T) {
+func TestProposal_OpenListAtSubMicrosecondBoundary(t *testing.T) {
 	e := newPropEnv(t, 3)
+	banID, _ := e.ban(t)
+	p, err := e.propose(e.admin[0], banID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 500 ns after expires_at is the same microsecond, so the proposal has not expired.
+	e.repo.clock = func() time.Time { return p.ExpiresAt.Add(500 * time.Nanosecond) }
+	ctx := context.Background()
+	open, err := e.repo.ListForViewer(ctx, e.group, e.admin[1], false, 10)
+	if err != nil || len(open) != 1 || open[0].Proposal.Status != models.GroupProposalOpen {
+		t.Fatalf("open list = %+v err=%v", open, err)
+	}
+	closed, err := e.repo.ListForViewer(ctx, e.group, e.admin[1], true, 10)
+	if err != nil || len(closed) != 0 {
+		t.Fatalf("closed list = %+v err=%v", closed, err)
+	}
+	v, err := e.repo.GetForViewer(ctx, e.group, p.ID, e.admin[1])
+	if err != nil || v.Proposal.Status != models.GroupProposalOpen {
+		t.Fatalf("v=%+v err=%v", v, err)
+	}
+	// One microsecond later it has.
+	e.repo.clock = func() time.Time { return p.ExpiresAt.Add(time.Microsecond + 500*time.Nanosecond) }
+	if open, err = e.repo.ListForViewer(ctx, e.group, e.admin[1], false, 10); err != nil || len(open) != 0 {
+		t.Fatalf("open list after expiry = %+v err=%v", open, err)
+	}
+	closed, err = e.repo.ListForViewer(ctx, e.group, e.admin[1], true, 10)
+	if err != nil || len(closed) != 1 || closed[0].Proposal.Status != models.GroupProposalExpired {
+		t.Fatalf("closed list after expiry = %+v err=%v", closed, err)
+	}
+}
+
+func TestProposal_ReopenDoesNotLockTheTargetOrIneligibleAdmins(t *testing.T) {
+	e := newPropEnv(t, 4)
 	target := e.admin[2]
+	blocked := e.admin[3]
+	if _, err := e.db.ExecContext(context.Background(), "UPDATE users SET is_blocked = TRUE WHERE id = ?", blocked); err != nil {
+		t.Fatal(err)
+	}
 	a := e.register(&testAction{name: "test_reopen_target", targetUser: &target})
 	p, err := e.create(e.admin[0], a)
 	if err != nil {
@@ -1483,11 +1560,12 @@ func TestProposal_ReopenDoesNotLockTheTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback() }()
-	if err := LockUsersTx(ctx, holder, target); err != nil {
+	if err := LockUsersTx(ctx, holder, target, blocked); err != nil {
 		t.Fatal(err)
 	}
 
-	// The caller holds the group, the proposal and V's users locks; the target's row is held elsewhere.
+	// The caller holds the group, the proposal and V's users locks; the target's row and the
+	// platform-blocked admin's row are held elsewhere.
 	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	err = e.db.TransactionWithRetry(tctx, func(tx *sql.Tx) error {
@@ -1508,7 +1586,7 @@ func TestProposal_ReopenDoesNotLockTheTarget(t *testing.T) {
 	key := "proposal_vote:" + p.ID + ":2"
 	for i, id := range e.admin {
 		want := 1
-		if id == target {
+		if id == target || id == blocked {
 			want = 0
 		}
 		if n := e.count(t, "SELECT COUNT(*) FROM email_notifications WHERE dedupe_key = ? AND user_id = ?", key, id); n != want {

@@ -168,7 +168,8 @@ type ProposalRepository struct {
 	loss    LostKeyCalculator
 	freeze  GroupFreezeChecker
 
-	now func() time.Time
+	// clock is injected by tests; read it through now.
+	clock func() time.Time
 	// afterLookup is a test hook the engine calls after its unlocked reads, before the transaction.
 	afterLookup func(attempt int)
 }
@@ -181,7 +182,7 @@ func NewProposalRepository(db *DB, users *UserRepository, history *GroupHistoryR
 		actions: map[string]ProposalAction{},
 		loss:    noLossCalculator{},
 		freeze:  neverFrozen{},
-		now:     func() time.Time { return time.Now().UTC() },
+		clock:   func() time.Time { return time.Now().UTC() },
 	}
 	r.Register(&unbanMemberAction{r: r})
 	return r
@@ -368,6 +369,12 @@ func nullIfEmpty(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// now returns the clock truncated to microseconds, the precision of the TIMESTAMP(6) columns,
+// so a SQL comparison and an in-memory one with the same instant always agree.
+func (r *ProposalRepository) now() time.Time {
+	return r.clock().Truncate(time.Microsecond)
 }
 
 func (r *ProposalRepository) expired(p *models.GroupProposal) bool {

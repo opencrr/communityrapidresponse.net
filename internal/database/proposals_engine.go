@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -555,9 +556,8 @@ func (r *ProposalRepository) evaluateTx(ctx context.Context, tx *sql.Tx, p *mode
 // Reopen, re-evaluate
 
 // ReopenTx reopens an open proposal for votes and queues vote_needed notices to V. The caller
-// holds the group lock, the proposal lock and the users locks of V. Finding V reads the users
-// rows of the group's other is_admin members with a shared lock, so the caller holds those too
-// when any admin outside V is not eligible; it never reads the target user's row.
+// holds the group lock, the proposal lock and the users locks of V. It never waits for a users
+// row outside V; see votingAdminsTx.
 func (r *ProposalRepository) ReopenTx(ctx context.Context, tx *sql.Tx, proposalID string, reason ReopenReason) error {
 	p, err := loadProposal(ctx, tx, proposalID, true)
 	if err != nil {
@@ -593,14 +593,42 @@ func (r *ProposalRepository) ReopenTx(ctx context.Context, tx *sql.Tx, proposalI
 	return r.auditTx(ctx, tx, p, models.AuditActionGroupProposalReopened, nil, p.Status, "")
 }
 
-// votingAdminsTx returns V for the proposal: its group's eligible admins without its target user.
-// The target is left out before the users join, so its users row is neither read nor locked.
+// votingAdminsTx returns V for the proposal: its group's eligible admins without its target
+// user, sorted. The caller holds the group lock and the users locks of V.
+//
+// It reads the group's is_admin, unbanned members other than the target with a shared lock,
+// then their users rows with a shared lock that skips rows locked by another transaction.
+// The caller's own locks never conflict, so every member of V is read; a row another
+// transaction holds cannot be in V, and is skipped instead of waited for. The target's users
+// row is never read.
 func votingAdminsTx(ctx context.Context, tx *sql.Tx, p *models.GroupProposal) ([]string, error) {
-	if p.TargetUserID == nil {
-		return EligibleAdminsTx(ctx, tx, p.GroupID)
+	query := `SELECT gm.user_id FROM group_members gm
+		LEFT JOIN group_blocked_users gbu ON gbu.group_id = gm.group_id AND gbu.user_id = gm.user_id
+		WHERE gm.group_id = ? AND gm.is_admin = TRUE AND gbu.id IS NULL`
+	args := []any{p.GroupID}
+	if p.TargetUserID != nil {
+		query += ` AND gm.user_id <> ?`
+		args = append(args, *p.TargetUserID)
 	}
-	return queryIDs(ctx, tx, eligibleAdminsSelect+` AND gm.user_id <> ? ORDER BY gm.user_id LOCK IN SHARE MODE`,
-		p.GroupID, *p.TargetUserID)
+	candidates, err := queryIDs(ctx, tx, query+` ORDER BY gm.user_id LOCK IN SHARE MODE`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("reading admin members: %w", err)
+	}
+	if len(candidates) == 0 {
+		return []string{}, nil
+	}
+	args = make([]any, len(candidates))
+	for i, id := range candidates {
+		args[i] = id
+	}
+	ids, err := queryIDs(ctx, tx, `SELECT id FROM users
+		WHERE id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(candidates)), ",")+`)
+		  AND is_blocked = FALSE AND deleted_at IS NULL AND is_superuser = FALSE
+		ORDER BY id LOCK IN SHARE MODE SKIP LOCKED`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("reading voting admins: %w", err)
+	}
+	return ids, nil
 }
 
 // ReevaluateGroupTx evaluates each proposal with byApproval = false after the group's admins

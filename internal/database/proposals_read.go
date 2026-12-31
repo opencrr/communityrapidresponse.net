@@ -2,6 +2,8 @@ package database
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -96,6 +98,8 @@ func (r *ProposalRepository) GetForViewer(ctx context.Context, groupID, proposal
 	return r.buildView(ctx, p, viewerID, r.now())
 }
 
+// displayName is the user's username, or "Deleted account" for a NULL ID, a soft-deleted
+// account, or one hard-deleted after the proposal or vote row was read.
 func (r *ProposalRepository) displayName(ctx context.Context, userID *string) (string, error) {
 	if userID == nil {
 		return deletedAccountName, nil
@@ -103,6 +107,9 @@ func (r *ProposalRepository) displayName(ctx context.Context, userID *string) (s
 	var username string
 	var deleted bool
 	err := r.db.QueryRowContext(ctx, `SELECT username, deleted_at IS NOT NULL FROM users WHERE id = ?`, *userID).Scan(&username, &deleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return deletedAccountName, nil
+	}
 	if err != nil {
 		return "", err
 	}
