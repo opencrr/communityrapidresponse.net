@@ -336,7 +336,7 @@ func TestGroupRepository_BlockGroupTx(t *testing.T) {
 		c = createConnectionTestGroup(t, db, "TxBG C "+tag, user, region)
 		connID = formTestConnection(t, db, a, b, c)
 		t.Cleanup(func() {
-			cleanupConnectionTest(t, db, []string{a, b, c}, []string{user}, []string{region}, []string{connID})
+			txCleanup(t, db, []string{a, b, c}, []string{user}, []string{region}, []string{connID})
 		})
 		return
 	}
@@ -371,7 +371,7 @@ func TestGroupRepository_BlockGroupTx(t *testing.T) {
 			a := createConnectionTestGroup(t, db, "TxBP A "+tag, user, region)
 			b := createConnectionTestGroup(t, db, "TxBP B "+tag, user, region)
 			t.Cleanup(func() {
-				cleanupConnectionTest(t, db, []string{a, b}, []string{user}, []string{region}, nil)
+				txCleanup(t, db, []string{a, b}, []string{user}, []string{region}, nil)
 			})
 			proposal, err := NewConnectionRepository(db).ProposeConnection(ctx, a, &models.ProposeConnectionRequest{GroupIDs: []string{b}})
 			if err != nil {
@@ -428,7 +428,7 @@ func TestGroupRepository_UnblockGroupTx(t *testing.T) {
 	a := createConnectionTestGroup(t, db, "TxUG A "+tag, user, region)
 	b := createConnectionTestGroup(t, db, "TxUG B "+tag, user, region)
 	t.Cleanup(func() {
-		cleanupConnectionTest(t, db, []string{a, b}, []string{user}, []string{region}, nil)
+		txCleanup(t, db, []string{a, b}, []string{user}, []string{region}, nil)
 	})
 	if err := repo.BlockGroup(ctx, a, b); err != nil {
 		t.Fatalf("BlockGroup failed: %v", err)
@@ -478,7 +478,7 @@ func TestConnectionRepository_LeaveConnectionTx(t *testing.T) {
 	b := createConnectionTestGroup(t, db, "TxLV B "+tag, user, region)
 	connID := formTestConnection(t, db, a, b)
 	t.Cleanup(func() {
-		cleanupConnectionTest(t, db, []string{a, b}, []string{user}, []string{region}, []string{connID})
+		txCleanup(t, db, []string{a, b}, []string{user}, []string{region}, []string{connID})
 	})
 	connections := func() int { return txCount(t, db, "SELECT COUNT(*) FROM connections WHERE id = ?", connID) }
 	members := func() int {
@@ -609,7 +609,7 @@ func TestGroupRepository_BlockGroupTx_ConnectionLockOrder(t *testing.T) {
 	sort.Strings(ids)
 	connA, connB := ids[0], ids[1]
 	t.Cleanup(func() {
-		cleanupConnectionTest(t, db, []string{blocker, blocked}, []string{user}, []string{region}, []string{connA, connB})
+		txCleanup(t, db, []string{blocker, blocked}, []string{user}, []string{region}, []string{connA, connB})
 	})
 	for _, c := range []string{connA, connB} {
 		if _, err := db.ExecContext(ctx, "INSERT INTO connections (id, name) VALUES (?, ?)", c, "lock order "+tag); err != nil {
@@ -650,6 +650,18 @@ func TestGroupRepository_BlockGroupTx_ConnectionLockOrder(t *testing.T) {
 		t.Fatalf("connection id: %v", err)
 	}
 	blockErr := make(chan error, 1)
+	blockDone := false
+	// Registered after tx2's rollback so it runs first: release A so a failed
+	// assertion does not leave tx2 waiting out the lock timeout.
+	defer func() {
+		_ = holder.Rollback()
+		if !blockDone {
+			select {
+			case <-blockErr:
+			case <-time.After(10 * time.Second):
+			}
+		}
+	}()
 	go func() { blockErr <- repo.BlockGroupTx(ctx, tx2, blocker, blocked) }()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -665,6 +677,7 @@ func TestGroupRepository_BlockGroupTx_ConnectionLockOrder(t *testing.T) {
 		}
 		select {
 		case err := <-blockErr:
+			blockDone = true
 			t.Fatalf("BlockGroupTx returned before waiting on A: %v", err)
 		default:
 		}
@@ -692,6 +705,7 @@ func TestGroupRepository_BlockGroupTx_ConnectionLockOrder(t *testing.T) {
 	}
 	select {
 	case err := <-blockErr:
+		blockDone = true
 		if err != nil {
 			t.Fatalf("BlockGroupTx failed after A was released: %v", err)
 		}
@@ -703,5 +717,37 @@ func TestGroupRepository_BlockGroupTx_ConnectionLockOrder(t *testing.T) {
 	}
 	if v, err := repo.IsGroupBlocked(ctx, blocker, blocked); err != nil || !v {
 		t.Fatalf("expected the block to exist, got %v, %v", v, err)
+	}
+}
+
+// txCleanup removes only the fixtures a test created. Unlike cleanupConnectionTest it
+// leaves other tests' formation proposals that have no connection alone.
+func txCleanup(t *testing.T, db *DB, groupIDs, userIDs, regionIDs, connectionIDs []string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, g := range groupIDs {
+		_, _ = db.ExecContext(ctx, "DELETE FROM connection_proposals WHERE id IN (SELECT proposal_id FROM connection_proposal_groups WHERE group_id = ?)", g)
+	}
+	for _, connID := range connectionIDs {
+		_, _ = db.ExecContext(ctx, "DELETE FROM signal_groups WHERE connection_id = ?", connID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM connection_chat_proposal_votes WHERE proposal_id IN (SELECT id FROM connection_chat_proposals WHERE connection_id = ?)", connID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM connection_chat_proposals WHERE connection_id = ?", connID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM connection_proposal_groups WHERE proposal_id IN (SELECT id FROM connection_proposals WHERE connection_id = ?)", connID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM connection_proposals WHERE connection_id = ?", connID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM connection_members WHERE connection_id = ?", connID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM connections WHERE id = ?", connID)
+	}
+	for _, groupID := range groupIDs {
+		_, _ = db.ExecContext(ctx, "DELETE FROM group_blocks WHERE blocker_group_id = ? OR blocked_group_id = ?", groupID, groupID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM group_topic_tags WHERE group_id = ?", groupID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM group_regions WHERE group_id = ?", groupID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM group_members WHERE group_id = ?", groupID)
+		_, _ = db.ExecContext(ctx, "DELETE FROM `groups` WHERE id = ?", groupID)
+	}
+	for _, regionID := range regionIDs {
+		_, _ = db.ExecContext(ctx, "DELETE FROM geographic_regions WHERE id = ?", regionID)
+	}
+	for _, userID := range userIDs {
+		_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", userID)
 	}
 }
