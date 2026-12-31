@@ -69,12 +69,12 @@ func countKeys(t *testing.T, db *DB, secretID, userID string) int {
 }
 
 type versionFixture struct {
-	db      *DB
-	repo    *EncryptedSecretRepository
+	db       *DB
+	repo     *EncryptedSecretRepository
 	u1, u2   *models.User
 	regionID string
 	groupID  string
-	secret  *models.EncryptedSecret
+	secret   *models.EncryptedSecret
 }
 
 // newVersionFixture creates two users with encryption keys, a signal group and a secret with
@@ -319,6 +319,11 @@ func TestEncryptedSecretVersions_RevocationCoversEveryVersion(t *testing.T) {
 		if _, err := f.db.ExecContext(ctx, "UPDATE signal_groups SET region_id = NULL, owner_group_id = ? WHERE id = ?", g.ID, f.groupID); err != nil {
 			t.Fatalf("cannot attach signal group to an owner group: %v", err)
 		}
+		// Start with no row flagged, so the revocation's own flagging is what is observed.
+		if _, err := f.db.ExecContext(ctx, "UPDATE encrypted_secret_keys SET group_rotation_pending = FALSE WHERE secret_id = ?", f.secret.ID); err != nil {
+			t.Fatal(err)
+		}
+		rev1, rev2 := keyRevision(t, f.db, f.secret.ID, 1, f.u1.ID), keyRevision(t, f.db, f.secret.ID, 2, f.u1.ID)
 		if err := f.db.Transaction(ctx, func(tx *sql.Tx) error {
 			return f.repo.RevokeGroupSecretKeysForUser(ctx, tx, g.ID, f.u2.ID)
 		}); err != nil {
@@ -329,6 +334,19 @@ func TestEncryptedSecretVersions_RevocationCoversEveryVersion(t *testing.T) {
 		}
 		if n := countKeys(t, f.db, f.secret.ID, f.u1.ID); n != 2 {
 			t.Errorf("want the other user's keys in both versions kept, got %d", n)
+		}
+		// The survivor's rows in both versions are flagged for rotation, and the flag takes no revision.
+		var flagged int
+		if err := f.db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ? AND version IN (1, 2) AND group_rotation_pending = TRUE",
+			f.secret.ID, f.u1.ID).Scan(&flagged); err != nil {
+			t.Fatal(err)
+		}
+		if flagged != 2 {
+			t.Errorf("want the survivor's rows in both versions flagged, got %d", flagged)
+		}
+		if got1, got2 := keyRevision(t, f.db, f.secret.ID, 1, f.u1.ID), keyRevision(t, f.db, f.secret.ID, 2, f.u1.ID); got1 != rev1 || got2 != rev2 {
+			t.Errorf("flagging changed revisions: v1 %d->%d, v2 %d->%d", rev1, got1, rev2, got2)
 		}
 	})
 
@@ -420,6 +438,16 @@ func TestEncryptedSecretVersions_ReadersUseCurrentVersionOnly(t *testing.T) {
 	}
 	if shared, err := f.repo.GetUsersWithSharedSecrets(ctx, f.u1.ID); err != nil || len(shared) != 1 || shared[0] != f.u2.ID {
 		t.Errorf("GetUsersWithSharedSecrets = %v, %v", shared, err)
+	}
+	// A user holding a key only in the candidate shares nothing, as a peer or as the caller.
+	u3 := encCreateUser(t, f.db, "vread3_"+uuid.New().String()[:6])
+	t.Cleanup(func() { _, _ = f.db.ExecContext(ctx, "DELETE FROM users WHERE id = ?", u3.ID) })
+	insertSecretKey(t, f.db, id, 2, u3.ID, "cand_dek_u3", false)
+	if shared, err := f.repo.GetUsersWithSharedSecrets(ctx, f.u1.ID); err != nil || len(shared) != 1 || shared[0] != f.u2.ID {
+		t.Errorf("GetUsersWithSharedSecrets(u1) = %v, %v; want only u2", shared, err)
+	}
+	if shared, err := f.repo.GetUsersWithSharedSecrets(ctx, u3.ID); err != nil || len(shared) != 0 {
+		t.Errorf("GetUsersWithSharedSecrets(candidate-only user) = %v, %v; want none", shared, err)
 	}
 	if pr, err := f.repo.GetPendingRekeys(ctx, f.u1.ID); err != nil || len(pr) != 0 {
 		t.Errorf("GetPendingRekeys = %v, %v; want none", pr, err)
@@ -576,6 +604,10 @@ func TestEncryptedSecretVersions_RotationMetadata(t *testing.T) {
 	}
 	cb0, ca0, sc0 := read()
 
+	// Seed an old updated_at so the rotation's own update of it is observable.
+	if _, err := f.db.ExecContext(ctx, "UPDATE encrypted_secrets SET updated_at = '2020-01-01 00:00:00' WHERE id = ?", f.secret.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.db.ExecContext(ctx, "UPDATE encrypted_secret_keys SET group_rotation_pending = TRUE WHERE secret_id = ?", f.secret.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -588,6 +620,11 @@ func TestEncryptedSecretVersions_RotationMetadata(t *testing.T) {
 	var updatedBy string
 	if err := f.db.QueryRowContext(ctx, "SELECT updated_by FROM encrypted_secrets WHERE id = ?", f.secret.ID).Scan(&updatedBy); err != nil || updatedBy != f.u2.ID {
 		t.Errorf("updated_by = %q, %v; want the rotating user", updatedBy, err)
+	}
+	var advanced bool
+	if err := f.db.QueryRowContext(ctx,
+		"SELECT updated_at > '2020-01-01 00:00:00' FROM encrypted_secrets WHERE id = ?", f.secret.ID).Scan(&advanced); err != nil || !advanced {
+		t.Errorf("rotation should advance updated_at past the seeded value: %v, %v", advanced, err)
 	}
 	cb1, ca1, sc1 := read()
 	if cb1 != cb0 || ca1 != ca0 || sc1 != sc0 {

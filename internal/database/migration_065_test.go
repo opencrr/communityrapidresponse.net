@@ -44,7 +44,8 @@ func TestMigration065_UpDown(t *testing.T) {
 	}
 	const tail = " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
 
-	// setup builds the pre-065 tables with two secrets and three keys.
+	// setup builds the pre-065 tables (as of 058: nullable updated_by with ON DELETE SET NULL, and
+	// group_rotation_pending from 051) with three secrets, one with no updater, and three keys.
 	setup := func() (u1, u2 string) {
 		t.Helper()
 		drop()
@@ -61,9 +62,9 @@ func TestMigration065_UpDown(t *testing.T) {
 			secret_type VARCHAR(50) NOT NULL,
 			encrypted_payload TEXT NOT NULL,
 			encryption_iv CHAR(24) NOT NULL,
-			updated_by CHAR(36) NOT NULL,
+			updated_by CHAR(36) NULL,
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE CASCADE
+			FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
 		)` + tail)
 		exec("CREATE TABLE " + tbl("encrypted_secret_keys") + ` (
 			secret_id CHAR(36) NOT NULL,
@@ -71,14 +72,16 @@ func TestMigration065_UpDown(t *testing.T) {
 			wrapped_dek TEXT NOT NULL,
 			rekey_needed BOOLEAN DEFAULT FALSE,
 			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			group_rotation_pending BOOLEAN NOT NULL DEFAULT FALSE,
 			PRIMARY KEY (secret_id, user_id),
 			FOREIGN KEY (secret_id) REFERENCES ` + tbl("encrypted_secrets") + `(id) ON DELETE CASCADE,
 			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
 			INDEX idx_rekey (rekey_needed)
 		)` + tail)
-		exec("INSERT INTO "+tbl("encrypted_secrets")+" (id, secret_type, encrypted_payload, encryption_iv, updated_by) VALUES ('s1', 'signal_invite', 'Payload-One', 'AAAAAAAAAAAAAAAAAAAAAAAA', ?)", u1)
-		exec("INSERT INTO "+tbl("encrypted_secrets")+" (id, secret_type, encrypted_payload, encryption_iv, updated_by) VALUES ('s2', 'signal_invite', 'Payload-Two', 'BBBBBBBBBBBBBBBBBBBBBBBB', ?)", u2)
-		exec("INSERT INTO "+tbl("encrypted_secret_keys")+" (secret_id, user_id, wrapped_dek) VALUES ('s1', ?, 'k1'), ('s1', ?, 'k2'), ('s2', ?, 'k3')", u1, u2, u1)
+		exec("INSERT INTO "+tbl("encrypted_secrets")+" (id, secret_type, encrypted_payload, encryption_iv, updated_by, updated_at) VALUES ('s1', 'signal_invite', 'Payload-One', 'AAAAAAAAAAAAAAAAAAAAAAAA', ?, '2024-01-02 03:04:05')", u1)
+		exec("INSERT INTO "+tbl("encrypted_secrets")+" (id, secret_type, encrypted_payload, encryption_iv, updated_by, updated_at) VALUES ('s2', 'signal_invite', 'Payload-Two', 'BBBBBBBBBBBBBBBBBBBBBBBB', ?, '2024-02-03 04:05:06')", u2)
+		exec("INSERT INTO " + tbl("encrypted_secrets") + " (id, secret_type, encrypted_payload, encryption_iv, updated_by, updated_at) VALUES ('s3', 'signal_invite', 'Payload-Three', 'cccccccccccccccccccccccc', NULL, '2024-03-04 05:06:07')")
+		exec("INSERT INTO "+tbl("encrypted_secret_keys")+" (secret_id, user_id, wrapped_dek, group_rotation_pending) VALUES ('s1', ?, 'k1', FALSE), ('s1', ?, 'k2', TRUE), ('s2', ?, 'k3', FALSE)", u1, u2, u1)
 		return u1, u2
 	}
 
@@ -115,30 +118,42 @@ func TestMigration065_UpDown(t *testing.T) {
 		return n > 0
 	}
 
+	type secretRow struct{ payload, iv, createdBy, createdAt string }
+
 	t.Run("up, down, up", func(t *testing.T) {
-		setup()
+		u1, u2 := setup()
 		run(statements(m065Up))
 
-		rows, err := conn.QueryContext(ctx, "SELECT secret_id, version, state, encrypted_payload, encryption_iv FROM "+tbl("encrypted_secret_versions")+" ORDER BY secret_id")
+		rows, err := conn.QueryContext(ctx,
+			"SELECT secret_id, version, state, encrypted_payload, encryption_iv, COALESCE(created_by, ''), DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') FROM "+tbl("encrypted_secret_versions")+" ORDER BY secret_id")
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := map[string]string{"s1": "Payload-One", "s2": "Payload-Two"}
+		want := map[string]secretRow{
+			"s1": {"Payload-One", "AAAAAAAAAAAAAAAAAAAAAAAA", u1, "2024-01-02 03:04:05"},
+			"s2": {"Payload-Two", "BBBBBBBBBBBBBBBBBBBBBBBB", u2, "2024-02-03 04:05:06"},
+			"s3": {"Payload-Three", "cccccccccccccccccccccccc", "", "2024-03-04 05:06:07"},
+		}
 		got := 0
 		for rows.Next() {
-			var id, state, payload, iv string
+			var id, state string
+			var r secretRow
 			var version int
-			if err := rows.Scan(&id, &version, &state, &payload, &iv); err != nil {
+			if err := rows.Scan(&id, &version, &state, &r.payload, &r.iv, &r.createdBy, &r.createdAt); err != nil {
 				t.Fatal(err)
 			}
-			if version != 1 || state != "current" || payload != want[id] {
-				t.Errorf("version row %s: v%d %s %q", id, version, state, payload)
+			if version != 1 || state != "current" || r != want[id] {
+				t.Errorf("version row %s: v%d %s %+v; want %+v", id, version, state, r, want[id])
 			}
 			got++
 		}
 		_ = rows.Close()
-		if got != 2 {
-			t.Fatalf("want 2 version rows, got %d", got)
+		if got != 3 {
+			t.Fatalf("want 3 version rows, got %d", got)
+		}
+		var pending int
+		if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+tbl("encrypted_secret_keys")+" WHERE group_rotation_pending = TRUE AND secret_id = 's1' AND user_id = ?", u2).Scan(&pending); err != nil || pending != 1 {
+			t.Errorf("group_rotation_pending not kept by up: %d, %v", pending, err)
 		}
 
 		krows, err := conn.QueryContext(ctx, "SELECT version, wrap_revision, recipient_key_version FROM "+tbl("encrypted_secret_keys"))
@@ -174,9 +189,13 @@ func TestMigration065_UpDown(t *testing.T) {
 
 		run(statements(m065Down))
 
-		var payload, iv string
-		if err := conn.QueryRowContext(ctx, "SELECT encrypted_payload, encryption_iv FROM "+tbl("encrypted_secrets")+" WHERE id = 's2'").Scan(&payload, &iv); err != nil || payload != "Payload-Two" || iv != "BBBBBBBBBBBBBBBBBBBBBBBB" {
-			t.Errorf("payload not restored: %q %q %v", payload, iv, err)
+		for id, w := range want {
+			var r secretRow
+			if err := conn.QueryRowContext(ctx,
+				"SELECT encrypted_payload, encryption_iv, COALESCE(updated_by, ''), DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s') FROM "+tbl("encrypted_secrets")+" WHERE id = ?", id).
+				Scan(&r.payload, &r.iv, &r.createdBy, &r.createdAt); err != nil || r != w {
+				t.Errorf("secret %s after down = %+v (%v); want %+v", id, r, err, w)
+			}
 		}
 		var keys int
 		if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+tbl("encrypted_secret_keys")).Scan(&keys); err != nil || keys != 3 {
