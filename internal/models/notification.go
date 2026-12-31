@@ -166,6 +166,7 @@ const (
 	AuditActionGroupProposalExpired          = "group_proposal_expired"
 	AuditActionGroupProposalCancelled        = "group_proposal_cancelled"
 	AuditActionGroupProposalReopened         = "group_proposal_reopened"
+	AuditActionGroupProposalStatusChanged    = "group_proposal_status_changed"
 	AuditActionGroupProposalUnbanExecuted    = "group_proposal_unban_executed"
 	AuditActionTopicBoardPosted              = "topic_board_posted"
 	AuditActionTopicBoardRemoved             = "topic_board_removed"

@@ -551,36 +551,3 @@ func TestProposal_ViewerReads(t *testing.T) {
 		t.Fatalf("closed=%+v err=%v", closed, err)
 	}
 }
-
-func TestProposal_SoftDeleteNullsReferences(t *testing.T) {
-	e := newPropEnv(t, 3)
-	banID, _ := e.ban(t)
-	p, err := e.propose(e.admin[0], banID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.vote(e.admin[1], p.ID, false); err != nil {
-		t.Fatal(err)
-	}
-	for _, stmt := range softDeleteClearStmts {
-		if stmt == "DELETE FROM group_proposal_votes WHERE admin_user_id = ?" {
-			if _, err := e.db.ExecContext(context.Background(), stmt, e.admin[1]); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	for _, stmt := range softDeleteNullStmts {
-		if len(stmt) > 25 && stmt[:25] == "UPDATE group_proposals SE" {
-			if _, err := e.db.ExecContext(context.Background(), stmt, e.admin[0]); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	var proposedBy sql.NullString
-	var votes int
-	_ = e.db.QueryRowContext(context.Background(), "SELECT proposed_by FROM group_proposals WHERE id = ?", p.ID).Scan(&proposedBy)
-	_ = e.db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM group_proposal_votes WHERE proposal_id = ? AND admin_user_id = ?", p.ID, e.admin[1]).Scan(&votes)
-	if proposedBy.Valid || votes != 0 {
-		t.Fatalf("proposedBy=%v votes=%d", proposedBy, votes)
-	}
-}

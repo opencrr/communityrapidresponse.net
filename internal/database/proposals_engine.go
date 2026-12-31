@@ -167,13 +167,10 @@ func (r *ProposalRepository) Create(ctx context.Context, in CreateInput, confirm
 	if !ok {
 		return nil, ErrUnknownAction
 	}
-	extra, err := action.LookupUsers(ctx, in.GroupID, in.TargetID)
-	if err != nil {
-		return nil, err
-	}
 	opts := action.Options()
 	var created *models.GroupProposal
-	err = r.withLocks(ctx, lockParams{groupID: in.GroupID, callerID: in.ProposerID, extraUsers: extra, creating: true, confirm: confirm},
+	lookup := func() ([]string, error) { return action.LookupUsers(ctx, in.GroupID, in.TargetID) }
+	err := r.withLocks(ctx, lockParams{groupID: in.GroupID, callerID: in.ProposerID, lookup: lookup, creating: true, confirm: confirm},
 		func(tx *sql.Tx, st *lockedState) (error, error) {
 			created = nil
 			p, err := r.createTx(ctx, tx, st, in, action, opts)
@@ -412,7 +409,7 @@ func (r *ProposalRepository) Vote(ctx context.Context, in VoteInput, confirm fun
 			if err := r.historyTx(ctx, tx, p, histAction, &in.VoterID, true); err != nil {
 				return nil, err
 			}
-			if err := r.auditTx(ctx, tx, p, models.AuditActionGroupProposalVoted, &in.VoterID, histAction, ""); err != nil {
+			if err := r.auditTx(ctx, tx, p, models.AuditActionGroupProposalVoted, &in.VoterID, p.Status, ""); err != nil {
 				return nil, err
 			}
 			// 9. Evaluate.
@@ -422,7 +419,8 @@ func (r *ProposalRepository) Vote(ctx context.Context, in VoteInput, confirm fun
 				return nil, err
 			}
 			// 10. Loss changed.
-			if models.IsOpenGroupProposalStatus(p.Status) && !sameIDList(loss, normalizeIDs(p.PredictedLossChatIDs)) {
+			oldLoss := normalizeIDs(p.PredictedLossChatIDs)
+			if models.IsOpenGroupProposalStatus(p.Status) && !sameIDList(loss, oldLoss) {
 				if _, err := tx.ExecContext(ctx, `UPDATE group_proposals SET predicted_loss_chat_ids = ? WHERE id = ?`,
 					encodeIDs(loss), p.ID); err != nil {
 					return nil, fmt.Errorf("storing predicted loss: %w", err)
@@ -435,7 +433,8 @@ func (r *ProposalRepository) Vote(ctx context.Context, in VoteInput, confirm fun
 					}
 					stopped := false
 					for _, v := range votes {
-						if v.Approve && containsID(sets.Voting, v.AdminUserID) && !v.GivenWhileFrozen && !covers(v.Acknowledged, loss) {
+						if v.Approve && containsID(sets.Voting, v.AdminUserID) && !v.GivenWhileFrozen &&
+							covers(v.Acknowledged, oldLoss) && !covers(v.Acknowledged, loss) {
 							stopped = true
 						}
 					}

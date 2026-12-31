@@ -382,7 +382,7 @@ type lockParams struct {
 	groupID    string
 	proposalID string // empty when creating
 	callerID   string
-	extraUsers []string // from LookupUsers when creating
+	lookup     func() ([]string, error) // the action's LookupUsers when creating; rerun on every attempt
 	creating   bool
 	confirm    func(*LockedUserAuth) error
 }
@@ -404,7 +404,13 @@ func (r *ProposalRepository) withLocks(ctx context.Context, lp lockParams,
 		}
 		userIDs := append([]string{}, adminIDs...)
 		userIDs = append(userIDs, lp.callerID)
-		userIDs = append(userIDs, lp.extraUsers...)
+		if lp.lookup != nil {
+			extra, err := lp.lookup()
+			if err != nil {
+				return err
+			}
+			userIDs = append(userIDs, extra...)
+		}
 		if lp.proposalID != "" {
 			pre, err := loadProposal(ctx, r.db, lp.proposalID, false)
 			if err != nil {
