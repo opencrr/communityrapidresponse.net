@@ -171,8 +171,16 @@ func (r *MeshtasticChannelRepository) Update(ctx context.Context, id string, nam
 
 // Deactivate marks a meshtastic channel as inactive (soft delete)
 func (r *MeshtasticChannelRepository) Deactivate(ctx context.Context, id string) error {
+	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
+		return r.DeactivateTx(ctx, tx, id)
+	})
+}
+
+// DeactivateTx marks a meshtastic channel as inactive on tx. It is a no-op for an unknown ID.
+// The caller holds the locks docs/LOCKING.md requires and runs no non-locking read in the transaction before calling it.
+func (r *MeshtasticChannelRepository) DeactivateTx(ctx context.Context, tx *sql.Tx, id string) error {
 	query := `UPDATE meshtastic_channels SET is_active = FALSE WHERE id = ?`
-	_, err := r.db.ExecContext(ctx, query, id)
+	_, err := tx.ExecContext(ctx, query, id)
 	return err
 }
 

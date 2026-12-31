@@ -780,26 +780,35 @@ func removeGroupFromConnectionTx(ctx context.Context, tx *sql.Tx, db *DB, connec
 // LeaveConnection removes a group from a connection. If only 1 or 0 remain, the connection is deleted.
 func (r *ConnectionRepository) LeaveConnection(ctx context.Context, connectionID, groupID string) error {
 	return r.db.Transaction(ctx, func(tx *sql.Tx) error {
-		// Lock the connection before any plain read fixes the REPEATABLE READ snapshot.
-		if _, err := tx.ExecContext(ctx, "SELECT id FROM connections WHERE id = ? FOR UPDATE", connectionID); err != nil {
-			return fmt.Errorf("lock connection: %w", err)
-		}
-
-		// Verify membership
-		var memberCount int
-		err := tx.QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM connection_members WHERE connection_id = ? AND group_id = ?",
-			connectionID, groupID,
-		).Scan(&memberCount)
-		if err != nil {
-			return fmt.Errorf("check membership: %w", err)
-		}
-		if memberCount == 0 {
-			return ErrNotConnectionMember
-		}
-
-		return removeGroupFromConnectionTx(ctx, tx, r.db, connectionID, groupID)
+		return r.LeaveConnectionTx(ctx, tx, connectionID, groupID)
 	})
+}
+
+// LeaveConnectionTx removes a group from a connection on tx. If only 1 or 0
+// remain, the connection is deleted. It returns ErrNotConnectionMember when the
+// group is not a member.
+// The caller holds the locks docs/LOCKING.md requires and runs no non-locking read in the transaction before calling it.
+// The caller locks the group, then the connection.
+func (r *ConnectionRepository) LeaveConnectionTx(ctx context.Context, tx *sql.Tx, connectionID, groupID string) error {
+	// Lock the connection before any plain read fixes the REPEATABLE READ snapshot.
+	if _, err := tx.ExecContext(ctx, "SELECT id FROM connections WHERE id = ? FOR UPDATE", connectionID); err != nil {
+		return fmt.Errorf("lock connection: %w", err)
+	}
+
+	// Verify membership
+	var memberCount int
+	err := tx.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM connection_members WHERE connection_id = ? AND group_id = ?",
+		connectionID, groupID,
+	).Scan(&memberCount)
+	if err != nil {
+		return fmt.Errorf("check membership: %w", err)
+	}
+	if memberCount == 0 {
+		return ErrNotConnectionMember
+	}
+
+	return removeGroupFromConnectionTx(ctx, tx, r.db, connectionID, groupID)
 }
 
 // CheckUnanimousBlock checks if ALL other member groups in the connection have blocked the given group.
