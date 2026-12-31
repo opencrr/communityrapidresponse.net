@@ -15,6 +15,11 @@ const (
 	NotificationTypeVouchComplete        NotificationType = "vouch_complete"
 	NotificationTypeInviteLinkProposal   NotificationType = "invite_link_proposal"
 	NotificationTypeRekeyingNeeded       NotificationType = "rekeying_needed"
+	// NotificationTypeGovernanceNotice is one email to one user.
+	NotificationTypeGovernanceNotice NotificationType = "governance_notice"
+	// NotificationTypeGroupMembersNotice is a fan-out event with no user_id whose
+	// resource_id is a group ID; the worker expands it to one governance_notice per member.
+	NotificationTypeGroupMembersNotice NotificationType = "group_members_notice"
 )
 
 // NotificationStatus represents the status of a notification
@@ -38,6 +43,28 @@ type EmailNotification struct {
 	SentAt           *time.Time         `json:"sent_at,omitempty" db:"sent_at"`
 	ErrorMessage     *string            `json:"error_message,omitempty" db:"error_message"`
 	ContentHash      *string            `json:"content_hash,omitempty" db:"content_hash"`
+	DedupeKey        *string            `json:"-" db:"dedupe_key"`
+	NoticeKind       *string            `json:"-" db:"notice_kind"`
+	Attempts         int                `json:"-" db:"attempts"`
+	LastAttemptAt    *time.Time         `json:"-" db:"last_attempt_at"`
+}
+
+// GovernanceNoticeKind names the sentence a governance notice email carries.
+// Later tasks add their kinds next to these.
+type GovernanceNoticeKind string
+
+const (
+	GovernanceNoticeVoteNeeded  GovernanceNoticeKind = "vote_needed"
+	GovernanceNoticeGroupUpdate GovernanceNoticeKind = "group_update"
+)
+
+// IsKnownGovernanceNoticeKind reports whether k is a defined governance notice kind.
+func IsKnownGovernanceNoticeKind(k GovernanceNoticeKind) bool {
+	switch k {
+	case GovernanceNoticeVoteNeeded, GovernanceNoticeGroupUpdate:
+		return true
+	}
+	return false
 }
 
 // AuditLog represents an audit log entry

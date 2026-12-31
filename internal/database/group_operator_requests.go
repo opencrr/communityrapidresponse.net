@@ -29,6 +29,12 @@ func NewGroupOperatorRequestRepository(db *DB) *GroupOperatorRequestRepository {
 	return &GroupOperatorRequestRepository{db: db}
 }
 
+// PurgeClosedOlderThan deletes closed requests whose closed_at is older than now minus age,
+// in batches of 1,000. Open requests are never purged.
+func (r *GroupOperatorRequestRepository) PurgeClosedOlderThan(ctx context.Context, age time.Duration) (int64, error) {
+	return purgeInBatches(ctx, r.db, `DELETE FROM group_operator_requests WHERE status = 'closed' AND closed_at < ? LIMIT ?`, time.Now().UTC().Add(-age))
+}
+
 func invalidOperatorRequest(msg string) error {
 	return fmt.Errorf("%w: %s", ErrInvalidOperatorRequest, msg)
 }

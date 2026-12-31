@@ -754,6 +754,31 @@ func (r *GroupRepository) AddMember(ctx context.Context, groupID, userID string,
 	})
 }
 
+// NoticeRecipientIDs returns the IDs of the group's members whose account is neither
+// blocked nor deleted, sorted ascending. A group that no longer exists has none.
+func (r *GroupRepository) NoticeRecipientIDs(ctx context.Context, groupID string) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT gm.user_id
+		FROM group_members gm
+		JOIN users u ON u.id = gm.user_id
+		WHERE gm.group_id = ? AND u.is_blocked = FALSE AND u.deleted_at IS NULL
+		ORDER BY gm.user_id ASC`, groupID)
+	if err != nil {
+		return nil, fmt.Errorf("listing notice recipients: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // RemoveMember removes a user from a group and revokes their encrypted secret keys.
 // It also cancels the user's pending invitations from this group and revokes their invite links.
 func (r *GroupRepository) RemoveMember(ctx context.Context, groupID, userID string) error {
