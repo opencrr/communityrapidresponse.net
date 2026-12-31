@@ -131,6 +131,7 @@ const (
 	AuditActionGroupResourceDeleted          = "group_resource_deleted"
 	AuditActionGroupBlocked                  = "group_blocked"
 	AuditActionGroupUnblocked                = "group_unblocked"
+	AuditActionGroupOperatorRequestCreated   = "group_operator_request_created"
 	AuditActionTopicBoardPosted              = "topic_board_posted"
 	AuditActionTopicBoardRemoved             = "topic_board_removed"
 
