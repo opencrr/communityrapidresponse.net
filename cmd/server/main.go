@@ -280,6 +280,9 @@ func main() {
 	// Wire status cache to handlers for immediate cache eviction on privilege changes
 	adminHandler.SetStatusCache(statusCache)
 	verificationHandler.SetStatusCache(statusCache)
+	if cfg.RateLimit.Enabled {
+		verificationHandler.SetWrongCodeLimiter(services.NewWrongCodeLimiter(10, 24*time.Hour, time.Now))
+	}
 
 	// Wire JWT auth to verification handler for issuing fresh tokens after postcard verification
 	verificationHandler.SetJWTAuth(jwtAuth, cfg.Server.SecureCookies)

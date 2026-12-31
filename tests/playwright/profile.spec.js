@@ -33,6 +33,6 @@ test.describe('Profile', () => {
     test('shows delete account warning', async ({ page }) => {
         await apiLogin(page, 'alice@test.com');
         await page.goto('/profile');
-        await expect(page.getByText('permanently remove all your data')).toBeVisible();
+        await expect(page.getByText('group memberships')).toBeVisible();
     });
 });
