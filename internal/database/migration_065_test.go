@@ -29,12 +29,12 @@ func TestMigration065_UpDown(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 
 	tbl := func(n string) string { return m065Pre + n }
+	// drop runs on the pool, not conn: t.Cleanup runs after the deferred conn.Close.
 	drop := func() {
-		_, _ = conn.ExecContext(ctx, "DROP TEMPORARY TABLE IF EXISTS migration_065_check")
 		for _, n := range []string{"encrypted_secret_keys", "encrypted_secret_versions", "encrypted_secrets", "user_encryption_keys"} {
-			_, _ = conn.ExecContext(ctx, "DROP TABLE IF EXISTS "+tbl(n))
+			_, _ = db.ExecContext(ctx, "DROP TABLE IF EXISTS "+tbl(n))
 		}
-		_, _ = conn.ExecContext(ctx, "DROP SEQUENCE IF EXISTS "+tbl("wrap_revision_seq"))
+		_, _ = db.ExecContext(ctx, "DROP SEQUENCE IF EXISTS "+tbl("wrap_revision_seq"))
 	}
 	exec := func(q string, args ...any) {
 		t.Helper()
@@ -53,7 +53,7 @@ func TestMigration065_UpDown(t *testing.T) {
 			drop()
 			_, _ = db.ExecContext(ctx, "DELETE FROM users WHERE id IN (?, ?)", u1, u2)
 		})
-		exec("CREATE TABLE " + tbl("user_encryption_keys") + " (user_id CHAR(36) PRIMARY KEY, FOREIGN KEY (user_id) REFERENCES users(id))" + tail)
+		exec("CREATE TABLE " + tbl("user_encryption_keys") + " (user_id CHAR(36) PRIMARY KEY, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)" + tail)
 		exec("CREATE TABLE " + tbl("encrypted_secrets") + ` (
 			id CHAR(36) PRIMARY KEY,
 			secret_type VARCHAR(50) NOT NULL,
@@ -61,7 +61,7 @@ func TestMigration065_UpDown(t *testing.T) {
 			encryption_iv CHAR(24) NOT NULL,
 			updated_by CHAR(36) NOT NULL,
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			FOREIGN KEY (updated_by) REFERENCES users(id)
+			FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE CASCADE
 		)` + tail)
 		exec("CREATE TABLE " + tbl("encrypted_secret_keys") + ` (
 			secret_id CHAR(36) NOT NULL,
