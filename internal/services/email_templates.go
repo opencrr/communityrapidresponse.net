@@ -43,6 +43,8 @@ func (t *EmailTemplates) Build(n *models.EmailNotification, data *TemplateData) 
 		return t.buildVouchComplete(data)
 	case models.NotificationTypeRekeyingNeeded:
 		return t.buildRekeyingNeeded(data)
+	case models.NotificationTypeGovernanceNotice:
+		return t.buildGovernanceNotice(n, data)
 	default:
 		return t.buildGeneric(n, data)
 	}
@@ -248,6 +250,60 @@ Re-keying happens automatically when you log in - no manual action is required.
 </body>
 </html>`,
 		html.EscapeString(t.loginURL),
+		html.EscapeString(t.appName))
+
+	return &EmailMessage{
+		To:          data.UserEmail,
+		Subject:     subject,
+		TextContent: textContent,
+		HTMLContent: htmlContent,
+	}
+}
+
+// governanceNoticeSentences holds the sentence for each governance notice kind.
+// Later tasks add a line each.
+var governanceNoticeSentences = map[models.GovernanceNoticeKind]string{
+	models.GovernanceNoticeVoteNeeded:  "A proposal in one of your groups needs your vote.",
+	models.GovernanceNoticeGroupUpdate: "There is an update in one of your groups.",
+}
+
+// buildGovernanceNotice generates the email for a governance notice. It reads only the kind.
+// SECURITY: The email never names a group, user, reason, URL, title or description.
+func (t *EmailTemplates) buildGovernanceNotice(n *models.EmailNotification, data *TemplateData) *EmailMessage {
+	sentence := governanceNoticeSentences[models.GovernanceNoticeGroupUpdate]
+	if n.NoticeKind != nil {
+		if s, ok := governanceNoticeSentences[models.GovernanceNoticeKind(*n.NoticeKind)]; ok {
+			sentence = s
+		}
+	}
+	subject := fmt.Sprintf("Update in one of your groups - %s", t.appName)
+	const safety = "For your safety, these emails never name the group, the people involved or the reason."
+
+	textContent := fmt.Sprintf(`%s
+
+Sign in to see the details:
+%s
+
+%s
+
+- The %s Team`,
+		sentence, t.loginURL, safety, t.appName)
+
+	htmlContent := fmt.Sprintf(`<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+<p>%s</p>
+<p>Sign in to see the details:</p>
+<p><a href="%s" style="color: #0066cc;">%s</a></p>
+<p style="color: #666; font-size: 14px;"><em>%s</em></p>
+<p>- The %s Team</p>
+</body>
+</html>`,
+		html.EscapeString(sentence),
+		html.EscapeString(t.loginURL),
+		html.EscapeString(t.loginURL),
+		html.EscapeString(safety),
 		html.EscapeString(t.appName))
 
 	return &EmailMessage{

@@ -31,15 +31,27 @@ type SecretKeyLookup interface {
 	GetUsersWithSharedSecrets(ctx context.Context, userID string) ([]string, error)
 }
 
+// GroupNoticeMemberLookup lists the users who receive a notice sent to a group's members
+type GroupNoticeMemberLookup interface {
+	NoticeRecipientIDs(ctx context.Context, groupID string) ([]string, error)
+}
+
 // NotificationWorker processes queued notifications in the background
 type NotificationWorker struct {
-	queue           NotificationQueue
-	emailService    EmailServiceInterface
-	templates       *EmailTemplates
-	userLookup      UserLookup
-	regionLookup    RegionLookup
-	secretKeyLookup SecretKeyLookup
-	cfg             *config.NotificationConfig
+	queue             NotificationQueue
+	emailService      EmailServiceInterface
+	templates         *EmailTemplates
+	userLookup        UserLookup
+	regionLookup      RegionLookup
+	secretKeyLookup   SecretKeyLookup
+	groupNoticeLookup GroupNoticeMemberLookup
+	cfg               *config.NotificationConfig
+}
+
+// SetGroupNoticeMemberLookup sets the lookup that expands group_members_notice events.
+// It must be called before Start: the worker reads it from its own goroutine.
+func (w *NotificationWorker) SetGroupNoticeMemberLookup(l GroupNoticeMemberLookup) {
+	w.groupNoticeLookup = l
 }
 
 // NewNotificationWorker creates a new NotificationWorker
@@ -143,6 +155,8 @@ func (w *NotificationWorker) processQueue(ctx context.Context) error {
 				w.fanOutInviteLinkNotification(ctx, n)
 			case models.NotificationTypeRekeyingNeeded:
 				w.fanOutRekeyingNotification(ctx, n)
+			case models.NotificationTypeGroupMembersNotice:
+				w.fanOutGroupMembersNotice(ctx, n)
 			default:
 				slog.Error("unknown fan-out event type", "notification_type", n.NotificationType)
 				_ = w.queue.Nack(ctx, n.ID, "unknown fan-out type")
@@ -257,6 +271,52 @@ func (w *NotificationWorker) fanOutRekeyingNotification(ctx context.Context, eve
 	slog.Info("re-keying fan-out complete", "rotated_user_id", rotatedUserID, "queued_count", totalQueued)
 }
 
+// fanOutGroupMembersNotice expands a group_members_notice event to one governance_notice per member
+func (w *NotificationWorker) fanOutGroupMembersNotice(ctx context.Context, event *models.EmailNotification) {
+	if event.ResourceID == nil {
+		slog.Error("group notice event missing group id", "event_id", event.ID)
+		_ = w.queue.Nack(ctx, event.ID, "missing group ID")
+		return
+	}
+	if w.groupNoticeLookup == nil {
+		slog.Error("group notice lookup not configured, cannot fan out group notice")
+		_ = w.queue.Nack(ctx, event.ID, "group notice lookup not configured")
+		return
+	}
+
+	userIDs, err := w.groupNoticeLookup.NoticeRecipientIDs(ctx, *event.ResourceID)
+	if err != nil {
+		slog.Error("failed to get group notice recipients", "event_id", event.ID, "error", err)
+		_ = appSentry.CaptureError(err, "component", "notification_worker", "operation", "fan_out_group_notice")
+		_ = w.queue.Nack(ctx, event.ID, err.Error())
+		return
+	}
+
+	for _, userID := range userIDs {
+		notification := &models.EmailNotification{
+			ID:               uuid.New().String(),
+			UserID:           userID,
+			NotificationType: models.NotificationTypeGovernanceNotice,
+			ResourceType:     event.ResourceType,
+			ResourceID:       event.ResourceID,
+			Status:           models.NotificationStatusQueued,
+			QueuedAt:         time.Now().UTC(),
+			DedupeKey:        event.DedupeKey,
+			NoticeKind:       event.NoticeKind,
+		}
+		if err := w.queue.Enqueue(ctx, notification); err != nil {
+			// A retry may queue some recipients twice; the send-time check sends each once.
+			slog.Error("failed to queue group notice", "event_id", event.ID, "user_id", userID, "error", err)
+			_ = appSentry.CaptureError(err, "component", "notification_worker", "operation", "fan_out_group_notice")
+			_ = w.queue.Nack(ctx, event.ID, err.Error())
+			return
+		}
+	}
+
+	_ = w.queue.Ack(ctx, event.ID, "")
+	slog.Info("group notice fan-out complete", "event_id", event.ID, "queued_count", len(userIDs))
+}
+
 // processNotification processes a single notification
 func (w *NotificationWorker) processNotification(ctx context.Context, n *models.EmailNotification) {
 	// Get user for email address
@@ -275,12 +335,17 @@ func (w *NotificationWorker) processNotification(ctx context.Context, n *models.
 		return
 	}
 
-	// Check rate limit at send time
-	resourceID := ""
-	if n.ResourceID != nil {
-		resourceID = *n.ResourceID
+	// Check rate limit at send time. A row with a dedupe key is limited by its key alone.
+	var recentlySent bool
+	if n.DedupeKey != nil {
+		recentlySent, err = w.queue.WasDedupeKeySentRecently(ctx, n.UserID, *n.DedupeKey, w.cfg.RateLimitDuration)
+	} else {
+		resourceID := ""
+		if n.ResourceID != nil {
+			resourceID = *n.ResourceID
+		}
+		recentlySent, err = w.queue.WasSentRecently(ctx, n.UserID, string(n.NotificationType), resourceID, w.cfg.RateLimitDuration)
 	}
-	recentlySent, err := w.queue.WasSentRecently(ctx, n.UserID, string(n.NotificationType), resourceID, w.cfg.RateLimitDuration)
 	if err != nil {
 		slog.Error("failed to check rate limit", "user_id", n.UserID, "error", err)
 		_ = w.queue.Nack(ctx, n.ID, err.Error())
@@ -308,10 +373,14 @@ func (w *NotificationWorker) processNotification(ctx context.Context, n *models.
 
 	// Content-based deduplication
 	contentHash := hashEmailContent(n.UserID, msg.Subject, msg.TextContent)
-	isDuplicate, err := w.queue.WasContentSentRecently(ctx, contentHash, w.cfg.RateLimitDuration)
-	if err != nil {
-		slog.Error("failed to check content deduplication", "notification_id", n.ID, "error", err)
-		// Continue anyway - better to potentially send a duplicate than to fail
+	isDuplicate := false
+	if n.DedupeKey == nil { // the dedupe key already named the event
+		var err error
+		isDuplicate, err = w.queue.WasContentSentRecently(ctx, contentHash, w.cfg.RateLimitDuration)
+		if err != nil {
+			slog.Error("failed to check content deduplication", "notification_id", n.ID, "error", err)
+			// Continue anyway - better to potentially send a duplicate than to fail
+		}
 	}
 	if isDuplicate {
 		slog.Info("skipping duplicate content", "user_id", n.UserID, "notification_id", n.ID)

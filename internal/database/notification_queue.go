@@ -26,8 +26,8 @@ func NewDatabaseQueue(db *DB) *DatabaseQueue {
 // Enqueue adds a notification to the queue
 func (q *DatabaseQueue) Enqueue(ctx context.Context, n *models.EmailNotification) error {
 	query := `
-		INSERT INTO email_notifications (id, user_id, notification_type, resource_type, resource_id, status, queued_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO email_notifications (id, user_id, notification_type, resource_type, resource_id, status, queued_at, dedupe_key, notice_kind)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 	// Convert empty UserID to NULL for fan-out events
 	var userID interface{}
@@ -45,6 +45,8 @@ func (q *DatabaseQueue) Enqueue(ctx context.Context, n *models.EmailNotification
 		n.ResourceID,
 		models.NotificationStatusQueued,
 		n.QueuedAt,
+		n.DedupeKey,
+		n.NoticeKind,
 	)
 	return err
 }
@@ -52,7 +54,8 @@ func (q *DatabaseQueue) Enqueue(ctx context.Context, n *models.EmailNotification
 // Dequeue retrieves pending notifications for processing
 func (q *DatabaseQueue) Dequeue(ctx context.Context, limit int) ([]*models.EmailNotification, error) {
 	query := `
-		SELECT id, user_id, notification_type, resource_type, resource_id, status, queued_at, sent_at, error_message, content_hash
+		SELECT id, user_id, notification_type, resource_type, resource_id, status, queued_at, sent_at, error_message, content_hash,
+		       dedupe_key, notice_kind, attempts, last_attempt_at
 		FROM email_notifications
 		WHERE status = ?
 		ORDER BY queued_at ASC
@@ -80,6 +83,10 @@ func (q *DatabaseQueue) Dequeue(ctx context.Context, limit int) ([]*models.Email
 			&n.SentAt,
 			&n.ErrorMessage,
 			&contentHash,
+			&n.DedupeKey,
+			&n.NoticeKind,
+			&n.Attempts,
+			&n.LastAttemptAt,
 		)
 		if err != nil {
 			return nil, err
@@ -129,10 +136,10 @@ func (q *DatabaseQueue) Ack(ctx context.Context, id string, contentHash string) 
 func (q *DatabaseQueue) Nack(ctx context.Context, id string, errorMsg string) error {
 	query := `
 		UPDATE email_notifications
-		SET status = ?, error_message = ?
+		SET status = ?, error_message = ?, attempts = attempts + 1, last_attempt_at = ?
 		WHERE id = ?
 	`
-	_, err := q.db.ExecContext(ctx, query, models.NotificationStatusFailed, errorMsg, id)
+	_, err := q.db.ExecContext(ctx, query, models.NotificationStatusFailed, errorMsg, time.Now().UTC(), id)
 	return err
 }
 
@@ -164,6 +171,44 @@ func (q *DatabaseQueue) WasSentRecently(ctx context.Context, userID, notificatio
 	}
 
 	return count > 0, nil
+}
+
+// WasDedupeKeySentRecently reports whether a row for the user with this dedupe key
+// has status 'sent' and a sent_at within the window.
+func (q *DatabaseQueue) WasDedupeKeySentRecently(ctx context.Context, userID, dedupeKey string, within time.Duration) (bool, error) {
+	cutoff := time.Now().UTC().Add(-within)
+
+	var count int
+	err := q.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM email_notifications
+		WHERE user_id = ? AND dedupe_key = ? AND status = ? AND sent_at > ?
+	`, userID, dedupeKey, models.NotificationStatusSent, cutoff).Scan(&count)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+const (
+	// GovernanceNoticeMaxAttempts is how many times a governance notice may fail before it stays failed.
+	GovernanceNoticeMaxAttempts = 5
+	// GovernanceNoticeRetryDelay is how long a failed governance notice waits before it is requeued.
+	GovernanceNoticeRetryDelay = 15 * time.Minute
+)
+
+// RequeueFailedGovernanceNotices requeues failed rows that have a dedupe key, fewer than
+// maxAttempts attempts, and a last attempt older than minAge. Other failed rows are left alone.
+func (q *DatabaseQueue) RequeueFailedGovernanceNotices(ctx context.Context, maxAttempts int, minAge time.Duration) (int64, error) {
+	cutoff := time.Now().UTC().Add(-minAge)
+	result, err := q.db.ExecContext(ctx, `
+		UPDATE email_notifications
+		SET status = ?, error_message = NULL
+		WHERE status = ? AND dedupe_key IS NOT NULL AND attempts < ? AND last_attempt_at < ?
+	`, models.NotificationStatusQueued, models.NotificationStatusFailed, maxAttempts, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 // WasContentSentRecently checks if identical email content was sent to user recently (deduplication)
