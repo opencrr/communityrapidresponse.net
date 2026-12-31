@@ -360,6 +360,37 @@ func TestRotationEligibilityQueryLocks(t *testing.T) {
 	})
 }
 
+func TestRotationEligibilityQueryLocksAdminStatus(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	g := govGroup(t, db)
+	creator := govUser(t, db, "rla_cre", "")
+	admin := govUser(t, db, "rla_adm", "")
+	govMember(t, db, g, creator, true)
+	govMember(t, db, g, admin, true)
+	_, secret := accessChat(t, db, g, models.AccessTierAdminOnly, creator, creator, admin)
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	recipients, err := rotationRecipientsTx(ctx, tx, secret.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !recipients[creator] || !recipients[admin] {
+		t.Fatalf("recipients = %v", recipients)
+	}
+	// The chat is Admins tier, so a demotion of a recipient waits for the transaction.
+	release := accessLockedUpdate(t, db, "UPDATE group_members SET is_admin = FALSE WHERE group_id = ? AND user_id = ?", g, admin)
+	release(func() {
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func mustOwner(t *testing.T, f *versionFixture) *string {
 	t.Helper()
 	var owner string
@@ -568,8 +599,9 @@ func TestRotationOmitsABlockedRecipient(t *testing.T) {
 	}
 }
 
-// accessNowait runs a NOWAIT lock query in its own transaction and rolls it back.
-func accessNowait(t *testing.T, db *DB, query string, args ...any) []string {
+// accessNowaitUsersAndKeys locks the users rows and key rows of the given people in one
+// transaction with NOWAIT, then rolls it back.
+func accessNowaitUsersAndKeys(t *testing.T, db *DB, userIDs ...string) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)
@@ -577,11 +609,14 @@ func accessNowait(t *testing.T, db *DB, query string, args ...any) []string {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	ids, err := queryIDs(ctx, tx, query, args...)
-	if err != nil {
-		t.Fatalf("%s: %v", query, err)
+	for _, u := range userIDs {
+		if ids, err := queryIDs(ctx, tx, "SELECT id FROM users WHERE id = ? FOR UPDATE NOWAIT", u); err != nil || len(ids) != 1 {
+			t.Fatalf("lock users row of %s: %v, %v", u, ids, err)
+		}
+		if ids, err := queryIDs(ctx, tx, "SELECT user_id FROM user_encryption_keys WHERE user_id = ? FOR UPDATE NOWAIT", u); err != nil || len(ids) != 1 {
+			t.Fatalf("lock key row of %s: %v, %v", u, ids, err)
+		}
 	}
-	return ids
 }
 
 func storedKeys(t *testing.T, db *DB, userIDs ...string) map[string]string {
@@ -639,10 +674,7 @@ func TestRotationWaitsForTheGroupBeforeAnyUserRow(t *testing.T) {
 	ciWaitLockWait(t, db, threadID, finished)
 
 	// Nothing of the recipients is locked yet.
-	for _, u := range []string{f.u1.ID, f.u2.ID} {
-		accessNowait(t, db, "SELECT id FROM users WHERE id = ? FOR UPDATE NOWAIT", u)
-		accessNowait(t, db, "SELECT user_id FROM user_encryption_keys WHERE user_id = ? FOR UPDATE NOWAIT", u)
-	}
+	accessNowaitUsersAndKeys(t, db, f.u1.ID, f.u2.ID)
 	if err := hold.Rollback(); err != nil {
 		t.Fatal(err)
 	}
@@ -689,21 +721,22 @@ func TestRotationOfAConnectionChatWaitsForAMemberGroup(t *testing.T) {
 	})
 	accessExec(t, db, "UPDATE encrypted_secret_keys SET group_rotation_pending = TRUE WHERE secret_id = ? AND user_id = ?", secret.ID, caller)
 
+	keys := storedKeys(t, db, caller, other)
+
 	// Only the other member group's lock is held.
 	hold := jbHoldGroupLock(t, db, b)
 	db2, threadID := ciSecondHandle(t)
 	done := make(chan error, 1)
 	finished := make(chan struct{})
 	go func() {
-		done <- NewEncryptedSecretRepository(db2).SubmitGroupRotation(ctx, secret.ID, caller, "p2", "iv_123456789012",
-			[]models.WrappedKeyEntry{{UserID: caller, WrappedDEK: "a2"}, {UserID: other, WrappedDEK: "b2"}})
+		done <- NewEncryptedSecretRepository(db2).SubmitGroupRotationChecked(ctx, secret.ID, caller, "p2", "iv_123456789012",
+			[]models.WrappedKeyEntry{{UserID: caller, WrappedDEK: "a2"}, {UserID: other, WrappedDEK: "b2"}},
+			keys)
 		close(finished)
 	}()
 	ciWaitLockWait(t, db, threadID, finished)
-	for _, u := range []string{caller, other} {
-		accessNowait(t, db, "SELECT id FROM users WHERE id = ? FOR UPDATE NOWAIT", u)
-		accessNowait(t, db, "SELECT user_id FROM user_encryption_keys WHERE user_id = ? FOR UPDATE NOWAIT", u)
-	}
+	// A third connection takes the recipient's users row and key row together.
+	accessNowaitUsersAndKeys(t, db, other)
 	if err := hold.Rollback(); err != nil {
 		t.Fatal(err)
 	}

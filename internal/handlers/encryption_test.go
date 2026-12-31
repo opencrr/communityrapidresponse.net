@@ -1866,7 +1866,7 @@ func TestEncryptionHandler_GetPublicKeys_ByConnection(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 
 	columns := []string{"user_id", "public_key"}
-	suite.keyMock.ExpectQuery("SELECT ek.user_id, ek.public_key FROM user_encryption_keys ek WHERE \\(EXISTS \\(SELECT 1 FROM connection_members cm").
+	suite.keyMock.ExpectQuery("SELECT ek.user_id, ek.public_key FROM user_encryption_keys ek INNER JOIN connections c ON c.id = \\? WHERE \\(EXISTS \\(SELECT 1 FROM connection_members cm").
 		WithArgs("conn-abc").
 		WillReturnRows(
 			sqlmock.NewRows(columns).
@@ -1962,7 +1962,7 @@ func TestEncryptionHandler_GetPublicKeys_SuperuserBypassesMembershipConnection(t
 	expectUserGetByID(suite.keyMock, "superuser-1", true)
 
 	columns := []string{"user_id", "public_key"}
-	suite.keyMock.ExpectQuery("SELECT ek.user_id, ek.public_key FROM user_encryption_keys ek WHERE \\(EXISTS \\(SELECT 1 FROM connection_members cm").
+	suite.keyMock.ExpectQuery("SELECT ek.user_id, ek.public_key FROM user_encryption_keys ek INNER JOIN connections c ON c.id = \\? WHERE \\(EXISTS \\(SELECT 1 FROM connection_members cm").
 		WithArgs("conn-any").
 		WillReturnRows(
 			sqlmock.NewRows(columns).
@@ -2050,7 +2050,7 @@ func TestEncryptionHandler_GetPublicKeys_ByConnectionUnknownLevelDefaultsAllMemb
 	// An unrecognized access_level must fall back to all_members: no admin filter,
 	// so the query must NOT contain the admin predicate. Match the base query prefix.
 	columns := []string{"user_id", "public_key"}
-	suite.keyMock.ExpectQuery("SELECT ek.user_id, ek.public_key FROM user_encryption_keys ek WHERE \\(EXISTS \\(SELECT 1 FROM connection_members cm").
+	suite.keyMock.ExpectQuery("SELECT ek.user_id, ek.public_key FROM user_encryption_keys ek INNER JOIN connections c ON c.id = \\? WHERE \\(EXISTS \\(SELECT 1 FROM connection_members cm").
 		WithArgs("conn-abc").
 		WillReturnRows(
 			sqlmock.NewRows(columns).

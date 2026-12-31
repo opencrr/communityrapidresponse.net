@@ -390,15 +390,16 @@ func (r *EncryptionKeyRepository) GetPublicKeysForDistrict(ctx context.Context, 
 
 // GetPublicKeysForGroup retrieves public keys for entitled members of a group at a specific access tier
 func (r *EncryptionKeyRepository) GetPublicKeysForGroup(ctx context.Context, groupID string, tier models.AccessTier) ([]models.PublicKeyEntry, error) {
-	predicate, err := AccessPredicateSQL(tier, "?", "ek.user_id")
+	predicate, err := AccessPredicateSQL(tier, "g.id", "ek.user_id")
 	if err != nil {
 		return nil, err
 	}
 
-	// #nosec G202 -- predicate is a constant SQL fragment from AccessPredicateSQL; all values are bound with ?
+	// #nosec G202 -- predicate is a constant SQL fragment from AccessPredicateSQL; the group ID is bound with ?
 	query := `
 		SELECT ek.user_id, ek.public_key
 		FROM user_encryption_keys ek
+		INNER JOIN ` + "`groups`" + ` g ON g.id = ?
 		WHERE ` + predicate
 	return r.queryPublicKeys(ctx, query, groupID)
 }
@@ -406,14 +407,15 @@ func (r *EncryptionKeyRepository) GetPublicKeysForGroup(ctx context.Context, gro
 // GetPublicKeysForConnection retrieves public keys for users eligible to access a connection chat.
 // level must be a models.ConnectionAccessLevel value (all_members or admin_only).
 func (r *EncryptionKeyRepository) GetPublicKeysForConnection(ctx context.Context, connID string, level string) ([]models.PublicKeyEntry, error) {
-	predicate, err := ConnectionAudienceSQL(level, "?", "ek.user_id")
+	predicate, err := ConnectionAudienceSQL(level, "c.id", "ek.user_id")
 	if err != nil {
 		return nil, err
 	}
-	// #nosec G202 -- predicate is a constant SQL fragment from ConnectionAudienceSQL; all values are bound with ?
+	// #nosec G202 -- predicate is a constant SQL fragment from ConnectionAudienceSQL; the connection ID is bound with ?
 	query := `
 		SELECT ek.user_id, ek.public_key
 		FROM user_encryption_keys ek
+		INNER JOIN connections c ON c.id = ?
 		WHERE ` + predicate
 	return r.queryPublicKeys(ctx, query, connID)
 }

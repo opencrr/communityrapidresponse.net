@@ -418,6 +418,9 @@ func TestRestrictedReadsExcludeBannedMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A real group-owned Resident chat whose secret u holds.
+	_, secret := accessChat(t, db, g, models.AccessTierResident, u, u)
+
 	check := func(t *testing.T, want bool) {
 		t.Helper()
 		bools := map[string]func() (bool, error){
@@ -455,6 +458,29 @@ func TestRestrictedReadsExcludeBannedMembers(t *testing.T) {
 			if (n == 1) != want {
 				t.Errorf("AccessPredicateSQL(%s) = %v, want %v", tier, n == 1, want)
 			}
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		txFacts, err := repo.AccessFactsTx(ctx, tx, g, u)
+		_ = tx.Rollback()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tier := range []models.AccessTier{models.AccessTierResident, models.AccessTierMember, models.AccessTierTrusted, models.AccessTierAdminOnly} {
+			if got := txFacts.Meets(tier); got != want {
+				t.Errorf("AccessFactsTx.Meets(%s) = %v, want %v", tier, got, want)
+			}
+		}
+		var holds int
+		// #nosec G202 -- test-only; the fragment is a constant
+		q := "SELECT COUNT(*) FROM encrypted_secrets es INNER JOIN users pu ON pu.id = ? WHERE es.id = ? AND " + SecretRecipientSQL("es.id", "pu.id")
+		if err := db.QueryRowContext(ctx, q, u, secret.ID).Scan(&holds); err != nil {
+			t.Fatalf("SecretRecipientSQL: %v", err)
+		}
+		if (holds == 1) != want {
+			t.Errorf("SecretRecipientSQL for the Resident secret = %v, want %v", holds == 1, want)
 		}
 		for _, level := range []string{string(models.ConnectionAccessLevelAdminOnly), string(models.ConnectionAccessLevelAllMembers)} {
 			frag, err := ConnectionAudienceSQL(level, "?", "?")

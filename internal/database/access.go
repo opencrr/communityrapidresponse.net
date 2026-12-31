@@ -130,8 +130,8 @@ func secretRecipientSQL(secretCol, userCol string, locking bool) string {
 // to the secret in secretCol: the secret's chat or channel has an owner group and the person meets
 // that item's tier there, or the secret's chat belongs to a connection and the person is in its
 // audience (admin_only for an admin_only chat, all_members otherwise). It is false for a secret of a
-// region, school or district chat or channel. Each branch repeats the columns, so a "?" passed as
-// userCol or secretCol is bound once per occurrence.
+// region, school or district chat or channel. Each branch repeats the columns, so pass column
+// references, never "?".
 func SecretRecipientSQL(secretCol, userCol string) string {
 	return secretRecipientSQL(secretCol, userCol, false)
 }
