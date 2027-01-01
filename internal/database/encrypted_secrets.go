@@ -412,7 +412,9 @@ func (r *EncryptedSecretRepository) LockPlaceholderRecipientsTx(ctx context.Cont
 // Only inserts if the user has a user_encryption_keys row; otherwise rotation would wedge.
 // That check is a locking read. A caller that writes the user's group_members row in the same
 // transaction calls LockPlaceholderRecipientsTx before that write, so the key row is locked
-// before the membership (docs/LOCKING.md); here the read then finds its own lock.
+// before the membership (docs/LOCKING.md); here the read then finds its own lock. A caller that
+// holds no lock on the user's users row yet (postcard verification) also calls it first: the
+// INSERT … SELECT below reads that row, and RotateKeys holds it while waiting for the key row.
 // Uses INSERT IGNORE semantics to handle duplicates idempotently.
 func (r *EncryptedSecretRepository) InsertMembershipPlaceholders(ctx context.Context, tx *sql.Tx, userID, groupID string) error {
 	// Check if user has encryption keys

@@ -409,3 +409,94 @@ func TestEncryptionHandler_SubmitRekeys_ConnectionGainsAGroupMidRekey(t *testing
 		}
 	}
 }
+
+// Postcard verification inserts placeholders for the newly verified person while RotateKeys
+// rotates their keypair. The rotation holds the users row and then locks the key row. The
+// placeholder transaction once read the key row first and then waited for the users row inside
+// its INSERT … SELECT, so the two deadlocked and the rotation failed with error 1213. It now locks
+// the users row, then the key row, before any read, so it waits behind the rotation and both
+// commit: the key is replaced and the placeholder exists.
+func TestVerificationHandler_PlaceholdersWaitForKeyRotation(t *testing.T) {
+	suite := setupGroupTestSuite(t)
+	ctx := context.Background()
+	admin := encCreateUser(t, suite.db, "vrot_admin")
+	member := encCreateUser(t, suite.db, "vrot_member")
+	region := encCreateRegion(t, suite.db, admin.ID, "Verify rotate")
+	chat := encCreateSignalGroup(t, suite.db, region.ID, admin.ID)
+	encAddGroupMembers(t, suite.db, *chat.OwnerGroupID, false, member.ID)
+
+	keyRepo := database.NewEncryptionKeyRepository(suite.db)
+	for _, id := range []string{admin.ID, member.ID} {
+		if err := keyRepo.Create(ctx, &models.UserEncryptionKey{UserID: id, PublicKey: "pub_" + id[:8], WrappedPrivateKey: "priv", KeySalt: "salt_1234567890123", KeyIV: "iv_123456789012"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret := &models.EncryptedSecret{SecretType: models.SecretTypeSignalInvite, SignalGroupID: &chat.ID, EncryptedPayload: "p", EncryptionIV: "iv_123456789012", UpdatedBy: admin.ID}
+	if err := suite.encryptedSecretRepo.Create(ctx, secret, []models.WrappedKeyEntry{{UserID: admin.ID, WrappedDEK: "dek_admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = suite.db.ExecContext(ctx, "DELETE FROM encrypted_secrets WHERE id = ?", secret.ID)
+		_, _ = suite.db.ExecContext(ctx, "DELETE FROM signal_groups WHERE id = ?", chat.ID)
+		_, _ = suite.db.ExecContext(ctx, "DELETE FROM user_encryption_keys WHERE user_id IN (?, ?)", admin.ID, member.ID)
+		suite.cleanup([]string{admin.ID, member.ID}, []string{region.ID}, nil)
+	})
+
+	// The rotation, as RotateKeys does it: lock the users row and stay open.
+	rotation, err := suite.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rotation.Rollback() })
+	if _, err := suite.userRepo.LockForUpdateTx(ctx, rotation, member.ID); err != nil {
+		t.Fatalf("lock user: %v", err)
+	}
+
+	// The verification's placeholder step must wait on that row before it reads the key row.
+	handler := NewVerificationHandler(suite.db, database.NewVerificationRepository(suite.db), suite.userRepo, suite.regionRepo, nil, nil, nil)
+	done := make(chan struct{})
+	go func() {
+		handler.insertResidentPlaceholders(httptest.NewRequest(http.MethodPost, "/api/v1/verification/confirm", nil), member.ID)
+		close(done)
+	}()
+	waitForLockWaits(t, suite.db, rotation, 1)
+
+	// The rotation locks the key row, replaces the key, flags the rows and commits.
+	stored, err := keyRepo.GetByUserIDForUpdateTx(ctx, rotation, member.ID)
+	if err != nil {
+		t.Fatalf("lock key row while the placeholder step waits: %v", err)
+	}
+	rotated := &models.UserEncryptionKey{UserID: member.ID, PublicKey: stored.PublicKey + "_rotated", WrappedPrivateKey: "priv2", KeySalt: "salt_1234567890124", KeyIV: "iv_123456789013"}
+	if err := keyRepo.ReplaceKeysTx(ctx, rotation, rotated); err != nil {
+		t.Fatalf("replace keys: %v", err)
+	}
+	if err := suite.encryptedSecretRepo.FlagRekeyForUserTx(ctx, rotation, member.ID); err != nil {
+		t.Fatalf("flag rekeys: %v", err)
+	}
+	if err := rotation.Commit(); err != nil {
+		t.Fatalf("rotation commit: %v", err)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("placeholder step never finished")
+	}
+
+	var publicKey string
+	if err := suite.db.QueryRowContext(ctx, "SELECT public_key FROM user_encryption_keys WHERE user_id = ?", member.ID).Scan(&publicKey); err != nil {
+		t.Fatal(err)
+	}
+	if publicKey != rotated.PublicKey {
+		t.Errorf("public_key = %q, want the rotated key %q", publicKey, rotated.PublicKey)
+	}
+	var placeholders int
+	if err := suite.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM encrypted_secret_keys WHERE secret_id = ? AND user_id = ? AND wrapped_dek = '' AND rekey_needed = TRUE",
+		secret.ID, member.ID).Scan(&placeholders); err != nil {
+		t.Fatal(err)
+	}
+	if placeholders != 1 {
+		t.Errorf("placeholders for the verified member = %d, want 1", placeholders)
+	}
+}
