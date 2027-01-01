@@ -1043,7 +1043,7 @@ func TestProposal_Rounds(t *testing.T) {
 	reopen := func(reason ReopenReason) {
 		t.Helper()
 		withGroupLocks(t, db, group, func(tx *sql.Tx, _ []string) error {
-			return repo.ReopenTx(ctx, tx, p.ID, admins, reason)
+			return repo.ReopenTx(ctx, tx, p.ID, reason)
 		})
 	}
 
@@ -1082,7 +1082,7 @@ func TestProposal_Rounds(t *testing.T) {
 		t.Fatalf("status %s", got.Status)
 	}
 	withGroupLocks(t, db, group, func(tx *sql.Tx, _ []string) error {
-		if err := repo.ReopenTx(ctx, tx, p.ID, admins, ReopenContentChanged); !errors.Is(err, ErrProposalClosed) {
+		if err := repo.ReopenTx(ctx, tx, p.ID, ReopenContentChanged); !errors.Is(err, ErrProposalClosed) {
 			t.Errorf("reopen closed: %v", err)
 		}
 		return nil
@@ -1092,6 +1092,9 @@ func TestProposal_Rounds(t *testing.T) {
 	}
 }
 
+// TestProposal_ReopenLocksOnlyVotingSet: ReopenTx finds the voting set itself but
+// takes no users locks, so it neither waits on nor holds an ineligible admin's
+// row, and it sees an admin who became eligible before the caller took its locks.
 func TestProposal_ReopenLocksOnlyVotingSet(t *testing.T) {
 	db := testDB(t)
 	repo, _ := newPropRepo(db)
@@ -1124,10 +1127,44 @@ func TestProposal_ReopenLocksOnlyVotingSet(t *testing.T) {
 		if err := LockUsersTx(tctx, tx, admins...); err != nil {
 			return err
 		}
-		return repo.ReopenTx(tctx, tx, p.ID, admins, ReopenFreezeOrAdminChange)
+		if err := repo.ReopenTx(tctx, tx, p.ID, ReopenFreezeOrAdminChange); err != nil {
+			return err
+		}
+		// While the reopen transaction is still open, a third transaction can take
+		// the ineligible admin's row: the reopen holds no lock on it.
+		_ = holder.Rollback()
+		third, err := db.BeginTx(tctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = third.Rollback() }()
+		return LockUsersTx(tctx, third, blocked)
 	})
 	if err != nil {
 		t.Fatalf("reopen with an ineligible admin's row held elsewhere: %v", err)
+	}
+	key := "proposal_vote:" + p.ID + ":2"
+	if n := noticeCount(t, db, key); n != 3 {
+		t.Fatalf("round-2 notices = %d, want the 3 eligible admins", n)
+	}
+	if n := countQ(t, db, "SELECT COUNT(*) FROM email_notifications WHERE dedupe_key = ? AND user_id = ?", key, blocked); n != 0 {
+		t.Fatal("the ineligible admin must get no notice")
+	}
+
+	// An admin unblocked before the caller takes its locks is in the voting set
+	// the reopen notifies.
+	if _, err := db.ExecContext(ctx, "UPDATE users SET is_blocked = FALSE WHERE id = ?", blocked); err != nil {
+		t.Fatal(err)
+	}
+	withGroupLocks(t, db, group, func(tx *sql.Tx, _ []string) error {
+		return repo.ReopenTx(ctx, tx, p.ID, ReopenFreezeOrAdminChange)
+	})
+	key = "proposal_vote:" + p.ID + ":3"
+	if n := noticeCount(t, db, key); n != 4 {
+		t.Fatalf("round-3 notices = %d, want all 4 eligible admins", n)
+	}
+	if n := countQ(t, db, "SELECT COUNT(*) FROM email_notifications WHERE dedupe_key = ? AND user_id = ?", key, blocked); n != 1 {
+		t.Fatal("the newly eligible admin must be notified")
 	}
 }
 
@@ -1535,62 +1572,94 @@ func TestProposal_RaceVoteAgainstExpiry(t *testing.T) {
 	}
 }
 
-// TestProposal_LateVoteAcrossExpiry: the deciding approval starts before
-// expires_at but waits on the group lock until after it. The engine reads its clock
-// only once it holds the locks, so the vote commits the proposal as expired,
-// returns ErrProposalClosed, and leaves the ban in place.
-func TestProposal_LateVoteAcrossExpiry(t *testing.T) {
+// TestProposal_LateOperationAcrossExpiry: a vote or a cancellation starts before
+// expires_at but waits on a lock (the group row, or a users row taken later in the
+// sequence) until after it. The engine reads its clock only once it holds every
+// lock, so the operation commits the proposal as expired, returns
+// ErrProposalClosed, and leaves the ban in place.
+func TestProposal_LateOperationAcrossExpiry(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
-	repo, _ := newPropRepo(db)
-	group := propGroup(t, db, "active")
-	admins := propAdmins(t, db, group, 3)
-	banID := propBan(t, db, group, nil)
-	p := mustCreate(t, repo, unbanInput(group, admins[0], banID))
-	expires := *p.ExpiresAt
+	for _, tc := range []struct {
+		name     string
+		cancel   bool
+		usersRow bool
+	}{
+		{"vote waits on the group", false, false},
+		{"vote waits on a users row", false, true},
+		{"cancel waits on the group", true, false},
+		{"cancel waits on a users row", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, _ := newPropRepo(db)
+			group := propGroup(t, db, "active")
+			admins := propAdmins(t, db, group, 3)
+			banID := propBan(t, db, group, nil)
+			p := mustCreate(t, repo, unbanInput(group, admins[0], banID))
+			expires := *p.ExpiresAt
 
-	dbV, cidV := singleConnDB(t)
-	repoV, clockV := newPropRepo(dbV)
-	clockV.set(expires.Add(-time.Second))
+			dbW, cidW := singleConnDB(t)
+			repoW, clockW := newPropRepo(dbW)
+			clockW.set(expires.Add(-time.Second))
 
-	blocker, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := LockGroupsTx(ctx, blocker, group); err != nil {
-		t.Fatal(err)
-	}
-	voteDone := make(chan error, 1)
-	go func() {
-		_, err := vote(repoV, group, p.ID, admins[1], true, 1)
-		voteDone <- err
-	}()
-	waitForLockWait(t, db, cidV)
-	// The vote is waiting on the group lock. Expiry passes while it waits.
-	clockV.set(expires.Add(time.Second))
-	_ = blocker.Rollback()
+			blocker, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = blocker.Rollback() }()
+			if tc.usersRow {
+				// A row the operation locks in its users step, after the group and the proposal.
+				if err := LockUsersTx(ctx, blocker, admins[2]); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := LockGroupsTx(ctx, blocker, group); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				if tc.cancel {
+					done <- repoW.Cancel(ctx, group, p.ID, admins[0])
+					return
+				}
+				_, err := vote(repoW, group, p.ID, admins[1], true, 1)
+				done <- err
+			}()
+			waitForLockWait(t, db, cidW)
+			// The operation is waiting on the blocker's lock. Expiry passes while it waits.
+			clockW.set(expires.Add(time.Second))
+			_ = blocker.Rollback()
 
-	var verr error
-	select {
-	case verr = <-voteDone:
-	case <-time.After(15 * time.Second):
-		t.Fatal("vote did not finish")
-	}
-	if !errors.Is(verr, ErrProposalClosed) {
-		t.Fatalf("late vote: want ErrProposalClosed, got %v", verr)
-	}
-	got := readProp(t, db, p.ID)
-	if got.Status != models.GroupProposalStatusExpired || got.ResolvedAt == nil || got.OpenKey != nil {
-		t.Fatalf("late vote must expire the proposal: %+v", got)
-	}
-	if !banExists(t, db, banID) {
-		t.Fatal("ban must remain after an expired proposal")
-	}
-	if n := len(voteRows(t, db, p.ID)); n != 1 {
-		t.Fatalf("the late vote must not be recorded; votes = %d", n)
-	}
-	if n := countQ(t, db, `SELECT COUNT(*) FROM group_history WHERE proposal_id = ? AND action = 'proposal_expired'`, p.ID); n != 1 {
-		t.Fatalf("proposal_expired history rows = %d", n)
+			var oerr error
+			select {
+			case oerr = <-done:
+			case <-time.After(15 * time.Second):
+				t.Fatal("operation did not finish")
+			}
+			if !errors.Is(oerr, ErrProposalClosed) {
+				t.Fatalf("late operation: want ErrProposalClosed, got %v", oerr)
+			}
+			got := readProp(t, db, p.ID)
+			if got.Status != models.GroupProposalStatusExpired || got.StatusReason != nil || got.ResolvedAt == nil || got.OpenKey != nil {
+				t.Fatalf("late operation must expire the proposal: %+v", got)
+			}
+			if !banExists(t, db, banID) {
+				t.Fatal("ban must remain after an expired proposal")
+			}
+			if n := len(voteRows(t, db, p.ID)); n != 1 {
+				t.Fatalf("the late vote must not be recorded; votes = %d", n)
+			}
+			if n := countQ(t, db, `SELECT COUNT(*) FROM group_history WHERE proposal_id = ? AND action = 'proposal_expired'`, p.ID); n != 1 {
+				t.Fatalf("proposal_expired history rows = %d", n)
+			}
+			if n := countQ(t, db, `SELECT COUNT(*) FROM group_history WHERE proposal_id = ?
+				AND action IN ('proposal_approved', 'proposal_passed', 'proposal_cancelled')`, p.ID); n != 0 {
+				t.Fatalf("a late operation records nothing but the expiry; rows = %d", n)
+			}
+			if n := countQ(t, db, `SELECT COUNT(*) FROM audit_log WHERE resource_id = ? AND action = ? AND user_id IS NULL`,
+				p.ID, models.AuditActionGroupProposalExpired); n != 1 {
+				t.Fatalf("expiry audit rows with a NULL user = %d", n)
+			}
+		})
 	}
 }
 
@@ -1912,7 +1981,7 @@ func TestProposal_Emails(t *testing.T) {
 	}
 
 	withGroupLocks(t, db, group, func(tx *sql.Tx, _ []string) error {
-		return repo.ReopenTx(ctx, tx, p1.ID, admins, ReopenContentChanged)
+		return repo.ReopenTx(ctx, tx, p1.ID, ReopenContentChanged)
 	})
 	if n := noticeCount(t, db, "proposal_vote:"+p1.ID+":2"); n != 3 {
 		t.Fatalf("reopen notices = %d", n)

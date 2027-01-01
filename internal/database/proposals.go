@@ -500,7 +500,7 @@ func votesTx(ctx context.Context, tx *sql.Tx, proposalID string) ([]models.Group
 // proposalLocks is what the common lock sequence hands to the operation it protects.
 type proposalLocks struct {
 	tx          *sql.Tx
-	now         time.Time // read after the group and proposal locks, so expiry checks see the time they were taken
+	now         time.Time // read after every lock step, so expiry checks see the time at which the locks are held
 	groupID     string    // canonical, from the groups row
 	groupStatus string
 	proposal    *models.GroupProposal // nil when creating
@@ -635,14 +635,14 @@ func (r *ProposalRepository) lockAndRun(ctx context.Context, tx *sql.Tx, req loc
 		lc.proposal = p
 	}
 
-	// The clock is read only now, after the group and the proposal are locked. A
-	// caller that waited on those locks across expires_at must see the time at
-	// which it holds them, so a late vote expires the proposal instead of passing it.
-	lc.now = r.clock()
-
-	// Step 4: when creating, close the group's expired proposals, which frees their open_key.
+	// Step 4: when creating, close the group's expired proposals, which frees their
+	// open_key. The sweep locks proposals, which come before users in
+	// docs/LOCKING.md, so it cannot wait for lc.now, which is read only once every
+	// lock is held. It uses the time at which the group lock is held instead; a
+	// proposal that expires while this transaction waits on a users row is left
+	// for the next sweep or the expiry job.
 	if req.creating {
-		if err := r.expireInGroupTx(ctx, tx, lc.groupID, lc.now); err != nil {
+		if err := r.expireInGroupTx(ctx, tx, lc.groupID, r.clock()); err != nil {
 			return err
 		}
 	}
@@ -721,6 +721,13 @@ func (r *ProposalRepository) lockAndRun(ctx context.Context, tx *sql.Tx, req loc
 		target = *lc.proposal.TargetUserID
 	}
 	lc.sets = NewAdminSets(lc.eligible, target)
+
+	// The clock is read only now, after every lock step: the group, the proposal,
+	// the users rows, the caller and the admin sets. An operation that waited on
+	// any of those locks across expires_at must see the time at which it holds
+	// them, so a late vote or cancellation expires the proposal instead of passing
+	// or cancelling it.
+	lc.now = r.clock()
 
 	return fn(lc)
 }

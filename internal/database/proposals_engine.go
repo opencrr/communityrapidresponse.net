@@ -417,7 +417,7 @@ func (r *ProposalRepository) voteTx(ctx context.Context, lc *proposalLocks, in V
 			return nil, err
 		}
 		if p.Status == models.GroupProposalStatusOpen && approvalStoppedCounting(votes, lc.sets, previous, loss) {
-			if err := r.ReopenTx(withProposalActor(ctx, actor), tx, p.ID, lc.sets.Voting, ReopenLossChanged); err != nil {
+			if err := r.reopenTx(withProposalActor(ctx, actor), tx, p, lc.sets.Voting, ReopenLossChanged); err != nil {
 				return nil, err
 			}
 		}
@@ -530,17 +530,24 @@ func (r *ProposalRepository) evaluateTx(ctx context.Context, tx *sql.Tx, p *mode
 }
 
 // ReopenTx reopens a proposal in an open state for new votes. The caller holds the
-// group lock, the proposal lock and the users locks of the voting set, and passes
-// that set as voting: it is the set the caller computed under its locks with
-// EligibleAdminsTx and NewAdminSets. ReopenTx takes no users locks of its own, so
-// it never touches an ineligible admin's row.
+// group lock, the proposal lock and the users locks of the voting set V. Every
+// caller in practice holds the users locks of all the group's is_admin members, as
+// EligibleAdminsTx requires, and that is what keeps V from changing under it.
+//
+// ReopenTx takes no users locks of its own. It finds V with a consistent,
+// non-locking read of the eligible admins, so it never waits on, or holds, an
+// ineligible admin's users row. That read sees the admins as they are once the
+// caller's locks are held: docs/LOCKING.md requires every read after a
+// transaction's first lock to be a locking read, and a consistent read's snapshot
+// is taken at the transaction's first non-locking read. The engine's own paths
+// call reopenTx with the voting set they computed under their locks.
 //
 // ReopenContentChanged increases round and notice_round and deletes the approvals,
 // keeping the rejections. The other reasons increase notice_round only; votes stay
 // and count if still valid. Each queues vote_needed to the voting set with the new
 // notice round and writes a proposal_reopened history entry. A proposal that is not
 // in an open state returns ErrProposalClosed.
-func (r *ProposalRepository) ReopenTx(ctx context.Context, tx *sql.Tx, proposalID string, voting []string, reason ReopenReason) error {
+func (r *ProposalRepository) ReopenTx(ctx context.Context, tx *sql.Tx, proposalID string, reason ReopenReason) error {
 	p, err := getProposal(ctx, tx, canonicalID(proposalID), true)
 	if err != nil {
 		return err
@@ -548,6 +555,22 @@ func (r *ProposalRepository) ReopenTx(ctx context.Context, tx *sql.Tx, proposalI
 	if !models.IsGroupProposalOpenStatus(p.Status) {
 		return ErrProposalClosed
 	}
+	eligible, err := queryIDs(ctx, tx, eligibleAdminsQuery, p.GroupID)
+	if err != nil {
+		return fmt.Errorf("reading eligible admins: %w", err)
+	}
+	target := ""
+	if p.TargetUserID != nil {
+		target = *p.TargetUserID
+	}
+	sets := NewAdminSets(sortedUnique(canonicalIDs(eligible)), target)
+	return r.reopenTx(ctx, tx, p, sets.Voting, reason)
+}
+
+// reopenTx is ReopenTx for a proposal the caller has already locked and found in
+// an open state, with the voting set the caller computed under its locks. It
+// updates p's round and notice_round.
+func (r *ProposalRepository) reopenTx(ctx context.Context, tx *sql.Tx, p *models.GroupProposal, voting []string, reason ReopenReason) error {
 	if reason == ReopenContentChanged {
 		p.Round++
 		if _, err := tx.ExecContext(ctx, `DELETE FROM group_proposal_votes WHERE proposal_id = ? AND approve = TRUE`, p.ID); err != nil {
