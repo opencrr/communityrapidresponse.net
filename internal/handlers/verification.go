@@ -1169,6 +1169,11 @@ func (h *VerificationHandler) graduateProvisionalGroups(r *http.Request, userID 
 
 // insertResidentPlaceholders adds any missing rekey_needed placeholder for restricted chats of
 // every group the user belongs to. Failures are logged and never fail the verification response.
+//
+// The transaction locks the user's users row and then their key row (LockPlaceholderRecipientsTx)
+// before any read, in docs/LOCKING.md order. RotateKeys holds the users row while it waits for
+// the key row, so a placeholder transaction that read the key row first and then waited for the
+// users row in its INSERT … SELECT would deadlock with it.
 func (h *VerificationHandler) insertResidentPlaceholders(r *http.Request, userID string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 	defer cancel()
@@ -1184,6 +1189,12 @@ func (h *VerificationHandler) insertResidentPlaceholders(r *http.Request, userID
 		return
 	}
 	if err := h.db.Transaction(ctx, func(tx *sql.Tx) error {
+		if err := secretRepo.LockPlaceholderRecipientsTx(ctx, tx, userID); err != nil {
+			if errors.Is(err, database.ErrLockTargetMissing) {
+				return nil // The account is gone; there is nobody to hold a key.
+			}
+			return err
+		}
 		for _, g := range groups {
 			if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, g.ID); err != nil {
 				return err

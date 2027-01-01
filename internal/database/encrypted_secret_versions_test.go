@@ -90,6 +90,7 @@ func newVersionFixture(t *testing.T, suffix string) *versionFixture {
 	u2 := encCreateUser(t, db, suffix+"b")
 	region := encCreateRegion(t, db, u1.ID, "Versions Region "+suffix)
 	group := encCreateSignalGroup(t, db, region.ID, u1.ID)
+	encAddMembers(t, db, group, u2.ID)
 
 	ekRepo := NewEncryptionKeyRepository(db)
 	for i, u := range []*models.User{u1, u2} {
@@ -700,7 +701,7 @@ func TestEncryptedSecretVersions_ListConnectionSignalGroupsUsesCurrentVersion(t 
 		f.deleteSecretAndChat(t)
 		_, _ = f.db.ExecContext(ctx, "DELETE FROM connections WHERE id = ?", connID)
 	})
-	if _, err := f.db.ExecContext(ctx, "UPDATE signal_groups SET region_id = NULL, connection_id = ? WHERE id = ?", connID, f.groupID); err != nil {
+	if _, err := f.db.ExecContext(ctx, "UPDATE signal_groups SET owner_group_id = NULL, connection_id = ? WHERE id = ?", connID, f.groupID); err != nil {
 		t.Fatalf("cannot attach the signal group to a connection: %v", err)
 	}
 

@@ -143,11 +143,11 @@ func TestResidentChatEligibility(t *testing.T) {
 	}
 
 	t.Run("predicate selects verified area members only", func(t *testing.T) {
-		pred, err := GroupTierMembershipPredicate(models.AccessTierResident)
+		pred, err := AccessPredicateSQL(models.AccessTierResident, "m.group_id", "m.user_id")
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := db.QueryContext(ctx, "SELECT gm.user_id FROM group_members gm WHERE gm.group_id = ? AND "+pred, group.ID)
+		rows, err := db.QueryContext(ctx, "SELECT m.user_id FROM group_members m WHERE m.group_id = ? AND "+pred, group.ID)
 		if err != nil {
 			t.Fatalf("query: %v", err)
 		}
@@ -160,8 +160,8 @@ func TestResidentChatEligibility(t *testing.T) {
 			}
 			got = append(got, id)
 		}
-		// uSibling (other area), uNoRow, uNoPostcard and uLate are excluded; the superuser meets the predicate.
-		want := []string{uIn, uIn2, uDeep, uSuper}
+		// uSibling (other area), uNoRow, uNoPostcard and uLate are excluded, and so is the superuser.
+		want := []string{uIn, uIn2, uDeep}
 		if !sameIDs(got, want) {
 			t.Errorf("predicate selected %v, want %v", got, want)
 		}
@@ -181,15 +181,15 @@ func TestResidentChatEligibility(t *testing.T) {
 		}
 	})
 
-	t.Run("IsVerifiedResidentMember", func(t *testing.T) {
+	t.Run("AccessFacts VerifiedResident", func(t *testing.T) {
 		cases := map[string]bool{uIn: true, uDeep: true, uSibling: false, uNoRow: false, uNoPostcard: false, uNonMember: false}
 		for u, want := range cases {
-			got, err := grpRepo.IsVerifiedResidentMember(ctx, group.ID, u)
+			facts, err := grpRepo.AccessFacts(ctx, group.ID, u)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != want {
-				t.Errorf("IsVerifiedResidentMember(%s) = %v, want %v", u, got, want)
+			if facts.VerifiedResident != want {
+				t.Errorf("AccessFacts(%s).VerifiedResident = %v, want %v", u, facts.VerifiedResident, want)
 			}
 		}
 	})
@@ -386,14 +386,14 @@ func TestResidentChatEligibility(t *testing.T) {
 		}
 	})
 
-	t.Run("IsResidentChatRecipientEligibleTx", func(t *testing.T) {
+	t.Run("AccessFactsTx resident", func(t *testing.T) {
 		if err := db.Transaction(ctx, func(tx *sql.Tx) error {
 			for u, want := range map[string]bool{uIn: true, uDeep: false, uSuper: false, uNonMember: false} {
-				got, err := grpRepo.IsResidentChatRecipientEligibleTx(ctx, tx, group.ID, u)
+				facts, err := grpRepo.AccessFactsTx(ctx, tx, group.ID, u)
 				if err != nil {
 					return err
 				}
-				if got != want {
+				if got := facts.Meets(models.AccessTierResident); got != want {
 					t.Errorf("eligible(%s) = %v, want %v", u, got, want)
 				}
 			}

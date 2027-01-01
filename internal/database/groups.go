@@ -667,10 +667,8 @@ func (r *GroupRepository) UpdateReturningOldThreshold(ctx context.Context, id st
 			if closeErr != nil {
 				return closeErr
 			}
-			for _, uid := range userIDs {
-				if err := r.promoteToTrusted(ctx, tx, id, uid); err != nil {
-					return err
-				}
+			if err := r.promoteToTrusted(ctx, tx, id, userIDs); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -688,18 +686,29 @@ func (r *GroupRepository) UpdateReturningOldThreshold(ctx context.Context, id st
 	return oldThreshold, nil
 }
 
-// promoteToTrusted marks a member trusted and inserts their membership
-// placeholders for all applicable access tiers.
-func (r *GroupRepository) promoteToTrusted(ctx context.Context, tx *sql.Tx, groupID, userID string) error {
-	if _, err := tx.ExecContext(ctx,
-		"UPDATE group_members SET trust_level = 'trusted' WHERE group_id = ? AND user_id = ?",
-		groupID, userID,
-	); err != nil {
-		return fmt.Errorf("promote to trusted: %w", err)
+// promoteToTrusted marks the members trusted and inserts their membership placeholders for
+// all applicable access tiers. The caller holds the group lock. Before it writes any
+// group_members row it locks the members' users and key rows (LockPlaceholderRecipientsTx),
+// in docs/LOCKING.md order: a first key upload holds those rows while it reads the membership
+// for its own placeholders, so locking them afterwards would deadlock with it.
+func (r *GroupRepository) promoteToTrusted(ctx context.Context, tx *sql.Tx, groupID string, userIDs []string) error {
+	if len(userIDs) == 0 {
+		return nil
 	}
 	secretRepo := NewEncryptedSecretRepository(r.db)
-	if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
-		return fmt.Errorf("insert membership placeholders: %w", err)
+	if err := secretRepo.LockPlaceholderRecipientsTx(ctx, tx, userIDs...); err != nil {
+		return fmt.Errorf("lock members to promote: %w", err)
+	}
+	for _, userID := range userIDs {
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE group_members SET trust_level = 'trusted' WHERE group_id = ? AND user_id = ?",
+			groupID, userID,
+		); err != nil {
+			return fmt.Errorf("promote to trusted: %w", err)
+		}
+		if err := secretRepo.InsertMembershipPlaceholders(ctx, tx, userID, groupID); err != nil {
+			return fmt.Errorf("insert membership placeholders: %w", err)
+		}
 	}
 	return nil
 }
@@ -1802,7 +1811,12 @@ func (r *GroupRepository) CheckAndGraduate(ctx context.Context, groupID string) 
 			return fmt.Errorf("graduate group: %w", err)
 		}
 
+		// Lock the founding members' users and key rows before any group_members write, as
+		// promoteToTrusted does, so a first key upload cannot deadlock with the graduation.
 		secretRepo := NewEncryptedSecretRepository(r.db)
+		if err := secretRepo.LockPlaceholderRecipientsTx(ctx, tx, foundingUserIDs...); err != nil {
+			return fmt.Errorf("lock founding members: %w", err)
+		}
 		for _, userID := range foundingUserIDs {
 			if _, err := tx.ExecContext(ctx,
 				"UPDATE group_members SET is_admin = TRUE WHERE group_id = ? AND user_id = ?",
@@ -1890,9 +1904,20 @@ func (r *GroupRepository) GetUserGroups(ctx context.Context, userID string) ([]*
 // Trust Vouches
 // =============================================================================
 
+// TrustVouchInsertedHook, when set, is called inside CreateTrustVouch's transaction with the
+// group ID, after the vouch row is inserted and before the promotion. Tests use it to hold two
+// vouches at that point.
+var TrustVouchInsertedHook func(groupID string)
+
 // CreateTrustVouch records a trust vouch from one member to another.
 // If the vouched user reaches the group's trusted_vouch_threshold, they are
 // automatically promoted to trust_level='trusted'.
+//
+// Locks, in docs/LOCKING.md order: the group row, then the voucher's and the vouched member's
+// users rows in one LockUsersTx call, before the vouch is inserted. The vouch row references
+// both users, so inserting it would otherwise take only a shared lock on their rows, and two
+// vouches in different groups that promote the same member would each wait for the other's
+// shared lock when the promotion locks that member's row exclusively.
 func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucherUserID, vouchedUserID string) error {
 	if voucherUserID == vouchedUserID {
 		return ErrSelfVouch
@@ -1911,6 +1936,15 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 		}
 		if err != nil {
 			return fmt.Errorf("get threshold: %w", err)
+		}
+
+		// Lock both users rows before the vouch insert references them. A missing row means
+		// the account is gone, and with it the membership the checks below would look for.
+		if err := LockUsersTx(ctx, tx, voucherUserID, vouchedUserID); err != nil {
+			if errors.Is(err, ErrLockTargetMissing) {
+				return ErrGroupNotFound
+			}
+			return fmt.Errorf("lock vouch users: %w", err)
 		}
 
 		// Verify both users are members and voucher is trusted or admin
@@ -1956,6 +1990,9 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 			}
 			return fmt.Errorf("insert trust vouch: %w", err)
 		}
+		if TrustVouchInsertedHook != nil {
+			TrustVouchInsertedHook(groupID)
+		}
 
 		// Count vouches for the vouched user
 		var vouchCount int
@@ -1969,7 +2006,7 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 
 		// Promote if threshold met
 		if vouchCount >= threshold {
-			return r.promoteToTrusted(ctx, tx, groupID, vouchedUserID)
+			return r.promoteToTrusted(ctx, tx, groupID, []string{vouchedUserID})
 		}
 
 		return nil
@@ -1978,15 +2015,41 @@ func (r *GroupRepository) CreateTrustVouch(ctx context.Context, groupID, voucher
 	return err
 }
 
+// notBannedBody is the one ban condition for a group_members row (alias gm): the user has no
+// ban in the row's group. It is left open so that a locking clause can be written inside the
+// subquery; notBannedPredicate and notBannedPredicateSQL both close it.
+const notBannedBody = `NOT EXISTS (SELECT 1 FROM group_blocked_users gbu WHERE gbu.group_id = gm.group_id AND gbu.user_id = gm.user_id`
+
 // notBannedPredicate holds for a group_members row (alias gm) whose user has no ban in the
 // row's group. A ban and a membership should not coexist; access checks enforce it anyway.
-const notBannedPredicate = `NOT EXISTS (SELECT 1 FROM group_blocked_users gbu WHERE gbu.group_id = gm.group_id AND gbu.user_id = gm.user_id)`
+const notBannedPredicate = notBannedBody + `)`
+
+// lockSuffix is appended to every SELECT of a locking fragment. A locking clause on the outer
+// query alone does not lock the rows a subquery reads.
+const lockSuffix = ` LOCK IN SHARE MODE`
+
+func lockClause(locking bool) string {
+	if locking {
+		return lockSuffix
+	}
+	return ""
+}
+
+// notBannedPredicateSQL is notBannedPredicate, with LOCK IN SHARE MODE inside when locking.
+// Both are built from notBannedBody, so the membership checks and the access predicates
+// cannot drift apart.
+func notBannedPredicateSQL(locking bool) string {
+	return notBannedBody + lockClause(locking) + `)`
+}
 
 // residentTierPredicate selects group members who are postcard-verified and hold a verified
 // area membership in one of the group's regions or below it. The region hierarchy has at most
 // six levels (city_block up to state), so the ancestors are joined explicitly rather than recursively.
-const residentTierPredicate = `(` + notBannedPredicate + `
-	AND EXISTS (SELECT 1 FROM users WHERE users.id = gm.user_id AND users.postcard_verified = TRUE)
+// It uses the alias gm for the group_members row.
+func residentTierPredicate(locking bool) string {
+	lc := lockClause(locking)
+	return `(` + notBannedPredicateSQL(locking) + `
+	AND EXISTS (SELECT 1 FROM users WHERE users.id = gm.user_id AND users.postcard_verified = TRUE` + lc + `)
 	AND EXISTS (
 		SELECT 1 FROM user_regions ur
 		INNER JOIN geographic_regions r0 ON r0.id = ur.region_id
@@ -1997,64 +2060,7 @@ const residentTierPredicate = `(` + notBannedPredicate + `
 		LEFT JOIN geographic_regions r5 ON r5.id = r4.parent_region_id
 		INNER JOIN group_regions gr ON gr.region_id IN (r0.id, r1.id, r2.id, r3.id, r4.id, r5.id)
 		WHERE ur.user_id = gm.user_id AND ur.verification_status = 'verified'
-			AND gr.group_id = gm.group_id))`
-
-// ResidentRecipientEligibleSQL is a constant SQL condition that holds when the user in
-// esk_user_col may hold a key for a Resident chat 'sg' owned by a group: a non-superuser member of
-// the owning group who meets the Resident predicate. Non-Resident or ownerless chats always pass.
-// Callers must be joined to signal_groups as sg and supply the key-row user column.
-func ResidentRecipientEligibleSQL(userCol string) string {
-	return "(sg.id IS NULL OR sg.access_tier <> 'resident' OR sg.owner_group_id IS NULL OR EXISTS (" +
-		"SELECT 1 FROM group_members gm WHERE gm.group_id = sg.owner_group_id AND gm.user_id = " + userCol +
-		" AND NOT EXISTS (SELECT 1 FROM users su WHERE su.id = gm.user_id AND su.is_superuser = TRUE) AND " +
-		residentTierPredicate + "))"
-}
-
-// GroupTierMembershipPredicate returns a SQL WHERE clause fragment for filtering group members
-// who meet the access tier requirement. Returns error for open tier (not encrypted).
-// Uses 'gm' as the group_members table alias and assumes users table is available in the query.
-func GroupTierMembershipPredicate(tier models.AccessTier) (string, error) {
-	switch tier {
-	case models.AccessTierResident:
-		return residentTierPredicate, nil
-	case models.AccessTierMember:
-		return "(gm.user_id IS NOT NULL AND " + notBannedPredicate + ")", nil
-	case models.AccessTierTrusted:
-		return "((gm.trust_level = 'trusted' OR gm.is_admin = TRUE) AND " + notBannedPredicate + ")", nil
-	case models.AccessTierAdminOnly:
-		return "(gm.is_admin = TRUE AND " + notBannedPredicate + ")", nil
-	case models.AccessTierOpen:
-		return "", fmt.Errorf("open tier does not require membership predicate (not encrypted)")
-	default:
-		return "", fmt.Errorf("unknown access tier: %s", tier)
-	}
-}
-
-// IsVerifiedResidentMember reports whether the user is a group member who meets the Resident
-// tier predicate (postcard-verified with a verified area membership in the group's area).
-// Returns false for a non-member.
-func (r *GroupRepository) IsVerifiedResidentMember(ctx context.Context, groupID, userID string) (bool, error) {
-	// #nosec G202 -- residentTierPredicate is a constant SQL fragment; all values are bound with ?
-	query := "SELECT EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = ? AND gm.user_id = ? AND " + residentTierPredicate + ")"
-	var ok bool
-	if err := r.db.QueryRowContext(ctx, query, groupID, userID).Scan(&ok); err != nil {
-		return false, err
-	}
-	return ok, nil
-}
-
-// IsResidentChatRecipientEligibleTx reports whether the user may hold a key for a Resident chat
-// owned by the group: a non-superuser member of the group who meets the Resident predicate.
-func (r *GroupRepository) IsResidentChatRecipientEligibleTx(ctx context.Context, tx *sql.Tx, groupID, userID string) (bool, error) {
-	// #nosec G202 -- residentTierPredicate is a constant SQL fragment; all values are bound with ?
-	query := "SELECT EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = ? AND gm.user_id = ?" +
-		" AND NOT EXISTS (SELECT 1 FROM users su WHERE su.id = gm.user_id AND su.is_superuser = TRUE) AND " +
-		residentTierPredicate + ")"
-	var ok bool
-	if err := tx.QueryRowContext(ctx, query, groupID, userID).Scan(&ok); err != nil {
-		return false, err
-	}
-	return ok, nil
+			AND gr.group_id = gm.group_id` + lc + `))`
 }
 
 // GetTrustVouchCount returns the number of trust vouches a user has received in a group.
@@ -2093,34 +2099,6 @@ func (r *GroupRepository) ListTrustVouchesForUser(ctx context.Context, groupID, 
 	}
 
 	return vouches, rows.Err()
-}
-
-// =============================================================================
-// Access Tier Enforcement
-// =============================================================================
-
-// UserMeetsAccessTier checks if a user meets the access tier requirement for a signal group.
-// memberInfo should be nil if user is not a member.
-func UserMeetsAccessTier(
-	tier models.AccessTier,
-	isAuthenticated bool,
-	isVerifiedResident bool,
-	memberInfo *models.GroupMember,
-) bool {
-	switch tier {
-	case models.AccessTierOpen:
-		return isAuthenticated
-	case models.AccessTierResident:
-		return memberInfo != nil && isVerifiedResident
-	case models.AccessTierMember:
-		return memberInfo != nil
-	case models.AccessTierTrusted:
-		return memberInfo != nil && (memberInfo.TrustLevel == "trusted" || memberInfo.IsAdmin)
-	case models.AccessTierAdminOnly:
-		return memberInfo != nil && memberInfo.IsAdmin
-	default:
-		return false
-	}
 }
 
 // =============================================================================

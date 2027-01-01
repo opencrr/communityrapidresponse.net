@@ -6,6 +6,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"golang.org/x/crypto/bcrypt"
+
 )
 
 // testKeyPassword is the account password the key-write tests send as current_password.
@@ -60,4 +61,74 @@ func expectRecipientLocks(mock sqlmock.Sqlmock, ids []string, keys map[string]st
 	mock.ExpectQuery("SELECT user_id, public_key FROM user_encryption_keys WHERE user_id IN \\(.*\\) ORDER BY user_id FOR UPDATE").
 		WithArgs(args...).
 		WillReturnRows(keyRows)
+}
+
+// expectSecretScopeLookup expects the unlocked lookup of the scopes of group-owned chats: the owner
+// groups of the secrets' chats (one row per entry in ownerGroups), and no channels or connections.
+// secretIDs must be sorted and unique.
+func expectSecretScopeLookup(mock sqlmock.Sqlmock, secretIDs []string, ownerGroups []string) {
+	args := make([]driver.Value, len(secretIDs))
+	for i, id := range secretIDs {
+		args[i] = id
+	}
+	chats := sqlmock.NewRows([]string{"owner_group_id", "connection_id"})
+	for _, g := range ownerGroups {
+		chats.AddRow(g, nil)
+	}
+	mock.ExpectQuery("SELECT sg.owner_group_id, sg.connection_id FROM encrypted_secrets es INNER JOIN signal_groups sg").
+		WithArgs(args...).
+		WillReturnRows(chats)
+	mock.ExpectQuery("SELECT mc.owner_group_id FROM encrypted_secrets es INNER JOIN meshtastic_channels mc").
+		WithArgs(args...).
+		WillReturnRows(sqlmock.NewRows([]string{"owner_group_id"}))
+}
+
+// expectGroupLocks expects the ordered group row locks of the secrets' scopes. groupIDs must be sorted.
+func expectGroupLocks(mock sqlmock.Sqlmock, groupIDs ...string) {
+	for _, id := range groupIDs {
+		mock.ExpectQuery("SELECT id FROM `groups` WHERE id = \\? FOR UPDATE").
+			WithArgs(id).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(id))
+	}
+}
+
+// expectRotationLookup expects what a group rotation reads before its transaction: the scopes of a
+// group-owned secret, its current version and its key holders.
+func expectRotationLookup(mock sqlmock.Sqlmock, secretID, ownerGroup string, version int, holders []string) {
+	expectSecretScopeLookup(mock, []string{secretID}, []string{ownerGroup})
+	mock.ExpectQuery("SELECT version FROM encrypted_secret_versions WHERE secret_id = \\? AND state = 'current'$").
+		WithArgs(secretID).
+		WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(version))
+	rows := sqlmock.NewRows([]string{"user_id"})
+	for _, h := range holders {
+		rows.AddRow(h)
+	}
+	mock.ExpectQuery("SELECT user_id FROM encrypted_secret_keys WHERE secret_id = \\? AND version = \\?$").
+		WithArgs(secretID, version).
+		WillReturnRows(rows)
+}
+
+// expectRotationLocks expects what a group rotation locks after Begin: the owner group, the users and
+// key rows of lockIDs (sorted), and the recheck of the holders.
+func expectRotationLocks(mock sqlmock.Sqlmock, secretID, ownerGroup string, version int, lockIDs []string, keys map[string]string, holders []string) {
+	expectGroupLocks(mock, ownerGroup)
+	expectRecipientLocks(mock, lockIDs, keys)
+	rows := sqlmock.NewRows([]string{"user_id"})
+	for _, h := range holders {
+		rows.AddRow(h)
+	}
+	mock.ExpectQuery("SELECT user_id FROM encrypted_secret_keys WHERE secret_id = \\? AND version = \\? LOCK IN SHARE MODE").
+		WithArgs(secretID, version).
+		WillReturnRows(rows)
+}
+
+// rekeyUpdateArgs are the arguments of the re-key UPDATE: the caller is bound once, and the
+// recipient condition reads the caller's ID from their own key row.
+func rekeyUpdateArgs(dek, secretID, targetID, callerID string) []driver.Value {
+	return []driver.Value{dek, sqlmock.AnyArg(), secretID, targetID, targetID, callerID}
+}
+
+// placeholderInsertArgs are the arguments of the placeholder INSERT: the user, bound once, and the group.
+func placeholderInsertArgs(userID, groupID string) []driver.Value {
+	return []driver.Value{userID, groupID}
 }
