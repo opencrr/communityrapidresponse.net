@@ -34,6 +34,7 @@ var (
 	ErrCannotBlockSelf           = errors.New("cannot block own group")
 	ErrGroupAlreadyBlocked       = errors.New("group already blocked")
 	ErrTopicBoardPostingNotFound = errors.New("topic board posting not found")
+	ErrBanNotFound               = errors.New("ban not found")
 )
 
 // GroupRepository handles group database operations
@@ -2564,6 +2565,30 @@ func (r *GroupRepository) UnblockUserTx(ctx context.Context, tx *sql.Tx, groupID
 	)
 	if err != nil {
 		return fmt.Errorf("unblock user: %w", err)
+	}
+	return nil
+}
+
+// UnbanByIDTx lifts the ban with the given ID from the group on tx. It returns
+// ErrBanNotFound when no row matches both IDs. Bans are kept for deleted accounts
+// (user_id NULL), so this also lifts an orphaned ban.
+// The caller holds the locks docs/LOCKING.md requires.
+func (r *GroupRepository) UnbanByIDTx(ctx context.Context, tx *sql.Tx, groupID, banID string) error {
+	return unbanByIDTx(ctx, tx, groupID, banID)
+}
+
+func unbanByIDTx(ctx context.Context, tx *sql.Tx, groupID, banID string) error {
+	result, err := tx.ExecContext(ctx,
+		"DELETE FROM group_blocked_users WHERE id = ? AND group_id = ?", banID, groupID)
+	if err != nil {
+		return fmt.Errorf("unban by id: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("unban by id: %w", err)
+	}
+	if n == 0 {
+		return ErrBanNotFound
 	}
 	return nil
 }

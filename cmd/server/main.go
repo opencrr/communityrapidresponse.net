@@ -26,6 +26,7 @@ import (
 const (
 	groupHistoryRetention    = 365 * 24 * time.Hour // history of deleted groups
 	operatorRequestRetention = 90 * 24 * time.Hour  // closed operator requests
+	closedProposalRetention  = 365 * 24 * time.Hour // closed group proposals
 )
 
 // version is set at build time via -ldflags "-X main.version=..."
@@ -236,6 +237,27 @@ func main() {
 			n, err := groupOperatorRequestRepo.PurgeClosedOlderThan(ctx, operatorRequestRetention)
 			if n > 0 {
 				slog.Info("purged closed operator requests", "count", n)
+			}
+			return err
+		},
+	})
+	proposalRepo := database.NewProposalRepository(db, userRepo, groupHistoryRepo, auditRepo)
+	governanceWorker.Register(services.GovernanceJob{
+		Name: "expire_proposals",
+		Run: func(ctx context.Context) error {
+			n, err := proposalRepo.ExpireDue(ctx)
+			if n > 0 {
+				slog.Info("expired group proposals", "count", n)
+			}
+			return err
+		},
+	})
+	governanceWorker.Register(services.GovernanceJob{
+		Name: "purge_closed_proposals",
+		Run: func(ctx context.Context) error {
+			n, err := proposalRepo.PurgeClosedOlderThan(ctx, closedProposalRetention)
+			if n > 0 {
+				slog.Info("purged closed group proposals", "count", n)
 			}
 			return err
 		},
